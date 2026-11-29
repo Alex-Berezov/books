@@ -2,7 +2,7 @@
 
 API сайта [bibliaris.com](https://bibliaris.com): книги и их версии на нескольких языках,
 категории, теги, страницы, медиа, пользователи и роли, права на книги и публикация.
-Стек: NestJS 11, Prisma 7 (PostgreSQL 14), Redis 7 (BullMQ), Node.js 22, Yarn classic.
+Стек: NestJS 11, Prisma 7 (PostgreSQL 14), Redis 7 (BullMQ), Node.js 24, Yarn classic.
 
 - Продовое API: `https://api.bibliaris.com/api`, проверка живости — `/api/health/liveness`,
   готовности (с базой) — `/api/health/readiness`.
@@ -15,7 +15,7 @@ API сайта [bibliaris.com](https://bibliaris.com): книги и их вер
 
 ## Требования
 
-- Node.js 22 (на ней собирается образ `Dockerfile` и идут оба конвейера).
+- Node.js 24 (на ней собирается образ `Dockerfile` и идут оба конвейера).
 - Yarn 1.x (`packageManager: yarn@1.22.22`). npm не используется: команды — только через
   `yarn` и скрипты из `package.json`.
 - Docker с `docker compose` — для локальных PostgreSQL и Redis, а ещё для `yarn ci`

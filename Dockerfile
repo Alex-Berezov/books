@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 RUN apk add --no-cache bash openssl
 COPY package.json yarn.lock ./
@@ -41,7 +41,7 @@ RUN find node_modules/@prisma/client/runtime -type f \
       -delete \
   && rm -rf node_modules/@swc
 
-FROM node:22-alpine AS runner
+FROM node:24-alpine AS runner
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json yarn.lock ./
@@ -77,7 +77,7 @@ COPY --from=builder /app/tsconfig.json ./tsconfig.json
 # 🔴 `PATH`. Одного `tsconfig.json` мало: CLI prisma запускает команду сида через execa
 # **без shell и с `preferLocal: false`** (`node_modules/prisma/build/index.js`: `Dhe(n, {stdout,
 # stderr})` → `_he` с умолчанием `preferLocal:!1`), то есть `ts-node` ищется только в `PATH`.
-# Базовый `PATH` образа `node:22-alpine` каталога `/app/node_modules/.bin` не содержит,
+# Базовый `PATH` образа `node:24-alpine` каталога `/app/node_modules/.bin` не содержит,
 # и без этой строки `docker exec books-api node_modules/.bin/prisma db seed` падает
 # `spawn ts-node ENOENT` — уже после того, как файл проекта на месте.
 #

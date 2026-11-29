@@ -28,12 +28,52 @@ function stripComments(dockerfile: string): string {
 describe('DevOps: Docker artifacts', () => {
   const root = join(__dirname, '..', '..');
 
+  /**
+   * Одна версия Node на всех путях: образ (`Dockerfile`), проверка на push (`ci.yml`) и проверка
+   * на теге (`deploy.yml`, там `ci.yml` не запускается). Шаг, поднятый только в одном месте,
+   * отправляет на прод образ, проверенный другой версией (`LEGACY-078`, `LEGACY-207`), а сверки
+   * версий до 29.11.2026 не было - переход на Node 24 держался только на глазах ревьюера.
+   */
+  it('Dockerfile, ci.yml, deploy.yml and the devcontainer use one Node version', () => {
+    // Строки-комментарии YAML выбрасываются, как и у Dockerfile: `# node-version: 22` не шаг.
+    const yaml = (...path: string[]) =>
+      readFileSync(join(root, ...path), 'utf8')
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*#/.test(line))
+        .join('\n');
+    const images = [
+      ...stripComments(readFileSync(join(root, 'Dockerfile'), 'utf8')).matchAll(
+        /^FROM node:(\d+)-alpine/gm,
+      ),
+    ].map((m) => m[1]);
+    const setups = (name: string) =>
+      [...yaml('.github', 'workflows', name).matchAll(/node-version:\s*['"]?(\d+)['"]?/g)].map(
+        (m) => m[1],
+      );
+    const devcontainer = [
+      ...yaml('.devcontainer', 'docker-compose.devcontainer.yml').matchAll(
+        /javascript-node:(\d+)/g,
+      ),
+    ].map((m) => m[1]);
+    expect(images).toHaveLength(2);
+    expect(setups('ci.yml')).toHaveLength(2);
+    expect(setups('deploy.yml')).toHaveLength(2);
+    expect(devcontainer).toHaveLength(1);
+    const versions = new Set([
+      ...images,
+      ...setups('ci.yml'),
+      ...setups('deploy.yml'),
+      ...devcontainer,
+    ]);
+    expect([...versions]).toEqual(['24']);
+  });
+
   it('Dockerfile exists and has multi-stage build', () => {
     const dockerfile = join(root, 'Dockerfile');
     expect(existsSync(dockerfile)).toBe(true);
     const content = readFileSync(dockerfile, 'utf8');
-    expect(content).toContain('FROM node:22-alpine AS builder');
-    expect(content).toContain('FROM node:22-alpine AS runner');
+    expect(content).toContain('FROM node:24-alpine AS builder');
+    expect(content).toContain('FROM node:24-alpine AS runner');
     expect(content).toContain('yarn build');
     expect(content).toContain('CMD ["/usr/local/bin/docker-entrypoint.sh"]');
   });
@@ -72,7 +112,7 @@ describe('DevOps: Docker artifacts', () => {
   /**
    * 🔴 Одного `tsconfig.json` мало. CLI prisma запускает команду сида через execa
    * **без shell и с `preferLocal: false`**, то есть `ts-node` ищется только в `PATH`,
-   * а базовый `PATH` образа `node:22-alpine` каталога `/app/node_modules/.bin`
+   * а базовый `PATH` образа `node:24-alpine` каталога `/app/node_modules/.bin`
    * не содержит. Без этой строки сид падает `spawn ts-node ENOENT` уже после того,
    * как файл проекта на месте.
    *
@@ -256,7 +296,7 @@ describe('DevOps: Docker artifacts', () => {
 
   it('runner работает от node, каталоги хранилища созданы и отданы ему (LEGACY-457)', () => {
     const dockerfile = stripComments(readFileSync(join(root, 'Dockerfile'), 'utf8'));
-    const runnerStart = dockerfile.lastIndexOf('FROM node:22-alpine AS runner');
+    const runnerStart = dockerfile.lastIndexOf('FROM node:24-alpine AS runner');
     expect(runnerStart).toBeGreaterThanOrEqual(0);
     const runner = dockerfile.slice(runnerStart);
     expect(runner).toMatch(
