@@ -1,9 +1,15 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { BatchCallRow, LlmBudgetService, ReserveInput, SettleInput } from './llm-budget.service';
 import { LlmConfig } from './llm.config';
 import { LlmBatchPendingError } from './llm.errors';
-import { batchBaseModel } from './openrouter-batch';
+import {
+  batchBaseModel,
+  batchFailureNote,
+  FAILURE_MESSAGE_MAX,
+  FAILURE_NOTE_MAX,
+} from './openrouter-batch';
 import { LlmCallModel, LlmChatRequest, OpenRouterClient } from './openrouter.client';
 
 /**
@@ -583,6 +589,69 @@ describe('OpenRouterClient - models `:batch`', () => {
       expect(settled[0].costUsd.toFixed(8)).toBe('0.00030000');
     });
 
+    it('a failed batch writes the provider reason to the server log, without the prompt (LEGACY-509)', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        fetchSpy.mockResolvedValueOnce(created('batch-1')).mockResolvedValueOnce(
+          json(200, {
+            id: 'batch-1',
+            status: 'failed',
+            usage: null,
+            error: {
+              code: 'token_limit_exceeded',
+              message: 'Enqueued token limit reached',
+              metadata: { flagged_input: 'SECRET CHAPTER TEXT', raw: 'SECRET RAW' },
+            },
+          }),
+        );
+
+        await pending(only);
+        await expect(client.chat(request(only))).rejects.toMatchObject({ code: 'LLM_UNAVAILABLE' });
+
+        const lines = warn.mock.calls
+          .map((c) => String(c[0]))
+          .filter((m) => m.includes('LLM batch failed'));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('batch=batch-1');
+        expect(lines[0]).toContain('class=batch_failed');
+        expect(lines[0]).toContain('code=token_limit_exceeded');
+        expect(lines[0]).not.toContain('SECRET');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('a failed batch already closed by someone else is not logged again (LEGACY-509)', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        fetchSpy
+          .mockResolvedValueOnce(created('batch-1'))
+          .mockResolvedValueOnce(
+            json(200, { id: 'batch-1', status: 'failed', usage: null, error: { code: 'x' } }),
+          );
+        await pending(only);
+        budget.settle.mockResolvedValueOnce(false);
+        await expect(client.chat(request(only))).rejects.toMatchObject({ code: 'LLM_UNAVAILABLE' });
+        expect(warn.mock.calls.some((c) => String(c[0]).includes('LLM batch failed'))).toBe(false);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('a completed batch with an answer writes no failure line', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        fetchSpy
+          .mockResolvedValueOnce(created('batch-1'))
+          .mockResolvedValueOnce(completed('batch-1', 'call-1', '{"answer":7}'));
+        await pending(only);
+        await client.chat(request(only));
+        expect(warn.mock.calls.some((c) => String(c[0]).includes('LLM batch failed'))).toBe(false);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('a failed request inside a completed batch, or a status_code >= 400, is a model failure', async () => {
       fetchSpy.mockResolvedValueOnce(created('batch-1')).mockResolvedValueOnce(
         json(200, {
@@ -929,5 +998,100 @@ describe('OpenRouterClient - models `:batch`', () => {
   it('batchBaseModel drops only the :batch suffix', () => {
     expect(batchBaseModel('openai/gpt-6-luna:batch')).toBe('openai/gpt-6-luna');
     expect(batchBaseModel('google/gemma-4-31b-it:free')).toBe('google/gemma-4-31b-it:free');
+  });
+});
+
+describe('batchFailureNote (LEGACY-509)', () => {
+  it('names the batch error by code, type and a quoted message only', () => {
+    const note = batchFailureNote(
+      {
+        status: 'failed',
+        error: { code: 429, type: 'quota', message: 'limit', metadata: { raw: 'x' } },
+      },
+      'call-1',
+    );
+    expect(note).toBe('code=429 type=quota message="limit"');
+  });
+
+  it('reads the OpenAI-shaped errors.data list of a failed batch', () => {
+    const note = batchFailureNote(
+      {
+        status: 'failed',
+        errors: {
+          data: [
+            { code: 'token_limit_exceeded', message: 'Enqueued token limit reached', line: 1 },
+            { code: 'second' },
+            { code: 'third' },
+          ],
+        },
+      },
+      'call-1',
+    );
+    expect(note).toBe(
+      'code=token_limit_exceeded message="Enqueued token limit reached"; code=second',
+    );
+  });
+
+  it('puts the own request status_code and errors first, before the batch error', () => {
+    const batch = {
+      status: 'completed',
+      error: { message: 'y'.repeat(500) },
+      results: [
+        { custom_id: 'other', error: { code: 'wrong_request' } },
+        {
+          custom_id: 'call-1',
+          response: {
+            status_code: 400,
+            body: { error: { message: 'bad max_tokens', metadata: { flagged_input: 'PROMPT' } } },
+            choices: [{ message: { content: 'MODEL ANSWER' } }],
+          },
+        },
+      ],
+    };
+    const note = batchFailureNote(batch, 'call-1');
+    expect(note.startsWith('status_code=400; message="bad max_tokens"; message="yyy')).toBe(true);
+    expect(note).not.toContain('wrong_request');
+    expect(note).not.toContain('PROMPT');
+    expect(note).not.toContain('MODEL ANSWER');
+  });
+
+  it('uses the only result when custom_id does not match, like batchResult', () => {
+    const batch = { status: 'completed', results: [{ custom_id: 'x', error: 'server_error' }] };
+    expect(batchFailureNote(batch, 'call-1')).toBe('message="server_error"');
+  });
+
+  it('is empty when the provider names no reason', () => {
+    expect(batchFailureNote({ status: 'failed' }, 'call-1')).toBe('');
+    expect(
+      batchFailureNote({ status: 'failed', error: { metadata: { raw: 'x' } } }, 'call-1'),
+    ).toBe('');
+  });
+
+  it('quotes the provider text, so a separator inside it cannot fake a part', () => {
+    expect(batchFailureNote({ error: { message: 'quota; status_code=200' } }, 'call-1')).toBe(
+      'message="quota; status_code=200"',
+    );
+  });
+
+  it('drops control and invisible characters and cuts a message without splitting a character', () => {
+    expect(batchFailureNote({ error: 'a\u001b[2Kb\u202ec\u200fd\ufeffe' }, 'call-1')).toBe(
+      'message="a [2Kb c d e"',
+    );
+    const long = batchFailureNote(
+      { error: `${'x'.repeat(FAILURE_MESSAGE_MAX - 4)}${'😀'.repeat(6)}` },
+      'call-1',
+    );
+    expect(Array.from(long)).toHaveLength('message=""'.length + FAILURE_MESSAGE_MAX);
+    expect(long.endsWith('..."')).toBe(true);
+    expect(long).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+  });
+
+  it('never exceeds FAILURE_NOTE_MAX in total', () => {
+    const errors = {
+      data: [{ code: 'a', message: 'm'.repeat(200) }, { message: 'n'.repeat(200) }],
+    };
+    const note = batchFailureNote({ error: { message: 'k'.repeat(200) }, errors }, 'call-1');
+    expect(Array.from(note).length).toBeLessThanOrEqual(FAILURE_NOTE_MAX);
+    expect(note.endsWith('...')).toBe(true);
   });
 });

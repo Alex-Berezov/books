@@ -17,6 +17,8 @@ export interface OpenRouterBatch {
   usage?: { cost?: unknown } | null;
   results?: unknown;
   error?: unknown;
+  /** Список ошибок батча в форме OpenAI Batch API: `{ data: [{ code, message, line }] }`. */
+  errors?: unknown;
 }
 
 /**
@@ -69,10 +71,7 @@ export function batchResult(batch: OpenRouterBatch, customId: string): BatchResu
   if (batch.status !== 'completed') {
     return { kind: 'failed', errorClass: `batch_${batch.status}`, billed: false };
   }
-  const results = Array.isArray(batch.results) ? batch.results.filter(isRecord) : [];
-  const item =
-    results.find((r) => r.custom_id === customId) ??
-    (results.length === 1 ? results[0] : undefined);
+  const item = ownResult(batch, customId);
   if (!item) return { kind: 'failed', errorClass: 'batch_result_missing', billed: true };
   // Отказ запроса самим поставщиком - без генерации; деньги - только если батч их назвал.
   if (item.error) return { kind: 'failed', errorClass: 'batch_request_failed', billed: false };
@@ -86,6 +85,100 @@ export function batchResult(batch: OpenRouterBatch, customId: string): BatchResu
   const inner = response.choices === undefined ? response.body : undefined;
   const body = isRecord(inner) ? inner : response;
   return { kind: 'answer', body: body as OpenRouterChatBody };
+}
+
+/**
+ * Результат запроса `customId` в батче: свой по `custom_id`, а если результат один - он (батч на один
+ * запрос). Одно правило для исхода (`batchResult`) и для причины отказа в журнале (`batchFailureNote`).
+ */
+function ownResult(batch: OpenRouterBatch, customId: string): Record<string, unknown> | undefined {
+  const results = Array.isArray(batch.results) ? batch.results.filter(isRecord) : [];
+  return (
+    results.find((r) => r.custom_id === customId) ?? (results.length === 1 ? results[0] : undefined)
+  );
+}
+
+/** Сколько знаков причины отказа батча идёт в журнал сервера, вместе с многоточием обрезки. */
+export const FAILURE_NOTE_MAX = 300;
+
+/**
+ * Сколько знаков текста ошибки поставщика (`message` или ошибка строкой) идёт в журнал: текст
+ * поставщика может процитировать вход, поэтому он короче всей причины, а код и тип - ещё короче.
+ */
+export const FAILURE_MESSAGE_MAX = 120;
+const FAILURE_CODE_MAX = 40;
+
+/** Сколько ошибок из списка `errors` батча идёт в журнал: первые - причина, прочие - шум. */
+const FAILURE_LIST_MAX = 2;
+
+/**
+ * Управляющие знаки, переключатели направления и невидимые знаки: журнал не должен их исполнять
+ * и прятать за ними часть строки.
+ */
+const UNSAFE_CHARS =
+  // eslint-disable-next-line no-control-regex -- управляющие знаки и есть то, что вычищается из журнала
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\ufff9-\ufffb]/g;
+
+/**
+ * Строка поставщика для журнала: без управляющих и невидимых знаков, в одну строку, не длиннее `max`
+ * кодовых точек вместе с многоточием (суррогатная пара не рвётся).
+ */
+export function logSafe(text: string, max: number): string {
+  const clean = text.replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ').trim();
+  const chars = Array.from(clean);
+  return chars.length > max ? `${chars.slice(0, max - 3).join('')}...` : clean;
+}
+
+/**
+ * Ошибка поставщика строкой: `code` и `type` - коротко, `message` (или ошибка строкой) - в кавычках
+ * и не длиннее `FAILURE_MESSAGE_MAX`; прочие поля (`metadata` с `flagged_input` и `raw`) - никогда.
+ */
+function errorText(error: unknown): string {
+  if (typeof error === 'string')
+    return error ? `message=${JSON.stringify(logSafe(error, FAILURE_MESSAGE_MAX))}` : '';
+  if (!isRecord(error)) return '';
+  const parts: string[] = [];
+  for (const field of ['code', 'type'] as const) {
+    const value = error[field];
+    if (typeof value === 'string' || typeof value === 'number')
+      parts.push(`${field}=${logSafe(String(value), FAILURE_CODE_MAX)}`);
+  }
+  if (typeof error.message === 'string')
+    parts.push(`message=${JSON.stringify(logSafe(error.message, FAILURE_MESSAGE_MAX))}`);
+  return parts.join(' ');
+}
+
+/** Список ошибок батча в форме OpenAI Batch API (`errors.data[]`) или просто массивом. */
+function errorList(errors: unknown): unknown[] {
+  const list = isRecord(errors) ? errors.data : errors;
+  return Array.isArray(list) ? list.slice(0, FAILURE_LIST_MAX) : [];
+}
+
+/**
+ * Причина отказа батча от поставщика для журнала сервера (`LEGACY-509`: 34 из 34 пакетов `world_*`
+ * кончились `failed`, а причину нигде не видно). Сначала своё у запроса (`status_code`, `error`
+ * запроса и тела ответа), потом у батча (`error`, первые `errors`): только `code`, `type` и короткий
+ * `message` - ни текста запроса, ни ответа модели, ни `metadata`. Не длиннее `FAILURE_NOTE_MAX`.
+ * Пусто - причины поставщик не назвал.
+ */
+export function batchFailureNote(batch: OpenRouterBatch, customId: string): string {
+  const parts: string[] = [];
+  const item = ownResult(batch, customId);
+  if (item) {
+    const response = item.response;
+    if (isRecord(response)) {
+      const code = response.status_code;
+      if (typeof code === 'number' || typeof code === 'string')
+        parts.push(`status_code=${logSafe(String(code), FAILURE_CODE_MAX)}`);
+    }
+    parts.push(errorText(item.error));
+    if (isRecord(response)) {
+      parts.push(errorText(response.error));
+      if (isRecord(response.body)) parts.push(errorText(response.body.error));
+    }
+  }
+  parts.push(errorText(batch.error), ...errorList(batch.errors).map(errorText));
+  return logSafe(parts.filter((p) => p !== '').join('; '), FAILURE_NOTE_MAX);
 }
 
 /** Batch API берёт базовое имя модели и сам находит её вариант `:batch` (живая проба 14.11.2026). */
