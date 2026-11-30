@@ -35,7 +35,7 @@ import { RightsFileDescriptorDto } from './dto/rights-file-descriptor.dto';
 import { RightsFileLimitsDto } from './dto/rights-file-limits.dto';
 import { SupersedeRightsEvidenceResponseDto } from './dto/supersede-rights-evidence-response.dto';
 import type { RightsFileDownload } from './rights-files.service';
-import { PRIVATE_NO_STORE } from '../../common/interceptors/cache-control';
+import { sendPrivateDownload } from '../../common/interceptors/cache-control';
 import { FormFileInterceptor } from '../../common/interceptors/form-file.interceptor';
 
 type UploadedFileType = {
@@ -226,18 +226,5 @@ async function toUpload(file: UploadedFileType) {
 
 /** Экспортирован ради посадки `LEGACY-108` — второй рубеж кэша на прямой выгрузке. */
 export function send(res: Response, download: RightsFileDownload): void {
-  res.setHeader('Content-Type', download.contentType);
-  res.setHeader('Content-Length', String(download.buffer.length));
-  // Юридический документ не встраивается в страницу и не кешируется прокси: он приватный.
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="${download.fileName.replace(/"/g, '')}"`,
-  );
-  res.setHeader('Cache-Control', PRIVATE_NO_STORE);
-  // `LEGACY-108`. `PrivateVaryInterceptor` сюда не доходит: `@Res()` без
-  // `passthrough` заканчивает ответ раньше фазы «после» интерцептора
-  // (`headersSent === true` к моменту его `map()`), поэтому второй рубеж
-  // ставится здесь же, вручную, до `res.end()`.
-  res.vary('Authorization');
-  res.end(download.buffer);
+  sendPrivateDownload(res, download);
 }

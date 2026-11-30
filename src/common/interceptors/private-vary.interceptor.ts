@@ -19,7 +19,7 @@ import { varyAuthorizationIfPrivate } from './cache-control';
  * ⚠️ **Здесь рубеж стоит только на успешных ответах.** `map` не выполняется,
  * когда цепочку обрывает исключение, поэтому отказы (401, 403, 429, 451, 404)
  * получают `Vary` в глобальном фильтре исключений (`shared/sentry/sentry.filter.ts`),
- * а `@Res()`-выгрузки — прямо в `send()` `rights-files.controller.ts`. Правило
+ * а `@Res()`-выгрузки — в `sendPrivateDownload` из `cache-control.ts`. Правило
  * одно — `varyAuthorizationIfPrivate` из `cache-control.ts`.
  *
  * Форма правки — решения арбитра 12.09.2026, варианты F и B (`decisions-log.md`).
@@ -42,8 +42,8 @@ export class PrivateVaryInterceptor implements NestInterceptor {
         //
         // К моменту `map` контроллерный интерцептор уже отработал, и
         // заголовок отражает итоговое решение о маршруте.
-        // 🔴 Три обработчика заканчивают ответ сами — `@Res()` без
-        // `passthrough`: выгрузки в `rights-files.controller.ts`. Nest
+        // 🔴 Обработчики-выгрузки заканчивают ответ сами — `@Res()` без
+        // `passthrough`, через `sendPrivateDownload` (`cache-control.ts`). Nest
         // выполняет интерцепторы и при уже отданном ответе, поэтому сюда
         // попадаем с `headersSent === true`; хелпер тогда ничего не трогает,
         // иначе `vary()` бросил бы `ERR_HTTP_HEADERS_SENT`.

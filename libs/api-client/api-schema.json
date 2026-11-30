@@ -125,6 +125,36 @@
         ],
         "type": "object"
       },
+      "AddSeoKeywordDto": {
+        "properties": {
+          "entityKey": {
+            "description": "World entity key of the same version; required for world_entity, ignored otherwise",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "excludeReason": {
+            "description": "Reason for excluded (default \"editor\"); ignored for other targets",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "phrase": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoTarget"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target",
+          "phrase"
+        ],
+        "type": "object"
+      },
       "AdminAuditAction": {
         "enum": [
           "ROLE_ASSIGNED",
@@ -9384,6 +9414,40 @@
           "id",
           "addedAt",
           "bookVersion"
+        ],
+        "type": "object"
+      },
+      "BulkSeoKeywordsDto": {
+        "properties": {
+          "entityKey": {
+            "description": "World entity key of the same version; required for world_entity, ignored otherwise",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "excludeReason": {
+            "description": "Reason for excluded (default \"editor\"); ignored for other targets",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoTarget"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target",
+          "ids"
         ],
         "type": "object"
       },
@@ -26210,6 +26274,88 @@
         },
         "type": "object"
       },
+      "SeoBulkResponseDto": {
+        "properties": {
+          "updated": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "SeoCoreResponseDto": {
+        "properties": {
+          "builtAt": {
+            "description": "null: not built",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "gscSyncedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastCostUsd": {
+            "description": "Cost of the last build, USD",
+            "nullable": true,
+            "type": "number"
+          },
+          "sections": {
+            "description": "Every target, in product.md §1 order",
+            "items": {
+              "$ref": "#/components/schemas/SeoCoreSectionDto"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "number"
+          },
+          "versionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "volumeSource": {
+            "description": "dataforseo | estimate; null: none",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "versionId",
+          "builtAt",
+          "volumeSource",
+          "lastCostUsd",
+          "gscSyncedAt",
+          "total",
+          "sections"
+        ],
+        "type": "object"
+      },
+      "SeoCoreSectionDto": {
+        "properties": {
+          "keywords": {
+            "items": {
+              "$ref": "#/components/schemas/SeoKeywordDto"
+            },
+            "type": "array"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoTarget"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target",
+          "keywords"
+        ],
+        "type": "object"
+      },
       "SeoInputDto": {
         "properties": {
           "canonicalUrl": {
@@ -26266,6 +26412,149 @@
           }
         },
         "type": "object"
+      },
+      "SeoIntent": {
+        "enum": [
+          "read",
+          "plot",
+          "meaning",
+          "character",
+          "quote",
+          "question",
+          "find",
+          "offtopic"
+        ],
+        "type": "string"
+      },
+      "SeoKeywordDto": {
+        "properties": {
+          "editorLocked": {
+            "description": "Editor decision: a rebuild keeps target and entity",
+            "type": "boolean"
+          },
+          "entity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoKeywordEntityDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          },
+          "excludeReason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "gscClicks": {
+            "nullable": true,
+            "type": "number"
+          },
+          "gscImpressions": {
+            "description": "Search Console, 28 days",
+            "nullable": true,
+            "type": "number"
+          },
+          "gscPosition": {
+            "nullable": true,
+            "type": "number"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "intent": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoIntent"
+              }
+            ]
+          },
+          "origin": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoKeywordOrigin"
+              }
+            ]
+          },
+          "phrase": {
+            "type": "string"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoTarget"
+              }
+            ],
+            "description": "world_entity whose entity was deleted is returned as world"
+          },
+          "tier": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoVolumeTier"
+              }
+            ],
+            "description": "null: neither a measured volume nor an estimate",
+            "nullable": true
+          },
+          "volume": {
+            "description": "Measured monthly searches",
+            "nullable": true,
+            "type": "number"
+          },
+          "volumeCheckedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "phrase",
+          "target",
+          "entity",
+          "intent",
+          "origin",
+          "volume",
+          "volumeCheckedAt",
+          "tier",
+          "excludeReason",
+          "gscImpressions",
+          "gscClicks",
+          "gscPosition",
+          "editorLocked"
+        ],
+        "type": "object"
+      },
+      "SeoKeywordEntityDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "key": {
+            "description": "World entity key (part of its public address)",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "name"
+        ],
+        "type": "object"
+      },
+      "SeoKeywordOrigin": {
+        "enum": [
+          "template",
+          "llm",
+          "dataforseo",
+          "gsc",
+          "manual"
+        ],
+        "type": "string"
       },
       "SeoMetaSummaryDto": {
         "properties": {
@@ -26793,6 +27082,28 @@
           "eventLocationCountry"
         ],
         "type": "object"
+      },
+      "SeoTarget": {
+        "enum": [
+          "main_meta",
+          "main_description",
+          "main_faq",
+          "summary",
+          "analysis",
+          "world",
+          "world_entity",
+          "excluded"
+        ],
+        "type": "string"
+      },
+      "SeoVolumeTier": {
+        "description": "null: neither a measured volume nor an estimate",
+        "enum": [
+          "high",
+          "mid",
+          "low"
+        ],
+        "type": "string"
       },
       "SetWorldFlagsDto": {
         "properties": {
@@ -33125,6 +33436,31 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "UpdateSeoKeywordDto": {
+        "properties": {
+          "entityKey": {
+            "description": "World entity key of the same version; required for world_entity, ignored otherwise",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "excludeReason": {
+            "description": "Reason for excluded (default \"editor\"); ignored for other targets",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoTarget"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
         "type": "object"
       },
       "UpdateTagDto": {
@@ -44278,6 +44614,59 @@
         ]
       }
     },
+    "/admin/seo-keywords/{id}": {
+      "patch": {
+        "operationId": "SeoCoreController_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSeoKeywordDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoKeywordDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "Invalid body or world_entity without entityKey"
+          },
+          "404": {
+            "description": "No such keyword or world entity"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Move, exclude or restore one keyword (locks it)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/seo/system-pages/status": {
       "get": {
         "description": "The homepage and the four taxonomy hubs are found by an immutable systemKey. When one no longer resolves — unpublished, deleted, or a language added after the backfill — nothing errors: the page falls back to dictionary strings and silently loses its meta, H1, SEO text and FAQ. This names the pages that no longer resolve, per language, with their current public slug. Also logged at startup.",
@@ -46727,6 +47116,228 @@
         "summary": "Mark geo-block as configured for a version",
         "tags": [
           "book-versions"
+        ]
+      }
+    },
+    "/admin/versions/{id}/seo-core": {
+      "get": {
+        "operationId": "SeoCoreController_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoCoreResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "SEO core of the version: every section in product order",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/seo-core/export.csv": {
+      "get": {
+        "operationId": "SeoCoreController_exportCsv",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV file: phrase,target,entity,volume,tier,intent,exclude_reason"
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "SEO core of the version as CSV (UTF-8 with BOM)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/seo-core/keywords": {
+      "post": {
+        "operationId": "SeoCoreController_add",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSeoKeywordDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoKeywordDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "Invalid body or world_entity without entityKey"
+          },
+          "404": {
+            "description": "No such version or world entity"
+          },
+          "409": {
+            "description": "The phrase is already in the core"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add a keyword by hand (locked against rebuilds)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/seo-core/keywords/bulk": {
+      "post": {
+        "operationId": "SeoCoreController_bulk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkSeoKeywordsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoBulkResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "Invalid body or world_entity without entityKey"
+          },
+          "404": {
+            "description": "No such version, entity, or a keyword of another version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Move or exclude several keywords of the version (locks them)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/seo-core/seed": {
+      "post": {
+        "operationId": "SeoCoreController_seed",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoCoreResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Seed the SEO core from templates and place every unlocked keyword by code rules (no model, free)",
+        "tags": [
+          "admin"
         ]
       }
     },

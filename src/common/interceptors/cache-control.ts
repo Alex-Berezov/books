@@ -8,11 +8,12 @@ import type { Response } from 'express';
  * `defaultCacheControl` (умолчание; зовут `DefaultCacheControlMiddleware` и
  * ранний `app.use('/api', …)` в `configureSecurity` — для preflight `OPTIONS`
  * и 413 `express.json`, `LEGACY-108` остаток `T64`), `PublicCacheInterceptor`
- * (персональная ветка и ветка ошибки), ручная выгрузка в
- * `rights-files.controller.ts`, `docsCacheHeadersMiddleware` (`/docs*`).
+ * (персональная ветка и ветка ошибки), `sendPrivateDownload` ниже (выгрузки
+ * `@Res()`: файлы прав в `rights-files.controller.ts`, CSV SEO-ядра),
+ * `docsCacheHeadersMiddleware` (`/docs*`).
  * Второй рубеж ставит `varyAuthorizationIfPrivate` — его зовут
  * `PrivateVaryInterceptor` (успех) и `SentryExceptionFilter` (отказ);
- * `send()` выгрузки ставит `Vary` сам, потому что заголовок у неё свой.
+ * `sendPrivateDownload` ставит `Vary` сам: ответ кончается до интерцептора.
  * Разъехавшись, строки не покраснеют: `isPrivateCacheControl` разбирает
  * заголовок по директиве и примет любую приватную форму.
  */
@@ -49,7 +50,7 @@ export const isPrivateCacheControl = (value: string | number | string[] | undefi
  * бы молча.
  *
  * `headersSent` бережёт от `ERR_HTTP_HEADERS_SENT`: `@Res()`-выгрузки
- * `rights-files.controller.ts` заканчивают ответ сами, а Nest всё равно
+ * (`sendPrivateDownload` ниже) заканчивают ответ сами, а Nest всё равно
  * выполняет после них интерцепторы.
  *
  * `res.vary()`, а не `setHeader`: в `Vary` уже лежит `Origin` от CORS.
@@ -61,4 +62,31 @@ export const varyAuthorizationIfPrivate = (
   if (isPrivateCacheControl(response.getHeader('Cache-Control'))) {
     response.vary('Authorization');
   }
+};
+
+/** Приватный файл для `@Res()`-выгрузки: содержимое, имя и тип. */
+export interface PrivateDownload {
+  buffer: Buffer;
+  fileName: string;
+  contentType: string;
+}
+
+/**
+ * `LEGACY-108`. Отдача приватного файла обработчиком с `@Res()` без `passthrough`: такой ответ
+ * заканчивается раньше фазы «после» `PrivateVaryInterceptor` (`headersSent === true` к его
+ * `map()`), поэтому второй рубеж ставится здесь, до `res.end()`. Одно место на все такие
+ * выгрузки — `rights-files.controller.ts` (`send`) и выгрузка SEO-ядра
+ * (`seo-core.controller.ts`, F09-1): новый заголовок закрытой выгрузки правится здесь один раз.
+ */
+export const sendPrivateDownload = (res: Response, download: PrivateDownload): void => {
+  res.setHeader('Content-Type', download.contentType);
+  res.setHeader('Content-Length', String(download.buffer.length));
+  // Файл не встраивается в страницу и не кешируется прокси: он приватный.
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${download.fileName.replace(/"/g, '')}"`,
+  );
+  res.setHeader('Cache-Control', PRIVATE_NO_STORE);
+  res.vary('Authorization');
+  res.end(download.buffer);
 };

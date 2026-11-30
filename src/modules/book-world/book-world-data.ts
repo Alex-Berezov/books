@@ -692,24 +692,31 @@ export function toSummary(row: WorldSummaryRow): BookWorldEntitySummaryDto {
   };
 }
 
+/** Поля сущности, по которым собираются формы имени для читателя. */
+export type WorldNameFormsRow = Pick<
+  WorldReaderSummaryRow,
+  'type' | 'key' | 'name' | 'aliases' | 'aliasExclusions'
+>;
+
 /**
- * Строка списка читателя: сводка и формы имени для перелинковки (`F08-5`, решение арбитра
- * `F08 | F08-5` Q2) — исходным написанием, тем же отбором, что у подсчёта присутствия.
+ * Формы имени сущности для читателя — исходным написанием, тем же отбором, что у подсчёта
+ * присутствия (`F08-5`, решение арбитра `F08 | F08-5` Q2). Одно правило на перелинковку
+ * и на SEO-ядро (F09-1: имя героя в запросе). У пары своих форм нет (решение арбитра
+ * `F08 | F08-8c` Q6): «A и B» не цель перелинковки.
  */
+export function readerNameForms(row: WorldNameFormsRow): string[] {
+  if (row.type === 'pair') return [];
+  return publicMentionForms({
+    key: row.key,
+    name: row.name,
+    aliases: readStringList(row.aliases),
+    aliasExclusions: readAliasExclusions(row.aliasExclusions),
+  });
+}
+
+/** Строка списка читателя: сводка и формы имени для перелинковки (`readerNameForms`). */
 export function toReaderSummary(row: WorldReaderSummaryRow): BookWorldListEntityDto {
-  return {
-    ...toSummary(row),
-    // У пары нет своих форм имени (решение арбитра `F08 | F08-8c` Q6): «A и B» не цель перелинковки.
-    forms:
-      row.type === 'pair'
-        ? []
-        : publicMentionForms({
-            key: row.key,
-            name: row.name,
-            aliases: readStringList(row.aliases),
-            aliasExclusions: readAliasExclusions(row.aliasExclusions),
-          }),
-  };
+  return { ...toSummary(row), forms: readerNameForms(row) };
 }
 
 /**

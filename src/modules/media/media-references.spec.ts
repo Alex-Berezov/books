@@ -107,6 +107,8 @@ const NOT_MEDIA_JSON_REFERENCES: Record<string, string> = {
   'BookVersion.rightsContentHashInput':
     'снимок для правового хеша, пишет сервер (rights-content-hash.service.ts); источники проверяются своими колонками',
   'RightsActionEvent.payload': 'журнал событий, пишет сервер',
+  'SeoKeyword.usage':
+    'покрытие ключа текстами (F09-5): где найден запрос, пишет сервер; на сайт не выходит, ни ссылкой, ни картинкой',
   'BookWorldEntity.aliases':
     'формы имени для поиска упоминаний (F08-2): строки до 300 знаков, страница их не выводит ни ссылкой, ни картинкой',
   'BookWorldEntity.aliasExclusions':

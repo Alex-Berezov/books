@@ -2344,6 +2344,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/admin/seo-keywords/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** Move, exclude or restore one keyword (locks it) */
+    patch: operations['SeoCoreController_update'];
+    trace?: never;
+  };
   '/admin/seo/system-pages/status': {
     parameters: {
       query?: never;
@@ -3129,6 +3146,91 @@ export interface paths {
      * @description Deprecated compatibility wrapper. Verification now requires generated active rules.
      */
     patch: operations['BookVersionController_updateRightsGeoBlock'];
+    trace?: never;
+  };
+  '/admin/versions/{id}/seo-core': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** SEO core of the version: every section in product order */
+    get: operations['SeoCoreController_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/seo-core/export.csv': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** SEO core of the version as CSV (UTF-8 with BOM) */
+    get: operations['SeoCoreController_exportCsv'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/seo-core/keywords': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Add a keyword by hand (locked against rebuilds) */
+    post: operations['SeoCoreController_add'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/seo-core/keywords/bulk': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Move or exclude several keywords of the version (locks them) */
+    post: operations['SeoCoreController_bulk'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/seo-core/seed': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Seed the SEO core from templates and place every unlocked keyword by code rules (no model, free) */
+    post: operations['SeoCoreController_seed'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/admin/versions/{id}/translation-compare': {
@@ -5413,6 +5515,14 @@ export interface components {
     };
     AddLawyerReviewNoteDto: {
       messageRu: string;
+    };
+    AddSeoKeywordDto: {
+      /** @description World entity key of the same version; required for world_entity, ignored otherwise */
+      entityKey?: string;
+      /** @description Reason for excluded (default "editor"); ignored for other targets */
+      excludeReason?: string;
+      phrase: string;
+      target: components['schemas']['SeoTarget'];
     };
     /** @enum {string} */
     AdminAuditAction:
@@ -8202,6 +8312,14 @@ export interface components {
       addedAt: string;
       bookVersion: components['schemas']['BookVersionDto'];
       id: string;
+    };
+    BulkSeoKeywordsDto: {
+      /** @description World entity key of the same version; required for world_entity, ignored otherwise */
+      entityKey?: string;
+      /** @description Reason for excluded (default "editor"); ignored for other targets */
+      excludeReason?: string;
+      ids: string[];
+      target: components['schemas']['SeoTarget'];
     };
     CategoryAncestorDto: {
       id: string;
@@ -13918,6 +14036,31 @@ export interface components {
     SatisfyConditionDto: {
       notesRu?: string;
     };
+    SeoBulkResponseDto: {
+      updated: number;
+    };
+    SeoCoreResponseDto: {
+      /**
+       * Format: date-time
+       * @description null: not built
+       */
+      builtAt: string | null;
+      /** Format: date-time */
+      gscSyncedAt: string | null;
+      /** @description Cost of the last build, USD */
+      lastCostUsd: number | null;
+      /** @description Every target, in product.md §1 order */
+      sections: components['schemas']['SeoCoreSectionDto'][];
+      total: number;
+      /** Format: uuid */
+      versionId: string;
+      /** @description dataforseo | estimate; null: none */
+      volumeSource: string | null;
+    };
+    SeoCoreSectionDto: {
+      keywords: components['schemas']['SeoKeywordDto'][];
+      target: components['schemas']['SeoTarget'];
+    };
     SeoInputDto: {
       /** @description Canonical URL */
       canonicalUrl?: Record<string, never>;
@@ -13946,6 +14089,48 @@ export interface components {
       /** @description Twitter site handle */
       twitterSite?: Record<string, never>;
     };
+    /** @enum {string} */
+    SeoIntent:
+      | 'read'
+      | 'plot'
+      | 'meaning'
+      | 'character'
+      | 'quote'
+      | 'question'
+      | 'find'
+      | 'offtopic';
+    SeoKeywordDto: {
+      /** @description Editor decision: a rebuild keeps target and entity */
+      editorLocked: boolean;
+      entity: components['schemas']['SeoKeywordEntityDto'] | null;
+      excludeReason: string | null;
+      gscClicks: number | null;
+      /** @description Search Console, 28 days */
+      gscImpressions: number | null;
+      gscPosition: number | null;
+      /** Format: uuid */
+      id: string;
+      intent: components['schemas']['SeoIntent'];
+      origin: components['schemas']['SeoKeywordOrigin'];
+      phrase: string;
+      /** @description world_entity whose entity was deleted is returned as world */
+      target: components['schemas']['SeoTarget'];
+      /** @description null: neither a measured volume nor an estimate */
+      tier: components['schemas']['SeoVolumeTier'] | null;
+      /** @description Measured monthly searches */
+      volume: number | null;
+      /** Format: date-time */
+      volumeCheckedAt: string | null;
+    };
+    SeoKeywordEntityDto: {
+      /** Format: uuid */
+      id: string;
+      /** @description World entity key (part of its public address) */
+      key: string;
+      name: string;
+    };
+    /** @enum {string} */
+    SeoKeywordOrigin: 'template' | 'llm' | 'dataforseo' | 'gsc' | 'manual';
     SeoMetaSummaryDto: {
       metaDescription: string | null;
       metaTitle: string | null;
@@ -14129,6 +14314,21 @@ export interface components {
       /** Format: date-time */
       updatedAt: string;
     };
+    /** @enum {string} */
+    SeoTarget:
+      | 'main_meta'
+      | 'main_description'
+      | 'main_faq'
+      | 'summary'
+      | 'analysis'
+      | 'world'
+      | 'world_entity'
+      | 'excluded';
+    /**
+     * @description null: neither a measured volume nor an estimate
+     * @enum {string}
+     */
+    SeoVolumeTier: 'high' | 'mid' | 'low';
     SetWorldFlagsDto: {
       isIndexable?: boolean;
       isVisible?: boolean;
@@ -16590,6 +16790,13 @@ export interface components {
       twitterCard?: string;
       twitterCreator?: string;
       twitterSite?: string;
+    };
+    UpdateSeoKeywordDto: {
+      /** @description World entity key of the same version; required for world_entity, ignored otherwise */
+      entityKey?: string;
+      /** @description Reason for excluded (default "editor"); ignored for other targets */
+      excludeReason?: string;
+      target: components['schemas']['SeoTarget'];
     };
     UpdateTagDto: {
       /** @description Whether the page is indexable by search engines */
@@ -21759,6 +21966,45 @@ export interface operations {
       };
     };
   };
+  SeoCoreController_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateSeoKeywordDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoKeywordDto'];
+        };
+      };
+      /** @description Invalid body or world_entity without entityKey */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such keyword or world entity */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   SeoController_systemPagesStatus: {
     parameters: {
       query?: never;
@@ -23285,6 +23531,174 @@ export interface operations {
         content: {
           'application/json': components['schemas']['GeoBlockRulesResponseDto'];
         };
+      };
+    };
+  };
+  SeoCoreController_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoCoreResponseDto'];
+        };
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_exportCsv: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description CSV file: phrase,target,entity,volume,tier,intent,exclude_reason */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_add: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AddSeoKeywordDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoKeywordDto'];
+        };
+      };
+      /** @description Invalid body or world_entity without entityKey */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version or world entity */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The phrase is already in the core */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_bulk: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BulkSeoKeywordsDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoBulkResponseDto'];
+        };
+      };
+      /** @description Invalid body or world_entity without entityKey */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version, entity, or a keyword of another version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_seed: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoCoreResponseDto'];
+        };
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

@@ -1,0 +1,565 @@
+import type { Language, SeoIntent, SeoTarget, SeoVolumeTier } from '@prisma/client';
+import { SEO_LEXICONS } from './lexicon';
+import {
+  compareSeoVolume,
+  distributeSeoCore,
+  intentForTarget,
+  placeSeoPhrase,
+  SEO_META_LIMIT,
+  type SeoDistributeContext,
+} from './seo-distribute';
+import { normalizeSeoPhrase } from './seo-normalize';
+
+interface Book {
+  title: string;
+  author: string;
+  altTitles?: string[];
+  entities: { id: string; forms: string[] }[];
+}
+
+function ctx(language: Language, book: Book, hasReader = true): SeoDistributeContext {
+  return {
+    lexicon: SEO_LEXICONS[language],
+    title: normalizeSeoPhrase(book.title),
+    altTitles: (book.altTitles ?? []).map(normalizeSeoPhrase),
+    author: normalizeSeoPhrase(book.author),
+    hasReader,
+    entities: book.entities.map((e) => ({ id: e.id, forms: e.forms.map(normalizeSeoPhrase) })),
+  };
+}
+
+const OBLOMOV: Book = {
+  title: 'Обломов',
+  author: 'Иван Гончаров',
+  entities: [
+    { id: 'oblomov', forms: ['Илья Ильич Обломов', 'Обломов'] },
+    { id: 'stolz', forms: ['Андрей Штольц', 'Штольц'] },
+  ],
+};
+const GATSBY: Book = {
+  title: 'The Great Gatsby',
+  author: 'F. Scott Fitzgerald',
+  entities: [
+    { id: 'gatsby', forms: ['Jay Gatsby', 'Gatsby'] },
+    { id: 'daisy', forms: ['Daisy Buchanan', 'Daisy'] },
+  ],
+};
+const SOLEDAD: Book = {
+  title: 'Cien años de soledad',
+  author: 'Gabriel García Márquez',
+  entities: [{ id: 'ursula', forms: ['Úrsula Iguarán', 'Úrsula'] }],
+};
+const ETRANGER: Book = {
+  title: "L'Étranger",
+  author: 'Albert Camus',
+  entities: [{ id: 'meursault', forms: ['Meursault'] }],
+};
+const CASMURRO: Book = {
+  title: 'Dom Casmurro',
+  author: 'Machado de Assis',
+  entities: [{ id: 'capitu', forms: ['Capitu'] }],
+};
+const BOOK_THIEF: Book = { title: 'The Book Thief', author: 'Markus Zusak', entities: [] };
+
+type Case = [
+  rule: string,
+  language: Language,
+  book: Book,
+  phrase: string,
+  expected: {
+    target: SeoTarget;
+    intent?: SeoIntent;
+    worldEntityId?: string;
+    excludeReason?: string;
+  },
+  options?: { tier?: SeoVolumeTier; hasReader?: boolean },
+];
+
+const CASES: Case[] = [
+  // Правило 1: пиратское — на всех пяти языках.
+  [
+    '1 piracy',
+    'ru',
+    OBLOMOV,
+    'Обломов скачать бесплатно fb2',
+    { target: 'excluded', intent: 'offtopic', excludeReason: 'piracy' },
+  ],
+  [
+    '1 piracy',
+    'en',
+    GATSBY,
+    'the great gatsby pdf free download',
+    { target: 'excluded', excludeReason: 'piracy' },
+  ],
+  [
+    '1 piracy',
+    'es',
+    SOLEDAD,
+    'cien años de soledad descargar epub',
+    { target: 'excluded', excludeReason: 'piracy' },
+  ],
+  [
+    '1 piracy',
+    'fr',
+    ETRANGER,
+    "l'étranger télécharger gratuit",
+    { target: 'excluded', excludeReason: 'piracy' },
+  ],
+  [
+    '1 piracy',
+    'pt',
+    CASMURRO,
+    'dom casmurro baixar pdf',
+    { target: 'excluded', excludeReason: 'piracy' },
+  ],
+  // Правило 2: имя + маркер характеристики; имя, которого нет в названии, — и без маркера.
+  [
+    '2 entity by marker',
+    'ru',
+    OBLOMOV,
+    'Обломов характеристика',
+    { target: 'world_entity', intent: 'character', worldEntityId: 'oblomov' },
+  ],
+  [
+    '2 entity by own name',
+    'ru',
+    OBLOMOV,
+    'Штольц',
+    { target: 'world_entity', worldEntityId: 'stolz' },
+  ],
+  [
+    '2 before 4',
+    'ru',
+    OBLOMOV,
+    'Штольц сюжетная линия',
+    { target: 'world_entity', worldEntityId: 'stolz' },
+  ],
+  [
+    '2 before 5',
+    'en',
+    GATSBY,
+    'Daisy Buchanan symbolism',
+    { target: 'world_entity', worldEntityId: 'daisy' },
+  ],
+  [
+    '2 longest form wins',
+    'ru',
+    OBLOMOV,
+    'илья ильич обломов образ',
+    { target: 'world_entity', worldEntityId: 'oblomov' },
+  ],
+  [
+    '2 entity by marker',
+    'en',
+    GATSBY,
+    'Gatsby character analysis',
+    { target: 'world_entity', worldEntityId: 'gatsby' },
+  ],
+  [
+    '2 entity by own name',
+    'en',
+    GATSBY,
+    'Daisy Buchanan',
+    { target: 'world_entity', worldEntityId: 'daisy' },
+  ],
+  [
+    '2 entity',
+    'es',
+    SOLEDAD,
+    'quién es Úrsula',
+    { target: 'world_entity', worldEntityId: 'ursula' },
+  ],
+  [
+    '2 entity',
+    'fr',
+    ETRANGER,
+    'Meursault personnage',
+    { target: 'world_entity', worldEntityId: 'meursault' },
+  ],
+  [
+    '2 entity',
+    'pt',
+    CASMURRO,
+    'quem é Capitu',
+    { target: 'world_entity', worldEntityId: 'capitu' },
+  ],
+  // п.7: имя целиком из слов названия без маркера — не герой.
+  [
+    '2 title name is the book',
+    'ru',
+    OBLOMOV,
+    'Обломов Гончаров',
+    { target: 'main_meta', intent: 'find' },
+  ],
+  [
+    '2 title name is the book',
+    'ru',
+    OBLOMOV,
+    'обломов краткое содержание',
+    { target: 'summary', intent: 'plot' },
+  ],
+  // Правило 3: герои без имени.
+  ['3 world list', 'ru', OBLOMOV, 'обломов герои', { target: 'world', intent: 'character' }],
+  [
+    '3 world list',
+    'en',
+    GATSBY,
+    'the great gatsby characters',
+    { target: 'world', intent: 'character' },
+  ],
+  ['3 world list', 'es', SOLEDAD, 'cien años de soledad personajes', { target: 'world' }],
+  // Правило 4: пересказ.
+  [
+    '4 summary',
+    'ru',
+    OBLOMOV,
+    'обломов краткое содержание по главам',
+    { target: 'summary', intent: 'plot' },
+  ],
+  [
+    '4 summary',
+    'en',
+    GATSBY,
+    'the great gatsby chapter summary',
+    { target: 'summary', intent: 'plot' },
+  ],
+  ['4 summary', 'fr', ETRANGER, "l'étranger résumé par chapitre", { target: 'summary' }],
+  ['4 summary', 'pt', CASMURRO, 'dom casmurro resumo', { target: 'summary' }],
+  [
+    '4 summary: title word is not a marker',
+    'en',
+    BOOK_THIEF,
+    'the book thief summary',
+    { target: 'summary' },
+  ],
+  // Правило 5: разбор и цитаты.
+  [
+    '5 analysis',
+    'ru',
+    OBLOMOV,
+    'обломов смысл произведения',
+    { target: 'analysis', intent: 'meaning' },
+  ],
+  ['5 quotes', 'ru', OBLOMOV, 'обломов цитаты', { target: 'analysis', intent: 'quote' }],
+  [
+    '5 analysis',
+    'en',
+    GATSBY,
+    'the great gatsby themes',
+    { target: 'analysis', intent: 'meaning' },
+  ],
+  ['5 quotes', 'en', GATSBY, 'the great gatsby quotes', { target: 'analysis', intent: 'quote' }],
+  ['5 analysis', 'es', SOLEDAD, 'cien años de soledad análisis', { target: 'analysis' }],
+  // п.8: «читать онлайн» без читалки — исключён; пересказ с «читать» остаётся пересказом.
+  [
+    '8 no reader',
+    'ru',
+    OBLOMOV,
+    'обломов читать онлайн',
+    { target: 'excluded', intent: 'read', excludeReason: 'no_reader' },
+    { hasReader: false },
+  ],
+  [
+    '8 no reader',
+    'en',
+    GATSBY,
+    'the great gatsby read online',
+    { target: 'excluded', excludeReason: 'no_reader' },
+    { hasReader: false },
+  ],
+  [
+    '8 summary stays',
+    'ru',
+    OBLOMOV,
+    'читать краткое содержание обломов',
+    { target: 'summary' },
+    { hasReader: false },
+  ],
+  // Правило 6: вопрос; группа low — только при tier = low.
+  [
+    '6 question',
+    'ru',
+    OBLOMOV,
+    'чем закончился обломов',
+    { target: 'main_faq', intent: 'question' },
+  ],
+  [
+    '6 question',
+    'en',
+    GATSBY,
+    'how does the great gatsby end',
+    { target: 'main_faq', intent: 'question' },
+  ],
+  ['6 question', 'es', SOLEDAD, 'cómo termina cien años de soledad', { target: 'main_faq' }],
+  [
+    '6 question',
+    'fr',
+    ETRANGER,
+    "comment se termine l'étranger",
+    { target: 'main_faq', intent: 'question' },
+  ],
+  [
+    '6 question',
+    'pt',
+    CASMURRO,
+    'como termina dom casmurro',
+    { target: 'main_faq', intent: 'question' },
+  ],
+  ['2 before 6', 'fr', ETRANGER, "pourquoi meursault tue l'arabe", { target: 'world_entity' }],
+  [
+    '6 low tier',
+    'ru',
+    OBLOMOV,
+    'обломов роман',
+    { target: 'main_faq', intent: 'find' },
+    { tier: 'low' },
+  ],
+  ['6 low tier', 'en', GATSBY, 'the great gatsby novel', { target: 'main_faq' }, { tier: 'low' }],
+  // Правило 7: главная страница.
+  ['7 title', 'ru', OBLOMOV, 'Обломов', { target: 'main_meta', intent: 'find' }],
+  [
+    '7 read online',
+    'ru',
+    OBLOMOV,
+    'обломов читать онлайн',
+    { target: 'main_meta', intent: 'read' },
+  ],
+  ['7 reviews', 'ru', OBLOMOV, 'обломов отзывы', { target: 'main_meta' }],
+  [
+    '7 title+author',
+    'en',
+    GATSBY,
+    'the great gatsby f scott fitzgerald',
+    { target: 'main_meta', intent: 'find' },
+  ],
+  ['7 about', 'en', GATSBY, 'what is the great gatsby about', { target: 'main_meta' }],
+  ['7 book', 'en', BOOK_THIEF, 'the book thief', { target: 'main_meta' }],
+  [
+    '7 read online',
+    'pt',
+    CASMURRO,
+    'dom casmurro ler online',
+    { target: 'main_meta', intent: 'read' },
+  ],
+  // «бесплатно» — не пиратский маркер сам по себе (U4: пиратское — «скачать» и форматы файлов).
+  [
+    '1 free is not piracy',
+    'ru',
+    OBLOMOV,
+    'обломов читать онлайн бесплатно',
+    { target: 'main_meta', intent: 'read' },
+  ],
+  [
+    '1 free is not piracy',
+    'en',
+    GATSBY,
+    'the great gatsby read online free',
+    { target: 'main_meta', intent: 'read' },
+  ],
+  [
+    '1 free is not piracy',
+    'es',
+    SOLEDAD,
+    'cien años de soledad leer gratis',
+    { target: 'main_meta', intent: 'read' },
+  ],
+  [
+    '1 free is not piracy',
+    'fr',
+    ETRANGER,
+    "l'étranger lire gratuitement",
+    { target: 'main_meta', intent: 'read' },
+  ],
+  [
+    '1 free is not piracy',
+    'pt',
+    CASMURRO,
+    'dom casmurro ler grátis',
+    { target: 'main_meta', intent: 'read' },
+  ],
+  // Правило 8: название с другим словом — не один из шести видов правила 7.
+  [
+    '8 title + other word',
+    'ru',
+    OBLOMOV,
+    'обломов экранизация',
+    { target: 'main_description', intent: 'find' },
+  ],
+  ['8 title + other word', 'en', GATSBY, 'the great gatsby movie', { target: 'main_description' }],
+  // п.9: не попавшее ни под одно правило.
+  [
+    '9 fallback',
+    'ru',
+    OBLOMOV,
+    'гончаров биография',
+    { target: 'main_description', intent: 'find' },
+  ],
+  ['9 fallback', 'en', GATSBY, 'jazz age', { target: 'main_description', intent: 'find' }],
+];
+
+describe('placeSeoPhrase: alternative titles and author words (F09-1, круг 3)', () => {
+  const DOSTOEVSKY: Book = {
+    title: 'Преступление и наказание',
+    altTitles: ['Raskolnikov Story'],
+    author: 'Fyodor Dostoevsky',
+    entities: [{ id: 'fyodor', forms: ['Fyodor Pavlovich', 'Fyodor'] }],
+  };
+  const place = (phrase: string) =>
+    placeSeoPhrase(normalizeSeoPhrase(phrase), null, ctx('en', DOSTOEVSKY));
+
+  it('counts an alternative title as the title: «title + author» and bare title go to main_meta', () => {
+    expect(place('Raskolnikov Story')).toMatchObject({ target: 'main_meta', intent: 'find' });
+    expect(place('Raskolnikov Story Fyodor Dostoevsky')).toMatchObject({ target: 'main_meta' });
+    expect(place('Raskolnikov Story random')).toMatchObject({ target: 'main_description' });
+  });
+
+  it('does not take a form made of author words for a hero', () => {
+    const placed = place('Преступление и наказание Fyodor');
+    expect(placed.target).toBe('main_meta');
+    expect(placed.worldEntityId).toBeNull();
+  });
+
+  it('still takes the hero with a character marker', () => {
+    expect(place('Fyodor Pavlovich character analysis')).toMatchObject({ target: 'world_entity' });
+  });
+});
+
+describe('placeSeoPhrase: an alternative title containing the main one (F09-1, круг 6)', () => {
+  const HAMLET: Book = {
+    title: 'Гамлет',
+    altTitles: ['Гамлет, принц датский'],
+    author: 'Уильям Шекспир',
+    entities: [],
+  };
+  const place = (phrase: string) =>
+    placeSeoPhrase(normalizeSeoPhrase(phrase), null, ctx('ru', HAMLET));
+
+  it('takes the longest matched title, so the rest of the alternative one is not extra words', () => {
+    expect(place('Гамлет, принц датский')).toMatchObject({ target: 'main_meta', intent: 'find' });
+    expect(place('Гамлет, принц датский Шекспир')).toMatchObject({ target: 'main_meta' });
+    expect(place('Гамлет')).toMatchObject({ target: 'main_meta' });
+  });
+});
+
+describe('placeSeoPhrase: product.md §4 (F09-1)', () => {
+  it.each(CASES)('%s [%s] %s', (_rule, language, book, phrase, expected, options = {}) => {
+    const placed = placeSeoPhrase(
+      normalizeSeoPhrase(phrase),
+      options.tier ?? null,
+      ctx(language, book, options.hasReader ?? true),
+    );
+    expect(placed).toMatchObject(expected);
+    if (expected.target !== 'world_entity') expect(placed.worldEntityId).toBeNull();
+    if (expected.target !== 'excluded') expect(placed.excludeReason).toBeNull();
+  });
+});
+
+describe('distributeSeoCore: the five of main_meta (F09-1, п.4)', () => {
+  const rows = (phrases: [string, number | null, SeoVolumeTier | null][]) =>
+    phrases.map(([phrase, volume, tier]) => ({
+      normalized: normalizeSeoPhrase(phrase),
+      volume,
+      tier,
+    }));
+
+  it('without volume keeps the template order: title+author, title, read online, book, about', () => {
+    const input = rows([
+      ['обломов отзывы', null, null],
+      ['обломов экранизация', null, null],
+      ['обломов о чем', null, null],
+      ['обломов книга', null, null],
+      ['обломов читать онлайн', null, null],
+      ['обломов', null, null],
+      ['обломов иван гончаров', null, null],
+    ]);
+    const targets = distributeSeoCore(input, ctx('ru', OBLOMOV)).map((p) => p.target);
+    expect(targets).toEqual([
+      'main_description',
+      'main_description',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+    ]);
+    expect(targets.filter((t) => t === 'main_meta')).toHaveLength(SEO_META_LIMIT);
+  });
+
+  it('measured volume outranks the template order, then the tier', () => {
+    const input = rows([
+      ['обломов', null, 'mid'],
+      ['обломов отзывы', 900, null],
+      ['обломов книга', null, 'high'],
+      ['обломов о чем', 50, null],
+      ['обломов экранизация', 10, null],
+      ['обломов иван гончаров', null, null],
+      ['обломов читать онлайн', null, null],
+    ]);
+    const targets = distributeSeoCore(input, ctx('ru', OBLOMOV)).map((p) => p.target);
+    // «экранизация» — не один из шести видов правила 7: в пятёрку не идёт даже с частотой.
+    expect(targets).toEqual([
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_description',
+      'main_meta',
+      'main_description',
+    ]);
+  });
+
+  it('locked main_meta rows take places of the five', () => {
+    const input = rows([
+      ['обломов', null, null],
+      ['обломов иван гончаров', null, null],
+      ['обломов книга', null, null],
+    ]);
+    const targets = distributeSeoCore(input, ctx('ru', OBLOMOV), 3).map((p) => p.target);
+    expect(targets).toEqual(['main_meta', 'main_meta', 'main_description']);
+    expect(
+      distributeSeoCore(input, ctx('ru', OBLOMOV), 9).every((p) => p.target === 'main_description'),
+    ).toBe(true);
+  });
+
+  it('leaves other targets alone', () => {
+    const placed = distributeSeoCore(
+      rows([['обломов краткое содержание', 5000, 'high']]),
+      ctx('ru', OBLOMOV),
+    );
+    expect(placed[0].target).toBe('summary');
+  });
+});
+
+describe('intentForTarget: intent of a keyword the editor placed (F09-1)', () => {
+  const c = ctx('ru', OBLOMOV);
+  it.each([
+    ['rules agree: quotes stay quote', 'обломов цитаты', 'analysis', 'quote'],
+    ['restored from piracy is not offtopic', 'обломов скачать fb2', 'summary', 'plot'],
+    ['moved to a hero', 'обломов диван', 'world_entity', 'character'],
+    ['moved to FAQ', 'обломов отзывы', 'main_faq', 'question'],
+    ['excluded keeps the rules intent', 'обломов скачать fb2', 'excluded', 'offtopic'],
+  ] as const)('%s', (_case, phrase, target, intent) => {
+    expect(intentForTarget(normalizeSeoPhrase(phrase), target, c)).toBe(intent);
+  });
+});
+
+describe('compareSeoVolume (F09-1)', () => {
+  it('orders measured volume, then high > mid > low, then no estimate', () => {
+    const rows: { volume: number | null; tier: SeoVolumeTier | null }[] = [
+      { volume: null, tier: null },
+      { volume: null, tier: 'low' },
+      { volume: 5, tier: null },
+      { volume: null, tier: 'high' },
+      { volume: 50, tier: 'low' },
+      { volume: null, tier: 'mid' },
+    ];
+    expect([...rows].sort(compareSeoVolume)).toEqual([
+      { volume: 50, tier: 'low' },
+      { volume: 5, tier: null },
+      { volume: null, tier: 'high' },
+      { volume: null, tier: 'mid' },
+      { volume: null, tier: 'low' },
+      { volume: null, tier: null },
+    ]);
+  });
+});

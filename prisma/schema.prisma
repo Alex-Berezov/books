@@ -100,6 +100,8 @@ model BookVersion {
   translatedBy        TranslationRunLanguage?
   /// Заготовки пересказа и анализа из досье (F05-10): редактор сохраняет их своими ручками.
   contentDrafts       ContentDraft[]
+  /// SEO-ядро версии (F09): одна запись на версию, наружу не отдаётся ни одной публичной ручкой.
+  seoCore             SeoCore?
   chapters        Chapter[]
   audioChapters   AudioChapter[]
   bookshelf       Bookshelf[]
@@ -366,11 +368,107 @@ model BookWorldEntity {
   firstPublishedAt DateTime?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
+  /// Запросы SEO-ядра про эту сущность (F09).
+  seoKeywords      SeoKeyword[]
   bookVersion      BookVersion     @relation(fields: [bookVersionId], references: [id], onDelete: Cascade)
 
   @@unique([bookVersionId, key])
   @@index([bookVersionId, type])
   @@index([bookVersionId, isListed])
+}
+
+/// Раздел SEO-ядра (F09, `product.md` §1): какую страницу книги продвигает запрос.
+enum SeoTarget {
+  main_meta
+  main_description
+  main_faq
+  summary
+  analysis
+  world
+  world_entity
+  excluded
+}
+
+/// Намерение запроса (F09, `product.md` §2).
+enum SeoIntent {
+  read
+  plot
+  meaning
+  character
+  quote
+  question
+  find
+  offtopic
+}
+
+/// Откуда запрос попал в ядро (F09). Загрузки CSV нет (решение арбитра `F09 | F09-1` п.11).
+enum SeoKeywordOrigin {
+  template
+  llm
+  dataforseo
+  gsc
+  manual
+}
+
+/// Группа частоты (F09, `product.md` §2).
+enum SeoVolumeTier {
+  high
+  mid
+  low
+}
+
+/// SEO-ядро версии (F09-1, `tech.md` §2): одна запись на версию.
+model SeoCore {
+  id            String       @id @default(uuid())
+  bookVersionId String       @unique
+  bookVersion   BookVersion  @relation(fields: [bookVersionId], references: [id], onDelete: Cascade)
+  /// Последняя сборка (затравка или ход), чем мерили частоту (`dataforseo` | `estimate`), траты USD.
+  builtAt       DateTime?
+  volumeSource  String?
+  lastCostUsd   Decimal?     @db.Decimal(10, 4)
+  /// Последняя подтяжка GSC (F09-8).
+  gscSyncedAt   DateTime?
+  keywords      SeoKeyword[]
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+}
+
+/// Запрос ядра (F09-1). Исключение — `target = excluded` + `excludeReason`; поля статуса нет
+/// (решение арбитра `F09 | F09-1` п.6, п.12): решение редактора держит `editorLocked`.
+model SeoKeyword {
+  id              String           @id @default(uuid())
+  coreId          String
+  core            SeoCore          @relation(fields: [coreId], references: [id], onDelete: Cascade)
+  phrase          String
+  /// `normalizeSeoPhrase`: ключ уникальности в ядре.
+  normalized      String
+  target          SeoTarget
+  /// Только для `world_entity`; сущность удалили — строка читается как `world` (п.13).
+  worldEntityId   String?
+  worldEntity     BookWorldEntity? @relation(fields: [worldEntityId], references: [id], onDelete: SetNull)
+  intent          SeoIntent
+  origin          SeoKeywordOrigin
+  /// Измеренная частота в месяц.
+  volume          Int?
+  volumeCheckedAt DateTime?
+  /// Пусто — нет ни числа, ни оценки (п.3).
+  tier            SeoVolumeTier?
+  /// Причина исключения (`piracy`, `no_reader`, `editor`…).
+  excludeReason   String?
+  /// GSC за 28 дней (F09-4).
+  gscImpressions  Int?
+  gscClicks       Int?
+  gscPosition     Decimal?         @db.Decimal(6, 2)
+  /// Решение редактора: сборка не меняет раздел, сущность и исключение.
+  editorLocked    Boolean          @default(false)
+  /// Покрытие текстами (F09-5).
+  usage           Json?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@unique([coreId, normalized])
+  @@index([coreId, target])
+  @@index([worldEntityId])
 }
 
 /// Счётчики публичных страниц мира книги (F08-3, `product.md` §14; решение арбитра `F08 | F08-3` Q5):

@@ -292,6 +292,41 @@ describe('Draft and rights exposure (e2e)', () => {
       }
     });
 
+    // F09-1: SEO-ядро версии наружу не отдаётся ни одной публичной ручкой (U3). Обзор книги и
+    // версия по id — белые списки полей; ядро с фразой-меткой лежит у опубликованной версии.
+    it('страница книги и версия не отдают SEO-ядра', async () => {
+      const marker = `seo-core-leak-${Date.now()}`;
+      const core = await prisma.seoCore.upsert({
+        where: { bookVersionId: publishedVersionId },
+        create: { bookVersionId: publishedVersionId },
+        update: {},
+      });
+      await prisma.seoKeyword.create({
+        data: {
+          coreId: core.id,
+          phrase: marker,
+          normalized: marker,
+          target: 'main_meta',
+          intent: 'find',
+          origin: 'manual',
+          editorLocked: true,
+        },
+      });
+      // Адреса — литералами в вызове: сторож e2e-route-existence сверяет их с маршрутами контроллеров.
+      const answers = [
+        await request(http()).get(`/en/books/${publishedVersionSlug}/overview`).expect(200),
+        await request(http()).get(`/versions/${publishedVersionId}`).expect(200),
+      ];
+      for (const [index, res] of answers.entries()) {
+        const text = JSON.stringify(res.body);
+        expect({ index, marker: text.includes(marker), core: text.includes('"seoCore"') }).toEqual({
+          index,
+          marker: false,
+          core: false,
+        });
+      }
+    });
+
     // Выдача обязана остаться пригодной: лечится объём ответа, а не маршрут.
     it('оставляет поля, на которых держатся карточки', async () => {
       const res = await request(http()).get(`/en/categories/${categorySlug}/books`).expect(200);
