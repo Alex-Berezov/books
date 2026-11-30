@@ -5,6 +5,7 @@ import {
   seedSeoRobots,
   upsertAcceptanceBook,
   upsertAcceptanceChapters,
+  upsertAcceptanceSummary,
   upsertAcceptanceVersion,
 } from './seed-acceptance';
 
@@ -266,48 +267,26 @@ export async function seedSummaryAcceptance(
 
           await seedSeoRobots(tx, { id: versionId, seoId }, seedVersion.noindex === true);
 
-          if (seedVersion.summary) {
-            const summary = {
-              summary: fullText(seedVersion.language),
-              hasText: true,
-              brief: seedVersion.brief ? briefText(seedVersion.language) : null,
-              briefHasText: seedVersion.brief,
-              updatedAt: SUMMARY_ACCEPTANCE_SUMMARY_DATE,
-            };
-            await tx.bookSummary.upsert({
-              where: { bookVersionId: versionId },
-              update: summary,
-              create: { ...summary, bookVersionId: versionId },
-              select: { id: true },
-            });
-          } else {
-            await tx.bookSummary.deleteMany({ where: { bookVersionId: versionId } });
-          }
-
-          // Разделы: номера подряд с 1. Номера вне 1..N (в том числе отрицательные от оборванного
-          // сдвига, `CHECK` на номер нет) снимаются, остальные пишутся целиком.
-          await tx.bookSummarySection.deleteMany({
-            where: {
-              bookVersionId: versionId,
-              number: { notIn: seedVersion.sections.map((_, index) => index + 1) },
-            },
-          });
-          for (const [index, section] of seedVersion.sections.entries()) {
-            const number = index + 1;
-            const data = {
-              title: sectionTitle(seedVersion.language, number),
-              text: sectionText(seedVersion.language, number),
+          // Разделы пишутся и без полного пересказа (`no-full`): так их видит админка.
+          await upsertAcceptanceSummary(
+            tx,
+            versionId,
+            seedVersion.summary
+              ? {
+                  summary: fullText(seedVersion.language),
+                  brief: seedVersion.brief ? briefText(seedVersion.language) : null,
+                  briefHasText: seedVersion.brief,
+                  updatedAt: SUMMARY_ACCEPTANCE_SUMMARY_DATE,
+                }
+              : null,
+            seedVersion.sections.map((section, index) => ({
+              title: sectionTitle(seedVersion.language, index + 1),
+              text: sectionText(seedVersion.language, index + 1),
               readerChapter: section.readerChapter,
               updatedAt: section.updatedAt ?? SUMMARY_ACCEPTANCE_SUMMARY_DATE,
               movedAt: section.movedAt ?? null,
-            };
-            await tx.bookSummarySection.upsert({
-              where: { bookVersionId_number: { bookVersionId: versionId, number } },
-              update: data,
-              create: { ...data, bookVersionId: versionId, number },
-              select: { id: true },
-            });
-          }
+            })),
+          );
         }
       },
       { timeout: 60_000, maxWait: 15_000 },

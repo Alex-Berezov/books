@@ -29,7 +29,12 @@ import {
   summaryAcceptanceBooks,
 } from '../prisma/seed-summaries';
 import { TRANSLATION_SAMPLE_SLUG, sampleChapterHtml } from '../prisma/seed-translation-sample';
-import { WORLD_ACCEPTANCE, worldAcceptanceBooks } from '../prisma/seed-world';
+import {
+  WORLD_ACCEPTANCE,
+  WORLD_ACCEPTANCE_IMAGE,
+  WORLD_SUMMARY_EN,
+  worldAcceptanceBooks,
+} from '../prisma/seed-world';
 import { readStoredEntity } from '../src/modules/book-world/book-world-data';
 import { computeWorldCore } from '../src/modules/book-world/world-core';
 import {
@@ -1366,7 +1371,7 @@ describe('Seeded dataset (e2e)', () => {
     );
 
     it.each(worldVersions)(
-      '%s/%s: сущности сида проходит импорт редактора (dryRun): ссылки, источники, цитаты, главы',
+      '%s/%s: импорт редактора (dryRun) сверяет сущности сида: с главами - 200, без глав - 400 по главам',
       async (slug, language, v) => {
         const email = `seed_world_${Date.now()}_${language}@example.com`;
         const reg = await request(httpServerOf(app))
@@ -1389,17 +1394,31 @@ describe('Seeded dataset (e2e)', () => {
           .put(`/versions/${version.id}/world?dryRun=true`)
           .set('Authorization', `Bearer ${access}`)
           .send({ language, entities });
-        expect({
-          status: dry.status,
-          body: dry.status === 200 ? null : (dry.body as unknown),
-        }).toEqual({
-          status: 200,
-          body: null,
-        });
+        // Версия без глав (F08-15): у импорта цитаты и сцены ссылаются на главы, которых нет, —
+        // отказ 400 ровно по этим пунктам (запись и пересчёт сверяют главы одним правилом).
+        if (Object.keys(v.chapters).length === 0) {
+          expect(dry.status).toBe(400);
+          const { message } = dry.body as { message: unknown };
+          expect(Array.isArray(message)).toBe(true);
+          const messages = message as unknown[];
+          // Каждая причина отказа - глава не из версии, и среди них все главы пунктов: 1, 2, 3.
+          const chapterOf = (m: unknown) =>
+            typeof m === 'string' ? /chapter (\d+) is not in this version/.exec(m)?.[1] : undefined;
+          expect(messages.filter((m) => chapterOf(m) === undefined)).toEqual([]);
+          expect([...new Set(messages.map(chapterOf))].sort()).toEqual(['1', '2', '3']);
+        } else {
+          expect({
+            status: dry.status,
+            body: dry.status === 200 ? null : (dry.body as unknown),
+          }).toEqual({
+            status: 200,
+            body: null,
+          });
+        }
       },
     );
 
-    it('читатель видит ровно публичные сущности: en — девять с парой, местами, предметом, понятием и событием, ru — одна', async () => {
+    it('читатель видит ровно публичные сущности: en — девять с парой, местами, предметом, понятием и событием, ru — Анна и Том', async () => {
       const keysOf = async (language: Language) => {
         const { id } = await versionOf(WORLD_ACCEPTANCE.book, language);
         const res = await get(`/versions/${id}/world`).expect(200);
@@ -1527,7 +1546,7 @@ describe('Seeded dataset (e2e)', () => {
       });
       expect(ru.title).toBe('Приёмка мира книги');
       expect(ru.chapters.map((c) => c.title)).toEqual(['Глава 1', 'Глава 2', 'Глава 3']);
-      expect(await keysOf(Language.ru)).toEqual(['anna-lark']);
+      expect(await keysOf(Language.ru)).toEqual(['anna-lark', 'tom-reed']);
     });
 
     it('карта мира: индексируемые сущности с кластером en+ru; книга с noindex вне карты', async () => {
@@ -1550,16 +1569,138 @@ describe('Seeded dataset (e2e)', () => {
         'salt-quay',
         'tom-reed',
       ]);
-      expect(book?.entities[0].alternates.map((a) => a.language)).toEqual(['en', 'ru']);
-      // Пара, места, Том, предмет, понятие и событие — только en: в ru-версии сида их нет.
-      for (const entity of book?.entities.slice(1) ?? []) {
+      // Анна и Том (`ru` с F08-15) — кластер en+ru; пара, места, предмет, понятие и событие —
+      // только en: в ru-версии сида их нет.
+      const both = new Set(['anna-lark', 'tom-reed']);
+      for (const entity of book?.entities ?? []) {
         expect({ key: entity.key, languages: entity.alternates.map((a) => a.language) }).toEqual({
           key: entity.key,
-          languages: ['en'],
+          languages: both.has(entity.key) ? ['en', 'ru'] : ['en'],
         });
       }
       expect(items.find((i) => i.slug === WORLD_ACCEPTANCE.noindex)).toBeUndefined();
       expect(items.find((i) => i.slug === WORLD_ACCEPTANCE.hidden)).toBeUndefined();
+      // F08-15: книга без глав — публичных сущностей нет, в карте её нет; длинная — с `kit-moss`.
+      expect(items.find((i) => i.slug === WORLD_ACCEPTANCE.nochapters)).toBeUndefined();
+      const long = items.find((i) => i.slug === WORLD_ACCEPTANCE.long);
+      expect(long?.entities.map((e) => e.key)).toEqual(['kit-moss']);
+      expect(long?.entities[0].alternates.map((a) => a.language)).toEqual(['en']);
+    });
+
+    it('F08-15: книга без глав, длинная книга с пропуском номера, пересказ и иллюстрация', async () => {
+      // Без глав: ноль глав, герой с текстом ядра, но без ядра и без страницы.
+      const noChapters = await versionOf(WORLD_ACCEPTANCE.nochapters, Language.en);
+      expect(noChapters._count.chapters).toBe(0);
+      const anna = await prisma.bookWorldEntity.findUniqueOrThrow({
+        where: { bookVersionId_key: { bookVersionId: noChapters.id, key: 'anna-lark' } },
+      });
+      expect({
+        hasCore: anna.hasCore,
+        coreMissing: anna.coreMissing,
+        isListed: anna.isListed,
+        isVisible: anna.isVisible,
+        read: anna.readAt !== null,
+        mentionChapters: anna.mentionChapters,
+        mentionFirst: anna.mentionFirst,
+      }).toEqual({
+        hasCore: false,
+        coreMissing: ['quotes', 'scenes', 'mentions'],
+        isListed: false,
+        isVisible: true,
+        read: true,
+        mentionChapters: 0,
+        mentionFirst: null,
+      });
+      const noChaptersList = await get(`/versions/${noChapters.id}/world`).expect(200);
+      expect((noChaptersList.body as { entities: unknown[] }).entities).toEqual([]);
+      await get(`/versions/${noChapters.id}/world/anna-lark`).expect(404);
+
+      // Длинная: 25 глав, номера 1-4 и 6-26; `kit-moss` в 24 главах — всех, кроме 13.
+      const long = await versionOf(WORLD_ACCEPTANCE.long, Language.en);
+      expect(long._count.chapters).toBe(25);
+      const numbers = (
+        await prisma.chapter.findMany({
+          where: { bookVersionId: long.id },
+          select: { number: true },
+          orderBy: { number: 'asc' },
+        })
+      ).map((c) => c.number);
+      expect(numbers).toEqual([
+        1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+      ]);
+      const kit = await prisma.bookWorldEntity.findUniqueOrThrow({
+        where: { bookVersionId_key: { bookVersionId: long.id, key: 'kit-moss' } },
+      });
+      expect({
+        hasCore: kit.hasCore,
+        isListed: kit.isListed,
+        mentionChapters: kit.mentionChapters,
+        mentionFirst: kit.mentionFirst,
+        chapters: (kit.mentions as { chapters: number[] }).chapters,
+      }).toEqual({
+        hasCore: true,
+        isListed: true,
+        mentionChapters: 24,
+        mentionFirst: 1,
+        chapters: numbers.filter((n) => n !== 13),
+      });
+      const kitPage = await get(`/versions/${long.id}/world/kit-moss`).expect(200);
+      expect((kitPage.body as { chapterNumbers: number[] }).chapterNumbers).toEqual(numbers);
+
+      // Пересказ en основной книги: полный текст с видимым текстом и раздел, открыты читателю.
+      const en = await versionOf(WORLD_ACCEPTANCE.book, Language.en);
+      expect(en._count.summaries).toBe(1);
+      const summary = await get(`/versions/${en.id}/summary`).expect(200);
+      expect((summary.body as { summary: string; hasText: boolean }).summary).toBe(
+        WORLD_SUMMARY_EN.summary,
+      );
+      const sections = await get(`/versions/${en.id}/summary-sections`).expect(200);
+      expect(sections.body).toMatchObject({
+        sections: [{ number: 1, title: 'Part 1', readerChapter: 2 }],
+      });
+      const ru = await versionOf(WORLD_ACCEPTANCE.book, Language.ru);
+      expect(ru._count.summaries).toBe(0);
+
+      // Принятая иллюстрация `anna-lark`: одна строка на книгу, видна на странице героя обеих версий.
+      const image = {
+        url: WORLD_ACCEPTANCE_IMAGE.url,
+        width: WORLD_ACCEPTANCE_IMAGE.width,
+        height: WORLD_ACCEPTANCE_IMAGE.height,
+      };
+      const annaEn = await get(`/versions/${en.id}/world/anna-lark`).expect(200);
+      expect((annaEn.body as { image: unknown }).image).toEqual(image);
+      const annaRu = await get(`/versions/${ru.id}/world/anna-lark`).expect(200);
+      expect((annaRu.body as { image: unknown }).image).toEqual(image);
+      const tom = await get(`/versions/${en.id}/world/tom-reed`).expect(200);
+      expect((tom.body as { image: unknown }).image).toBeNull();
+
+      // ru-страница Анны — полный герой: все блоки и связь с видимым ru-героем Томом.
+      const ruAnna = (annaRu.body as { entity: Record<string, unknown> }).entity;
+      for (const block of [
+        'profile',
+        'appearance',
+        'adaptations',
+        'critique',
+        'prototypes',
+        'faq',
+        'sources',
+      ]) {
+        expect({ block, filled: ruAnna[block] !== null && ruAnna[block] !== undefined }).toEqual({
+          block,
+          filled: true,
+        });
+      }
+      expect(
+        (ruAnna.arc as { stages: { chapter: number }[] }).stages.map((s) => s.chapter),
+      ).toEqual([1, 2, 3]);
+      expect(ruAnna.relations).toEqual([
+        expect.objectContaining({ to: 'tom-reed', label: 'Друг и спутник' }),
+      ]);
+      const ruTom = await get(`/versions/${ru.id}/world/tom-reed`).expect(200);
+      expect((ruTom.body as { entity: { key: string; name: string } }).entity).toMatchObject({
+        key: 'tom-reed',
+        name: 'Том Рид',
+      });
     });
   });
 });

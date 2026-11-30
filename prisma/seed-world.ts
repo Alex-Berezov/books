@@ -5,6 +5,7 @@ import {
   seedSeoRobots,
   upsertAcceptanceBook,
   upsertAcceptanceChapters,
+  upsertAcceptanceSummary,
   upsertAcceptanceVersion,
 } from './seed-acceptance';
 
@@ -15,7 +16,7 @@ import {
  *
  * - `world-acceptance` — `en` и `ru`:
  *   - `anna-lark` — полный герой (все блоки), на обоих языках — hreflang из двух;
- *   - `tom-reed` — минимальный герой: только ядро;
+ *   - `tom-reed` — минимальный герой: только ядро; на обоих языках (`ru` с `F08-15`) — hreflang из двух;
  *   - `mira-vale` — страница есть, `isIndexable=false` (200 с `noindex`, вне карты и hreflang);
  *   - `ned-fox` — ядро и «прочитано», но `isVisible=false` — 404;
  *   - `sam-holt` — ядро, текст модели не прочитан — 404;
@@ -31,8 +32,17 @@ import {
  *     Wikidata Q84, только `en`: литературная карта `/wiki` и малая карта страницы места. Колонка `geo`
  *     записана литералом (её пишет только сервер после Wikidata, а сид в сеть не ходит); тайлы сид
  *     не качает и не кладёт — их берёт страница (в CI фронта - подставной транспорт `WORLD_MAP_TILE_STUB`);
+ *   - у книги принятая иллюстрация `anna-lark` (`F08-15`): строка `BookWorldImage` с `imageReadAt`
+ *     и живой `MediaAsset` 600×800 - картинка видна на страницах героя обеих версий;
+ *   - у `en` пересказ (`F08-15`, `WORLD_SUMMARY_EN`): полный текст и один раздел; имена героев стоят
+ *     в абзацах, цитате и заголовке - по ним фронт проверяет ссылки на мир из пересказа;
+ *   - у `ru` `anna-lark` тоже полный (все блоки, связь - с `ru` `tom-reed`, `F08-15`);
  * - `world-acceptance-noindex` — `en` с редакторским `noindex`: мир есть, но закрыт от индекса.
  * - `world-acceptance-hidden` — `en`, сущность мира есть, но скрыта (`isVisible=false`): `/wiki` — 404.
+ * - `world-acceptance-nochapters` — `en` без глав (`F08-15`): `anna-lark` с текстом ядра, прочитана
+ *   и видима, но без присутствия - ядра нет, страницы нет; все пункты с главой - в `mentions.stale`.
+ * - `world-acceptance-long` — `en`, 25 глав с номерами 1-4 и 6-26 (`F08-15`): `kit-moss` во всех главах,
+ *   кроме 13 (24 главы, подпись глав на фронте - «1–4, 6–12, 14–26»).
  *
  * Производные поля (`mentions`, `hasCore`, `coreMissing`, `isListed`, `mentionChapters`,
  * `mentionFirst`) записаны литералами: функции подсчёта живут в `src/`, а `src/` в образе сиду
@@ -43,6 +53,8 @@ export const WORLD_ACCEPTANCE = {
   book: 'world-acceptance',
   noindex: 'world-acceptance-noindex',
   hidden: 'world-acceptance-hidden',
+  nochapters: 'world-acceptance-nochapters',
+  long: 'world-acceptance-long',
 } as const;
 
 /** Служебные строки версии на её языке: на ru-странице не должно быть английских фраз (§1 п.9). */
@@ -91,10 +103,22 @@ const CHAPTERS_EN: Record<number, string[]> = {
   ],
 };
 
+/**
+ * Абзацы глав `ru`. Том Рид (`F08-15`) - последним абзацем каждой главы: индексы прежних абзацев
+ * не сдвигаются. «Анной» без фамилии не считается: форма Анны - только имя целиком («Анна Ларк»).
+ */
 const CHAPTERS_RU: Record<number, string[]> = {
-  1: ['Анна Ларк открыла старую карту на рассвете.', 'Река шумела под окнами.'],
-  2: ['Анна Ларк перешла мост до полудня.', 'Вода поднялась к вечеру.'],
-  3: ['Анна Ларк закрыла карту в последний раз.'],
+  1: [
+    'Анна Ларк открыла старую карту на рассвете.',
+    'Река шумела под окнами.',
+    'Том Рид смотрел от двери.',
+  ],
+  2: [
+    'Анна Ларк перешла мост до полудня.',
+    'Вода поднялась к вечеру.',
+    'Том Рид перешёл мост вместе с Анной.',
+  ],
+  3: ['Анна Ларк закрыла карту в последний раз.', 'Том Рид зажёг фонарь в башне.'],
 };
 
 const html = (paragraphs: string[]) => paragraphs.map((p) => `<p>${p}</p>`).join('');
@@ -177,7 +201,17 @@ const MENTIONS_RU_ANNA: Mentions = {
   first: 1,
   perChapter: { '1': 1, '2': 1, '3': 1 },
   paragraphs: { '1': [0], '2': [0], '3': [0] },
-  coPresence: {},
+  coPresence: { 'tom-reed': [1, 2, 3] },
+  stale: [],
+};
+
+/** Присутствие `ru` Тома по `CHAPTERS_RU`: последний абзац каждой главы. */
+const MENTIONS_RU_TOM: Mentions = {
+  chapters: [1, 2, 3],
+  first: 1,
+  perChapter: { '1': 1, '2': 1, '3': 1 },
+  paragraphs: { '1': [2], '2': [2], '3': [1] },
+  coPresence: { 'anna-lark': [1, 2, 3] },
   stale: [],
 };
 
@@ -606,7 +640,6 @@ const ENTITIES_RU: EntitySeed[] = [
     short: 'Молодая картографка, которая ведёт переправу.',
     blocks: {
       character: 'Спокойная и любопытная.',
-      arc: { from: 'Картографка дома', to: 'Проводница через реку' },
       quotes: [
         {
           text: 'Анна Ларк открыла старую карту на рассвете.',
@@ -620,8 +653,57 @@ const ENTITIES_RU: EntitySeed[] = [
         { chapter: 1, title: 'Карта', text: 'Она читает знаки паводка.' },
         { chapter: 2, title: 'Мост', text: 'Она ведёт переправу.' },
       ],
+      // Полный герой и на `ru` (`F08-15`): все блоки страницы героя, связь - с `ru` Томом Ридом.
+      // Этапы пути - в главах версии 1-3, ядро прежнее.
+      profile: { position: 'Картографка', relationToMain: 'Главная героиня' },
+      appearance: 'Высокая, с чернилами на пальцах.',
+      arc: {
+        from: 'Картографка дома',
+        to: 'Проводница через реку',
+        stages: [
+          { title: 'Карта', text: 'Она читает знаки паводка.', chapter: 1 },
+          { title: 'Мост', text: 'Она ведёт переправу.', chapter: 2 },
+          { title: 'Конец', text: 'Она закрывает карту.', chapter: 3 },
+        ],
+      },
+      adaptations: [
+        {
+          title: 'Приёмка мира книги (служебный фильм)',
+          year: 2001,
+          actor: 'Служебная актриса',
+          differences: 'Служебный текст: переправа идёт ночью.',
+        },
+      ],
+      critique: 'Служебный текст: критики видят в ней образ предвидения.',
+      prototypes: 'Служебный текст: прототип неизвестен.',
+      faq: [{ question: 'Кто такая Анна Ларк?', answer: 'Картографка, которая ведёт переправу.' }],
+      relations: [{ to: 'tom-reed', label: 'Друг и спутник' }],
     },
+    sources: [{ title: 'Служебный источник', url: 'https://example.com/world-acceptance' }],
     mentions: MENTIONS_RU_ANNA,
+    hasCore: true,
+    coreMissing: [],
+    isListed: true,
+  },
+  {
+    // Видимый `ru` сосед Анны (`F08-15`): «Отношения» и «Дальше» на `ru`-странице героини.
+    key: 'tom-reed',
+    name: 'Том Рид',
+    short: 'Фонарщик, который идёт за Анной.',
+    blocks: {
+      character: 'Молчаливый и надёжный.',
+      arc: { from: 'Фонарщик у двери', to: 'Хранитель огня в башне' },
+      quotes: [
+        { text: 'Том Рид смотрел от двери.', chapter: 1, interpretation: 'Начало.' },
+        { text: 'Том Рид перешёл мост вместе с Анной.', chapter: 2, interpretation: 'Переправа.' },
+        { text: 'Том Рид зажёг фонарь в башне.', chapter: 3, interpretation: 'Конец.' },
+      ],
+      scenes: [
+        { chapter: 1, title: 'Дверь', text: 'Он смотрит, как уходит Анна.' },
+        { chapter: 3, title: 'Фонарь', text: 'Он зажигает огонь в башне.' },
+      ],
+    },
+    mentions: MENTIONS_RU_TOM,
     hasCore: true,
     coreMissing: [],
     isListed: true,
@@ -663,12 +745,148 @@ const ENTITIES_HIDDEN: EntitySeed[] = [
   },
 ];
 
+/**
+ * Ключ пункта с главой в `mentions.stale` - копия `worldItemKey` (`src/modules/book-world/
+ * world-quote-check.ts`): вид, глава, заголовок, текст через `\u001f`. `src/` сиду недоступен;
+ * равенство с подсчётом держит `test/seed-dataset.e2e-spec.ts`.
+ */
+const staleKey = (kind: 'quotes' | 'scenes', chapter: number, title: string, text: string) =>
+  [kind, chapter, title, text].join('\u001f');
+
+/**
+ * Книга без глав (`F08-15`, как `no-chapters` у анализа): у героя весь текст ядра, «прочитано»
+ * и «показывать», но присутствия нет - глав нет. Ядра нет (цитаты и сцены ссылаются на главы,
+ * которых нет, - все в `stale`), страницы нет, `/wiki` - 404.
+ */
+const NOCHAPTERS_BLOCKS = coreBlocks(QUOTES_EN, SCENES_EN);
+const ENTITIES_NOCHAPTERS: EntitySeed[] = [
+  {
+    key: 'anna-lark',
+    name: 'Anna Lark',
+    short: 'A young mapmaker who leads the crossing.',
+    blocks: NOCHAPTERS_BLOCKS,
+    mentions: {
+      chapters: [],
+      first: null,
+      perChapter: {},
+      paragraphs: {},
+      coPresence: {},
+      stale: [
+        ...NOCHAPTERS_BLOCKS.quotes.map((q) => staleKey('quotes', q.chapter, '', q.text)),
+        ...NOCHAPTERS_BLOCKS.scenes.map((s) => staleKey('scenes', s.chapter, s.title, s.text)),
+      ].sort(),
+    },
+    hasCore: false,
+    coreMissing: ['quotes', 'scenes', 'mentions'],
+    isListed: false,
+  },
+];
+
+/** Номера глав длинной книги: 1-4 и 6-26, номера 5 нет - 25 глав. */
+const WORLD_LONG_CHAPTER_NUMBERS: number[] = Array.from({ length: 26 }, (_, i) => i + 1).filter(
+  (n) => n !== 5,
+);
+/** Глава длинной книги без героя `kit-moss`. */
+const WORLD_LONG_ABSENT = 13;
+/** Первые абзацы глав с цитатами `kit-moss`; в остальных главах - `Kit Moss walked the coast road, day N.` */
+const LONG_QUOTE_LINES: Record<number, string> = {
+  1: 'Kit Moss left the lighthouse at first light.',
+  14: 'Kit Moss came back after the storm.',
+  26: 'Kit Moss lit the lamp one last time.',
+};
+
+/** Абзацы глав длинной книги: герой - в абзаце 0 каждой главы, кроме 13. */
+const CHAPTERS_LONG: Record<number, string[]> = Object.fromEntries(
+  WORLD_LONG_CHAPTER_NUMBERS.map((n) => [
+    n,
+    [
+      n === WORLD_LONG_ABSENT
+        ? 'The storm kept everyone indoors.'
+        : (LONG_QUOTE_LINES[n] ?? `Kit Moss walked the coast road, day ${n}.`),
+      'The gulls followed the boat.',
+    ],
+  ]),
+);
+
+const LONG_KIT_CHAPTERS = WORLD_LONG_CHAPTER_NUMBERS.filter((n) => n !== WORLD_LONG_ABSENT);
+
+const ENTITIES_LONG: EntitySeed[] = [
+  {
+    key: 'kit-moss',
+    name: 'Kit Moss',
+    short: 'A lighthouse keeper who walks the coast.',
+    blocks: {
+      ...coreBlocks(
+        [
+          [1, LONG_QUOTE_LINES[1]],
+          [14, LONG_QUOTE_LINES[14]],
+          [26, LONG_QUOTE_LINES[26]],
+        ],
+        [
+          [1, 'The lighthouse'],
+          [14, 'The storm'],
+        ],
+      ),
+      character: 'Patient and stubborn; never misses a night.',
+      arc: { from: 'A keeper who leaves the lamp', to: 'A keeper who comes back to it' },
+    },
+    mentions: {
+      chapters: LONG_KIT_CHAPTERS,
+      first: 1,
+      perChapter: Object.fromEntries(LONG_KIT_CHAPTERS.map((n) => [String(n), 1])),
+      paragraphs: Object.fromEntries(LONG_KIT_CHAPTERS.map((n) => [String(n), [0]])),
+      // Герой в версии один - соседей нет.
+      coPresence: {},
+      stale: [],
+    },
+    hasCore: true,
+    coreMissing: [],
+    isListed: true,
+  },
+];
+
+/**
+ * Пересказ `en` основной книги (`F08-15`): rich HTML, как у `seed-summaries.ts`. Имена - для ссылок
+ * на мир из пересказа: в первом абзаце `Anna Lark` дважды, цитата (`blockquote`) и заголовок раздела
+ * с `Anna Lark`, `Tom Reed` - в обычном абзаце, `Lou Grey`, `Sam Holt`, `Ned Fox` - текстом в абзацах.
+ */
+export const WORLD_SUMMARY_EN = {
+  summary: [
+    '<h2>Anna Lark and the old map</h2>',
+    '<p>Anna Lark opens the old map at dawn, and by noon Anna Lark knows the river will rise.</p>',
+    // Цитата - первым упоминанием Тома: без правила «в цитате ссылки нет» ссылка встала бы здесь,
+    // а не в абзаце ниже (у Анны цитата шла бы вторым упоминанием и правила не проверяла).
+    '<blockquote><p>Tom Reed said the lamp would hold.</p></blockquote>',
+    '<p>Tom Reed watches from the door and later lights the lamp in the tower.</p>',
+    '<p>Lou Grey sings in the yard while Sam Holt counts the boats.</p>',
+    '<p>Ned Fox keeps the keys until the town is safe.</p>',
+  ].join(''),
+  sections: [
+    {
+      title: 'Part 1',
+      text: '<p>Anna Lark and Tom Reed cross the bridge before noon.</p>',
+      readerChapter: 2,
+    },
+  ],
+} as const;
+
+/** Принятая иллюстрация героя основной книги (`F08-15`): файл и размеры. */
+export const WORLD_ACCEPTANCE_IMAGE = {
+  key: 'anna-lark',
+  mediaKey: 'world-acceptance/anna-lark.png',
+  url: 'https://example.com/world-acceptance/anna-lark.png',
+  width: 600,
+  height: 800,
+} as const;
+
 type WorldSeedVersion = {
   language: Language;
   chapters: Record<number, string[]>;
   entities: EntitySeed[];
   /** Номера аудиоглав: «Слушать» у сцены есть только при аудиоглаве того же номера (Q6). */
   audioChapters?: number[];
+  /** Пересказ версии (`F08-15`); нет - пересказа и разделов у версии нет. */
+  summary?: typeof WORLD_SUMMARY_EN;
 };
 
 /** Набор приёмки: книга, её версии, `noindex` книги. Его же читает `test/seed-dataset.e2e-spec.ts`. */
@@ -683,7 +901,13 @@ export function worldAcceptanceBooks(): {
       noindex: false,
       versions: [
         // Аудио только у главы 1: сцена главы 1 — со «Слушать», главы 2 — без (решение арбитра Q6).
-        { language: Language.en, chapters: CHAPTERS_EN, entities: ENTITIES_EN, audioChapters: [1] },
+        {
+          language: Language.en,
+          chapters: CHAPTERS_EN,
+          entities: ENTITIES_EN,
+          audioChapters: [1],
+          summary: WORLD_SUMMARY_EN,
+        },
         { language: Language.ru, chapters: CHAPTERS_RU, entities: ENTITIES_RU },
       ],
     },
@@ -696,6 +920,16 @@ export function worldAcceptanceBooks(): {
       slug: WORLD_ACCEPTANCE.hidden,
       noindex: false,
       versions: [{ language: Language.en, chapters: CHAPTERS_EN, entities: ENTITIES_HIDDEN }],
+    },
+    {
+      slug: WORLD_ACCEPTANCE.nochapters,
+      noindex: false,
+      versions: [{ language: Language.en, chapters: {}, entities: ENTITIES_NOCHAPTERS }],
+    },
+    {
+      slug: WORLD_ACCEPTANCE.long,
+      noindex: false,
+      versions: [{ language: Language.en, chapters: CHAPTERS_LONG, entities: ENTITIES_LONG }],
     },
   ];
 }
@@ -789,6 +1023,7 @@ export async function seedWorldAcceptance(
               key: { notIn: seedVersion.entities.map((e) => e.key) },
             },
           });
+          await seedWorldSummary(tx, version.id, seedVersion.summary);
           await tx.worldMentionsPending.deleteMany({ where: { bookVersionId: version.id } });
           for (const e of seedVersion.entities) {
             const data = entityData(e);
@@ -800,8 +1035,80 @@ export async function seedWorldAcceptance(
             });
           }
         }
+        await seedWorldImage(tx, rights.bookId, bookSeed.slug === WORLD_ACCEPTANCE.book);
       },
       { timeout: 60_000, maxWait: 15_000 },
     );
   }
+}
+
+/**
+ * Пересказ версии мира (`F08-15`): общая запись пересказа приёмки (`upsertAcceptanceSummary`), даты
+ * постоянные. Набор - вся правда о пересказе: разбор и темы сбрасываются, нет пересказа в наборе -
+ * строки версии снимаются.
+ */
+async function seedWorldSummary(
+  tx: Prisma.TransactionClient,
+  bookVersionId: string,
+  seed: WorldSeedVersion['summary'],
+): Promise<void> {
+  await upsertAcceptanceSummary(
+    tx,
+    bookVersionId,
+    seed
+      ? {
+          summary: seed.summary,
+          brief: null,
+          briefHasText: false,
+          updatedAt: READ_AT,
+          resetAnalysis: true,
+        }
+      : null,
+    (seed?.sections ?? []).map((section) => ({ ...section, updatedAt: READ_AT, movedAt: null })),
+  );
+}
+
+/**
+ * Принятая иллюстрация `anna-lark` основной книги (`F08-15`): файл по постоянному ключу и строка
+ * книги по `(bookId, key)` с `imageReadAt`. У прочих книг набора строк иллюстраций нет - снимаются.
+ */
+async function seedWorldImage(
+  tx: Prisma.TransactionClient,
+  bookId: string,
+  withImage: boolean,
+): Promise<void> {
+  if (!withImage) {
+    await tx.bookWorldImage.deleteMany({ where: { bookId } });
+    return;
+  }
+  const file = {
+    url: WORLD_ACCEPTANCE_IMAGE.url,
+    contentType: 'image/png',
+    width: WORLD_ACCEPTANCE_IMAGE.width,
+    height: WORLD_ACCEPTANCE_IMAGE.height,
+    isDeleted: false,
+    deletedAt: null,
+  };
+  const media = await tx.mediaAsset.upsert({
+    where: { key: WORLD_ACCEPTANCE_IMAGE.mediaKey },
+    update: file,
+    create: { ...file, key: WORLD_ACCEPTANCE_IMAGE.mediaKey },
+    select: { id: true },
+  });
+  await tx.bookWorldImage.deleteMany({
+    where: { bookId, key: { not: WORLD_ACCEPTANCE_IMAGE.key } },
+  });
+  const row = {
+    entityType: 'character' as const,
+    imageMediaId: media.id,
+    imageReadAt: READ_AT,
+    pendingMediaId: null,
+    operationId: null,
+  };
+  await tx.bookWorldImage.upsert({
+    where: { bookId_key: { bookId, key: WORLD_ACCEPTANCE_IMAGE.key } },
+    update: row,
+    create: { ...row, bookId, key: WORLD_ACCEPTANCE_IMAGE.key },
+    select: { id: true },
+  });
 }

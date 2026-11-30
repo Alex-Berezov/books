@@ -2,9 +2,10 @@ import { BookType, type Language, type Prisma, type PrismaClient } from '@prisma
 
 /**
  * Общая часть служебных книг приёмки (`seed-analyses.ts`, `seed-summaries.ts`,
- * `seed-translation-sample.ts`): книга за цепочкой прав, версия книги, снятие версий вне набора,
- * главы версии и редакторский `noindex` (`seedSeoRobots`). Остальное содержимое версии (анализ,
- * пересказ, разделы, гео-правила) каждый сид заводит сам.
+ * `seed-translation-sample.ts`, `seed-world.ts`): книга за цепочкой прав, версия книги, снятие версий
+ * вне набора, главы версии, редакторский `noindex` (`seedSeoRobots`) и пересказ с разделами
+ * (`upsertAcceptanceSummary`). Остальное содержимое версии (анализ, мир, гео-правила) каждый сид
+ * заводит сам.
  *
  * Книги приёмки - вне `SEO_CATALOG_BOOKS`, точные числа каталога в `test/seed-dataset.e2e-spec.ts`
  * от них не меняются.
@@ -149,4 +150,72 @@ export async function seedSeoRobots(
   if (!noindex) return;
   const seo = await tx.seo.create({ data: { robots }, select: { id: true } });
   await tx.bookVersion.update({ where: { id: version.id }, data: { seoId: seo.id } });
+}
+
+/** Раздел пересказа приёмки: номер - место в списке, с 1. */
+export interface AcceptanceSummarySection {
+  title: string;
+  text: string;
+  readerChapter: number | null;
+  updatedAt: Date;
+  movedAt: Date | null;
+}
+
+/** Полный и очень краткий пересказ приёмки - поля строки `BookSummary` из набора. */
+export interface AcceptanceSummary {
+  summary: string;
+  brief: string | null;
+  briefHasText: boolean;
+  updatedAt: Date;
+  /**
+   * Сбросить разбор и темы строки (`analysis`, `themes`): набор - вся правда о пересказе.
+   * Нет - поля не трогаются (как у сида вариантов пересказа F04-4).
+   */
+  resetAnalysis?: boolean;
+}
+
+/**
+ * Пересказ версии приёмки и его разделы (`seed-summaries.ts`, `seed-world.ts`): пересказ по
+ * `bookVersionId` (`summary: null` - строка снимается), разделы - номерами подряд с 1. Номера вне
+ * 1..N (в том числе отрицательные от оборванного сдвига, `CHECK` на номер нет) снимаются, остальные
+ * пишутся целиком. Разделы пишутся и без пересказа - так их видит админка (`no-full`).
+ */
+export async function upsertAcceptanceSummary(
+  tx: Prisma.TransactionClient,
+  versionId: string,
+  summary: AcceptanceSummary | null,
+  sections: readonly AcceptanceSummarySection[],
+): Promise<void> {
+  if (summary) {
+    const { resetAnalysis, ...fields } = summary;
+    const row = {
+      ...fields,
+      hasText: true,
+      ...(resetAnalysis ? { analysis: null, themes: null } : {}),
+    };
+    await tx.bookSummary.upsert({
+      where: { bookVersionId: versionId },
+      update: row,
+      create: { ...row, bookVersionId: versionId },
+      select: { id: true },
+    });
+  } else {
+    await tx.bookSummary.deleteMany({ where: { bookVersionId: versionId } });
+  }
+
+  await tx.bookSummarySection.deleteMany({
+    where: {
+      bookVersionId: versionId,
+      number: { notIn: sections.map((_, index) => index + 1) },
+    },
+  });
+  for (const [index, section] of sections.entries()) {
+    const number = index + 1;
+    await tx.bookSummarySection.upsert({
+      where: { bookVersionId_number: { bookVersionId: versionId, number } },
+      update: section,
+      create: { ...section, bookVersionId: versionId, number },
+      select: { id: true },
+    });
+  }
 }
