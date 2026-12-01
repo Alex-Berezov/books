@@ -107,18 +107,24 @@ const PAGE_CALL_TIMEOUT_MS = 840_000;
 const AUTHOR = 'z-ai/glm-5.3';
 const AUTHOR_FALLBACKS = ['qwen/qwen3.7-plus', GPT_TERRA_MODEL];
 
+/**
+ * Этап выбора героев - его умолчания (модель, запасные, температура, пределы) берёт и ход
+ * «Build SEO core» (решение арбитра `F09 | F09-3` Q8): смена здесь меняет и этапы SEO.
+ */
+export const WORLD_SELECT_DEFINITION: Readonly<LlmStageDefinition> = {
+  stage: WORLD_SELECT_STAGE,
+  model: AUTHOR,
+  fallbacks: AUTHOR_FALLBACKS,
+  temperature: 0.2,
+  maxTokens: 8_000,
+  enabled: true,
+  reasoningAnswerReserve: 3_000,
+  callTimeoutMs: CHECK_CALL_TIMEOUT_MS,
+  truncationEndsModel: true,
+};
+
 export const WORLD_WRITE_STAGE_DEFINITIONS: LlmStageDefinition[] = [
-  {
-    stage: WORLD_SELECT_STAGE,
-    model: AUTHOR,
-    fallbacks: AUTHOR_FALLBACKS,
-    temperature: 0.2,
-    maxTokens: 8_000,
-    enabled: true,
-    reasoningAnswerReserve: 3_000,
-    callTimeoutMs: CHECK_CALL_TIMEOUT_MS,
-    truncationEndsModel: true,
-  },
+  { ...WORLD_SELECT_DEFINITION },
   {
     stage: WORLD_PAGE_WRITE_STAGE,
     model: AUTHOR,

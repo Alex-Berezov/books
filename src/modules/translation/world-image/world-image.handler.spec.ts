@@ -79,6 +79,7 @@ describe('TranslationModule.onModuleInit (F08-11d-1)', () => {
       other,
       other,
       other,
+      other,
       drain,
     ).onModuleInit();
 

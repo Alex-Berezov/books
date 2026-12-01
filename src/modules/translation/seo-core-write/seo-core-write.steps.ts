@@ -1,0 +1,240 @@
+import { SeoIntent, SeoKeywordOrigin, SeoVolumeTier } from '@prisma/client';
+import type { SeoBuildEntity, SeoBuildInput } from '../../seo-core/seo-core.service';
+import {
+  SEO_EXCLUDE_FOREIGN_WORK,
+  SEO_EXCLUDE_OFFTOPIC,
+  seoRuleOf,
+  type SeoModelVerdict,
+} from '../../seo-core/seo-distribute';
+import { cleanSeoPhrase, normalizeSeoPhrase, seoWords } from '../../seo-core/seo-normalize';
+import { SEO_CORE_LIMITS } from '../../seo-core/dto/update-seo-keyword.dto';
+import { SEO_CLASSIFY_BATCH, SEO_EXPAND_MAX } from './seo-core-write.constants';
+import {
+  SEO_MODEL_TARGETS,
+  type SeoClassifyInput,
+  type SeoExpandInput,
+} from './seo-core-write.prompts';
+import type { SeoWriteRow } from './seo-core-write.data';
+
+/**
+ * Шаги хода «Build SEO core» без базы и модели (`F09-3`, `tech.md` §4): строки затравки, чистка
+ * ответа расширения, пакеты разметки и ответ модели как решение по строке (решения арбитра
+ * `F09 | F09-3` Q3, Q5).
+ */
+
+/** Строка сборки из фразы: место ещё не известно, пометка «к модели» — по правилам кода (Q3). */
+function rowOf(
+  phrase: string,
+  normalized: string,
+  origin: SeoKeywordOrigin,
+  input: Pick<SeoBuildInput, 'ctx' | 'entities'>,
+): SeoWriteRow {
+  const rule = seoRuleOf(normalized, null, input.ctx);
+  return {
+    phrase,
+    normalized,
+    origin,
+    tier: null,
+    check: !mentionsBook(normalized, input),
+    // Пиратская фраза и «читать онлайн» без читалки — исключения правил кода: модели не нужны.
+    classify: rule !== 'piracy' && rule !== 'noReader',
+    model: null,
+  };
+}
+
+/**
+ * Фраза называет книгу: значимое слово названия (основного или альтернативного), автора или имени
+ * сущности мира. Иначе — «проверить на чужое произведение» (`tech.md` §4 шаг 3).
+ */
+function mentionsBook(normalized: string, input: Pick<SeoBuildInput, 'ctx' | 'entities'>): boolean {
+  const words = new Set(seoWords(normalized));
+  const { ctx } = input;
+  // Служебные слова языка (словарь `functionWords`) и слова короче трёх букв книгу не называют.
+  const functionWords = new Set(ctx.lexicon.functionWords);
+  const nameWord = (word: string): boolean => word.length >= 3 && !functionWords.has(word);
+  const names = [
+    ctx.title,
+    ...(ctx.altTitles ?? []),
+    ctx.author,
+    ...ctx.entities.flatMap((e) => e.forms),
+    ...(ctx.hiddenEntities ?? []).flatMap((e) => e.forms),
+  ];
+  return names.some((name) => seoWords(name).some((word) => nameWord(word) && words.has(word)));
+}
+
+/** Шаг 1: строки затравки шаблонами (`origin: template`). */
+export function seedRows(input: SeoBuildInput): SeoWriteRow[] {
+  return input.templates.map((t) => rowOf(t.phrase, t.normalized, 'template', input));
+}
+
+/**
+ * Шаг 3: ответ расширения — нормализация, свод дублей с затравкой и между собой, пустые и длинные
+ * фразы отбрасываются (не больше `SEO_EXPAND_MAX`); незакреплённые строки ядра идут в ту же
+ * разметку — пересборка раскладывает их заново с ответом модели (`product.md` §3).
+ */
+export function cleanRows(
+  rows: readonly SeoWriteRow[],
+  expanded: readonly string[],
+  unlocked: ReadonlyArray<{ phrase: string; normalized: string; origin: SeoKeywordOrigin }>,
+  input: Pick<SeoBuildInput, 'ctx' | 'entities'>,
+): SeoWriteRow[] {
+  const out = new Map(rows.map((row) => [row.normalized, row] as const));
+  let added = 0;
+  for (const raw of expanded) {
+    if (added >= SEO_EXPAND_MAX) break;
+    const phrase = cleanSeoPhrase(raw);
+    const normalized = normalizeSeoPhrase(phrase);
+    if (normalized === '' || phrase.length > SEO_CORE_LIMITS.phrase || out.has(normalized)) {
+      continue;
+    }
+    out.set(normalized, rowOf(phrase, normalized, 'llm', input));
+    added++;
+  }
+  for (const row of unlocked) {
+    if (!out.has(row.normalized)) {
+      out.set(row.normalized, rowOf(row.phrase, row.normalized, row.origin, input));
+    }
+  }
+  return [...out.values()];
+}
+
+/** Номера строк, которые идут к модели, по пакетам `SEO_CLASSIFY_BATCH`. */
+export function classifyBatches(rows: readonly SeoWriteRow[]): number[][] {
+  const indexes = rows.flatMap((row, i) => (row.classify ? [i] : []));
+  const batches: number[][] = [];
+  for (let i = 0; i < indexes.length; i += SEO_CLASSIFY_BATCH) {
+    batches.push(indexes.slice(i, i + SEO_CLASSIFY_BATCH));
+  }
+  return batches;
+}
+
+/** Пункт ответа разметки (`SEO_CLASSIFY_SHAPE`). */
+export interface SeoClassifyItem {
+  n: number;
+  tier: string;
+  exclude: string;
+  target: string;
+  intent: string;
+  entity: string;
+}
+
+/** Ответ разметки сверх формы: каждый номер пакета ровно один раз (иначе — повтор с замечанием). */
+export function classifyErrors(value: unknown, size: number): string[] {
+  const items = (value as { items?: unknown }).items;
+  if (!Array.isArray(items)) return ['items: not a list'];
+  const seen = new Map<number, number>();
+  for (const item of items as SeoClassifyItem[]) seen.set(item.n, (seen.get(item.n) ?? 0) + 1);
+  const errors: string[] = [];
+  for (let n = 1; n <= size; n++) {
+    const count = seen.get(n) ?? 0;
+    if (count !== 1) errors.push(`n=${n}: answered ${count} times, expected exactly once`);
+  }
+  for (const n of seen.keys()) {
+    if (!Number.isInteger(n) || n < 1 || n > size) errors.push(`n=${n}: no such query`);
+  }
+  return errors;
+}
+
+const isModelTarget = (target: string): target is SeoModelVerdict['target'] & string =>
+  (SEO_MODEL_TARGETS as readonly string[]).includes(target);
+
+const isIntent = (intent: string): intent is SeoIntent =>
+  (Object.values(SeoIntent) as string[]).includes(intent) && intent !== 'offtopic';
+
+const isTier = (tier: string): tier is SeoVolumeTier =>
+  (Object.values(SeoVolumeTier) as string[]).includes(tier);
+
+/** Причины исключения правила 1, которые ставит модель; иное — не исключение. */
+const MODEL_EXCLUDES: ReadonlySet<string> = new Set([
+  SEO_EXCLUDE_FOREIGN_WORK,
+  SEO_EXCLUDE_OFFTOPIC,
+]);
+
+/**
+ * Решение модели по строке (Q3, Q5). Сущность — по ключу версии: видимая — `world_entity`; скрытая или
+ * герой без ключа — `world` с «нет страницы»; ключ, которого в версии нет, или неизвестный раздел —
+ * `main_description` (запрос не теряется, `tech.md` §4 шаг 5).
+ */
+export function verdictOf(
+  item: SeoClassifyItem,
+  entities: ReadonlyMap<string, SeoBuildEntity>,
+): SeoModelVerdict {
+  const excludeReason = MODEL_EXCLUDES.has(item.exclude) ? item.exclude : null;
+  const intent = isIntent(item.intent) ? item.intent : null;
+  const lost = {
+    excludeReason,
+    target: 'main_description',
+    intent,
+    worldEntityId: null,
+    noPage: false,
+  } as const;
+  if (!isModelTarget(item.target)) return lost;
+  if (item.target !== 'world_entity') {
+    return { excludeReason, target: item.target, intent, worldEntityId: null, noPage: false };
+  }
+  if (item.entity === '') {
+    return { excludeReason, target: 'world', intent, worldEntityId: null, noPage: true };
+  }
+  const entity = entities.get(item.entity);
+  if (!entity) return lost;
+  return entity.visible
+    ? { excludeReason, target: 'world_entity', intent, worldEntityId: entity.id, noPage: false }
+    : { excludeReason, target: 'world', intent, worldEntityId: null, noPage: true };
+}
+
+/** Ответ пакета в строки: группа частоты и решение модели у каждой строки пакета. */
+export function withVerdicts(
+  rows: readonly SeoWriteRow[],
+  batch: readonly number[],
+  items: readonly SeoClassifyItem[],
+  entities: ReadonlyMap<string, SeoBuildEntity>,
+): SeoWriteRow[] {
+  const byN = new Map(items.map((item) => [item.n, item] as const));
+  const next = [...rows];
+  batch.forEach((rowIndex, i) => {
+    const item = byN.get(i + 1);
+    if (!item) return;
+    next[rowIndex] = {
+      ...next[rowIndex],
+      tier: isTier(item.tier) ? item.tier : null,
+      model: verdictOf(item, entities),
+    };
+  });
+  return next;
+}
+
+/** Вход расширения (шаг 2 и оценка): видимые герои с формами имени, темы анализа и затравка (Q6). */
+export function expandInputOf(
+  input: SeoBuildInput,
+  themes: readonly string[],
+  seeds: readonly string[],
+): SeoExpandInput {
+  const forms = new Map(input.ctx.entities.map((e) => [e.id, e.forms] as const));
+  return {
+    language: input.language,
+    title: input.title,
+    altTitles: input.altTitles,
+    author: input.author,
+    year: input.year,
+    characters: input.entities
+      .filter((e) => e.type === 'character' && e.visible)
+      .map((e) => ({ name: e.name, forms: forms.get(e.id) ?? [] })),
+    themes,
+    seeds,
+  };
+}
+
+/** Вход разметки пакета (шаг 5 и оценка — один вход, ревью `F09-3` круг 1). */
+export function classifyInputOf(
+  input: SeoBuildInput,
+  queries: SeoClassifyInput['queries'],
+): SeoClassifyInput {
+  return {
+    language: input.language,
+    title: input.title,
+    altTitles: input.altTitles,
+    author: input.author,
+    entities: input.entities.map((e) => ({ key: e.key, type: e.type, name: e.name })),
+    queries,
+  };
+}

@@ -11,7 +11,7 @@ describe('seedSeoCandidates (F09-1)', () => {
     expect(phrases).toContain('Обломов');
     expect(phrases).toContain('Обломов Иван Гончаров');
     expect(phrases).toContain('Андрей Штольц характеристика');
-    expect(phrases).toContain('Ольга Ильинская образ');
+    expect(phrases).toContain('образ Ольга Ильинская');
     expect(new Set(out.map((c) => c.normalized)).size).toBe(out.length);
   });
 
@@ -31,7 +31,7 @@ describe('seedSeoCandidates (F09-1)', () => {
       { name: 'Обломов' },
     ]);
     expect(out.map((c) => c.normalized)).toEqual(
-      expect.arrayContaining(['обломов характеристика', 'обломов образ']),
+      expect.arrayContaining(['обломов характеристика', 'образ обломов']),
     );
   });
 

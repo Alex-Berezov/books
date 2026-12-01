@@ -1,11 +1,12 @@
 import request from 'supertest';
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { Language, RoleName } from '@prisma/client';
+import { Language, Prisma, RoleName } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { WorldMentionsSchedulerService } from '../src/modules/book-world/world-mentions-scheduler.service';
+import { SEO_CORE_MAX_KEYWORDS, SeoCoreService } from '../src/modules/seo-core/seo-core.service';
 import { httpServerOf } from './http-server';
 import { createBookFixture } from './helpers/book-fixture';
 import { grantStaffRoles } from './helpers/staff-roles';
@@ -20,6 +21,7 @@ interface Keyword {
   tier: string | null;
   excludeReason: string | null;
   editorLocked: boolean;
+  noPage: boolean;
 }
 interface Core {
   versionId: string;
@@ -45,6 +47,11 @@ const ORDER = [
  * (приёмка карточки: все разделы §1 у версии из сида), закреплённые строки пересборка не трогает,
  * ручное добавление, групповые действия, выгрузка CSV; ни одно поле ядра не уходит в публичные
  * ответы версии, пересказа, анализа и мира.
+ *
+ * F09-3: ручки затравки больше нет (решение арбитра `F09 | F09-3` Q7) — затравка стала шагом 1 хода
+ * «Build SEO core». Сборка без модели здесь — запись сборки (`SeoCoreService.writeBuild`) строк
+ * затравки без ответа модели: то же, что делала ручка. Ход — только `admin` (Q1); потолок 5000 строк
+ * и места пятёрки читаются под замком ядра (L-019).
  */
 describe('SEO core e2e (F09-1)', () => {
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -104,8 +111,17 @@ describe('SEO core e2e (F09-1)', () => {
     return v.id;
   };
 
-  const seed = async (versionId: string): Promise<Core> =>
-    (await auth(http().post(`${base(versionId)}/seed`)).expect(200)).body as Core;
+  /** Сборка без модели: строки затравки шаблонами записью сборки (шаги 1 и 6 хода `F09-3`). */
+  const seed = async (versionId: string): Promise<Core> => {
+    const svc = app.get(SeoCoreService);
+    const input = await svc.buildInput(versionId);
+    await svc.writeBuild(
+      versionId,
+      input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
+      new Prisma.Decimal(0),
+    );
+    return (await auth(http().get(base(versionId))).expect(200)).body as Core;
+  };
   const section = (core: Core, target: string) =>
     core.sections.find((s) => s.target === target)?.keywords ?? [];
   const find = (core: Core, phrase: string) =>
@@ -151,7 +167,6 @@ describe('SEO core e2e (F09-1)', () => {
     const routes: Array<['get' | 'post' | 'patch', string]> = [
       ['get', base(versionId)],
       ['get', `${base(versionId)}/export.csv`],
-      ['post', `${base(versionId)}/seed`],
       ['post', `${base(versionId)}/keywords`],
       ['post', `${base(versionId)}/keywords/bulk`],
       ['patch', `/admin/seo-keywords/${keywordId}`],
@@ -163,13 +178,88 @@ describe('SEO core e2e (F09-1)', () => {
       await auth(http()[method](url), 'lawyer').expect(403);
     }
     await auth(http().get(base(versionId)), 'cm').expect(200);
-    await auth(http().post(`${base(versionId)}/seed`), 'cm').expect(200);
+    await auth(http().post(`${base(versionId)}/keywords`), 'cm')
+      .send({ phrase: 'oblomov sofa', target: 'main_faq' })
+      .expect(201);
+  });
+
+  // F09-3, Q7: ручка затравки снята; Q1: ход «Build SEO core» — только admin, как соседние ходы.
+  it('the seed route is gone; the SEO core run is admin-only', async () => {
+    const versionId = await version();
+    await auth(http().post(`${base(versionId)}/seed`)).expect(404);
+    const drafts = `/admin/versions/${versionId}/drafts/seo_core_write`;
+    for (const [method, url] of [
+      ['get', drafts],
+      ['get', `${drafts}/estimate`],
+      ['post', drafts],
+    ] as const) {
+      await http()[method](url).expect(401);
+      await auth(http()[method](url), 'cm').expect(403);
+      await auth(http()[method](url), 'user').expect(403);
+    }
+    const state = await auth(http().get(drafts)).expect(200);
+    expect(state.body).toEqual({ draft: null });
+  });
+
+  // L-019 (решение `F09 | F09-3` Q10): потолок ядра читается под замком. Пока другая транзакция
+  // держит замок ядра, добавление ждёт; она дописывает 5000-ю строку — добавление получает 409.
+  it('the 5000 limit holds against a parallel writer: add waits for the core lock', async () => {
+    const versionId = await version();
+    const core = await db.seoCore.create({ data: { bookVersionId: versionId } });
+    await db.seoKeyword.createMany({
+      data: Array.from({ length: SEO_CORE_MAX_KEYWORDS - 1 }, (_, i) => ({
+        coreId: core.id,
+        phrase: `filler ${i}`,
+        normalized: `filler ${i}`,
+        target: 'main_description' as const,
+        intent: 'find' as const,
+        origin: 'manual' as const,
+        editorLocked: true,
+      })),
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    const holder = db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "SeoCore" WHERE "id" = ${core.id} FOR UPDATE`;
+        locked();
+        await held;
+        await tx.seoKeyword.create({
+          data: {
+            coreId: core.id,
+            phrase: 'the last one',
+            normalized: 'the last one',
+            target: 'main_description',
+            intent: 'find',
+            origin: 'manual',
+            editorLocked: true,
+          },
+        });
+      },
+      { timeout: 30_000, maxWait: 10_000 },
+    );
+    await lockTaken;
+    let settled = false;
+    const adding = auth(http().post(`${base(versionId)}/keywords`))
+      .send({ phrase: 'oblomov sofa', target: 'main_faq' })
+      .then((res) => {
+        settled = true;
+        return res;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(settled).toBe(false);
+    release();
+    await holder;
+    expect((await adding).status).toBe(409);
+    expect(await db.seoKeyword.count({ where: { coreId: core.id } })).toBe(SEO_CORE_MAX_KEYWORDS);
   });
 
   it('404: unknown version, unknown keyword, entity or keyword of another version', async () => {
     const missing = randomUUID();
     await auth(http().get(base(missing))).expect(404);
-    await auth(http().post(`${base(missing)}/seed`)).expect(404);
+    await auth(http().get(`/admin/versions/${missing}/drafts/seo_core_write/estimate`)).expect(404);
     await auth(http().get(`${base(missing)}/export.csv`)).expect(404);
     await auth(http().post(`${base(missing)}/keywords`))
       .send({ phrase: 'oblomov', target: 'main_meta' })
@@ -220,7 +310,10 @@ describe('SEO core e2e (F09-1)', () => {
     await db.seoKeyword.createMany({
       data: [
         { phrase: 'Oblomov download epub', normalized: 'oblomov download epub' },
-        { phrase: 'Oblomov sofa', normalized: 'oblomov sofa', tier: 'low' as const },
+        // Правило 6 по low — только измеренная частота (решение `F09 | F09-3 живая проверка`).
+        { phrase: 'Oblomov sofa', normalized: 'oblomov sofa', tier: 'low' as const, volume: 10 },
+        // Оценка low без измерения правило 6 не включает: правило 8 — main_description.
+        { phrase: 'Oblomov armchair', normalized: 'oblomov armchair', tier: 'low' as const },
         {
           phrase: 'Oblomov dressing gown',
           normalized: 'oblomov dressing gown',
@@ -242,6 +335,10 @@ describe('SEO core e2e (F09-1)', () => {
       intent: 'offtopic',
     });
     expect(find(withReader, 'Oblomov sofa')).toMatchObject({ target: 'main_faq', tier: 'low' });
+    expect(find(withReader, 'Oblomov armchair')).toMatchObject({
+      target: 'main_description',
+      tier: 'low',
+    });
     // Правило 8: «название + другое слово» без маркера и без формы имени — main_description.
     expect(find(withReader, 'Oblomov dressing gown')).toMatchObject({
       target: 'main_description',
@@ -283,7 +380,10 @@ describe('SEO core e2e (F09-1)', () => {
   it('seed on the version from the seed data (world-acceptance en): hero templates for characters only', async () => {
     const seeded = await db.bookVersion.findFirst({
       where: { book: { slug: 'world-acceptance' }, language: Language.en },
-      select: { id: true, worldEntities: { select: { name: true, type: true } } },
+      select: {
+        id: true,
+        worldEntities: { select: { name: true, type: true, isVisible: true } },
+      },
     });
     expect(seeded).not.toBeNull();
     const core = await seed(seeded!.id);
@@ -298,8 +398,12 @@ describe('SEO core e2e (F09-1)', () => {
         inTemplates: phrases.some((ph) => ph.includes(e.name.toLowerCase())),
       }).toEqual({ name: e.name, inTemplates: false });
     }
-    const hero = seeded!.worldEntities.find((e) => e.type === 'character');
+    const hero = seeded!.worldEntities.find((e) => e.type === 'character' && e.isVisible);
     expect(phrases.some((ph) => ph.includes(hero!.name.toLowerCase()))).toBe(true);
+    // F09-3, Q5: у скрытого героя страницы нет — шаблонов по нему тоже нет.
+    const hidden = seeded!.worldEntities.find((e) => e.type === 'character' && !e.isVisible);
+    expect(hidden).toBeDefined();
+    expect(phrases.some((ph) => ph.includes(`${hidden!.name.toLowerCase()} `))).toBe(false);
   });
 
   it('every language seeds and places by its own lexicon', async () => {
@@ -441,7 +545,9 @@ describe('SEO core e2e (F09-1)', () => {
     expect(res.headers['vary']).toMatch(/Authorization/);
     for (const json of [
       await auth(http().get(base(versionId))).expect(200),
-      await auth(http().post(`${base(versionId)}/seed`)).expect(200),
+      await auth(http().post(`${base(versionId)}/keywords`))
+        .send({ phrase: 'oblomov sofa', target: 'main_faq' })
+        .expect(201),
     ]) {
       expect(json.headers['cache-control']).toBe('private, no-store');
       expect(json.headers['vary']).toMatch(/Authorization/);

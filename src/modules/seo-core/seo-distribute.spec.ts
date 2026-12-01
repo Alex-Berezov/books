@@ -443,10 +443,12 @@ describe('placeSeoPhrase: an alternative title containing the main one (F09-1, �
 
 describe('placeSeoPhrase: product.md §4 (F09-1)', () => {
   it.each(CASES)('%s [%s] %s', (_rule, language, book, phrase, expected, options = {}) => {
+    // Группа частоты в этих случаях — измеренная (правило 6 по low — только у неё).
     const placed = placeSeoPhrase(
       normalizeSeoPhrase(phrase),
       options.tier ?? null,
       ctx(language, book, options.hasReader ?? true),
+      true,
     );
     expect(placed).toMatchObject(expected);
     if (expected.target !== 'world_entity') expect(placed.worldEntityId).toBeNull();
@@ -561,5 +563,183 @@ describe('compareSeoVolume (F09-1)', () => {
       { volume: null, tier: 'low' },
       { volume: null, tier: null },
     ]);
+  });
+});
+
+describe('F09-3: rule 7 only with the title, hidden entities, the model verdict', () => {
+  const book = ctx('ru', OBLOMOV);
+  const place = (
+    phrase: string,
+    options: { tier?: SeoVolumeTier; hasReader?: boolean; measured?: boolean } = {},
+  ) =>
+    placeSeoPhrase(
+      normalizeSeoPhrase(phrase),
+      options.tier ?? null,
+      ctx('ru', OBLOMOV, options.hasReader ?? true),
+      options.measured ?? true,
+    );
+
+  // Решение `F09 | F09-3` Q4: маркер правила 7 без основного и альтернативного названия — правило 8.
+  it.each([
+    ['читать онлайн бесплатно', 'read'],
+    ['книга про лень', 'find'],
+    ['о чем роман про диван', 'find'],
+    ['отзывы о романе', 'find'],
+  ] as const)('«%s» without the title goes to main_description, intent %s', (phrase, intent) => {
+    expect(place(phrase)).toMatchObject({ target: 'main_description', intent });
+  });
+
+  it.each(['обломов читать онлайн', 'обломов книга', 'обломов отзывы'])(
+    '«%s» with the title stays a candidate of main_meta',
+    (phrase) => {
+      expect(place(phrase).target).toBe('main_meta');
+    },
+  );
+
+  // Решение `F09 | F09-3 круг 1` R1: по low правило 6 не берёт название и «название + автор»;
+  // вопрос с названием и голый low без названия — FAQ, как прежде.
+  it.each([
+    ['обломов', 'main_meta'],
+    ['обломов гончаров', 'main_meta'],
+    ['обломов читать онлайн', 'main_faq'],
+    ['почему обломов', 'main_faq'],
+    ['лень и диван', 'main_faq'],
+  ] as const)('«%s» with tier low goes to %s', (phrase, target) => {
+    expect(place(phrase, { tier: 'low' }).target).toBe(target);
+  });
+
+  // Решение `F09 | F09-3 живая проверка`: оценка модели low строку в FAQ не переводит — строка правила 8
+  // получает раздел модели; измеренный low — FAQ, как прежде; вопрос — FAQ всегда.
+  it('a model estimate low keeps the model section; a measured low goes to FAQ', () => {
+    const verdict = {
+      excludeReason: null,
+      target: 'analysis' as const,
+      intent: 'meaning' as const,
+      worldEntityId: null,
+      noPage: false,
+    };
+    const [estimated, measured, question] = distributeSeoCore(
+      [
+        { normalized: 'обломов модернизм', volume: null, tier: 'low', model: verdict },
+        { normalized: 'обломов модернизм', volume: 10, tier: 'low', model: verdict },
+        { normalized: 'почему обломов лежит', volume: null, tier: 'low', model: verdict },
+      ],
+      book,
+    );
+    expect(estimated).toMatchObject({ target: 'analysis', intent: 'meaning' });
+    expect(measured.target).toBe('main_faq');
+    expect(question.target).toBe('main_faq');
+    expect(place('лень и диван', { tier: 'low', measured: false }).target).toBe('main_description');
+  });
+
+  // Решение `F09 | F09-3 круг 3`: вопрос о концовке или смерти на ru — FAQ правилом 6, как в других языках.
+  it.each(['обломов как заканчивается', 'обломов чем все закончилось', 'как умер обломов'])(
+    '«%s» is a question: main_faq',
+    (phrase) => {
+      expect(place(phrase, { measured: false }).target).toBe('main_faq');
+    },
+  );
+
+  // Посадка порядка правил (Q10): пиратский маркер (1) главнее имени героя (2).
+  it('rule 1 wins over rule 2: a piracy phrase with a hero name is excluded', () => {
+    expect(place('штольц скачать')).toMatchObject({
+      target: 'excluded',
+      excludeReason: 'piracy',
+      worldEntityId: null,
+    });
+  });
+
+  // Посадка порядка правил (Q10): «читать онлайн» без читалки (5а) главнее вопроса и `low` (6).
+  it('rule 5a wins over rule 6: read online without a reader is excluded, a question or low too', () => {
+    for (const [phrase, tier] of [
+      ['почему обломов читать онлайн', null],
+      ['обломов читать онлайн', 'low'],
+    ] as const) {
+      expect(place(phrase, { tier: tier ?? undefined, hasReader: false })).toMatchObject({
+        target: 'excluded',
+        excludeReason: 'no_reader',
+      });
+    }
+    expect(place('почему обломов лежит').target).toBe('main_faq');
+  });
+
+  // Q5: скрытая сущность — правило 2 к ней не привязывает, раздел `world` с «нет страницы».
+  it('a hidden entity gives world with no page, a visible one world_entity', () => {
+    const withHidden: SeoDistributeContext = {
+      ...book,
+      hiddenEntities: [{ id: 'zakhar', forms: ['захар'] }],
+    };
+    expect(placeSeoPhrase('захар характеристика', null, withHidden)).toMatchObject({
+      target: 'world',
+      worldEntityId: null,
+      noPage: true,
+    });
+    expect(placeSeoPhrase('штольц характеристика', null, withHidden)).toMatchObject({
+      target: 'world_entity',
+      worldEntityId: 'stolz',
+      noPage: false,
+    });
+  });
+
+  // Q3: модель решает только строки правила 8; её исключение главнее правил 2–7, но не пиратского.
+  const model = (over: Record<string, unknown>) => ({
+    excludeReason: null,
+    target: null,
+    intent: null,
+    worldEntityId: null,
+    noPage: false,
+    ...over,
+  });
+  const run = (rows: Array<[string, ReturnType<typeof model> | null]>, lockedMeta = 0) =>
+    distributeSeoCore(
+      rows.map(([phrase, verdict]) => ({
+        normalized: normalizeSeoPhrase(phrase),
+        volume: null,
+        tier: null,
+        model: verdict as never,
+      })),
+      book,
+      lockedMeta,
+    );
+
+  it('the model places a rule 8 row and leaves rule 1-7 rows to the code', () => {
+    const [fallback, summary, entity] = run([
+      ['обломов экранизация', model({ target: 'world_entity', worldEntityId: 'stolz' })],
+      ['обломов краткое содержание', model({ target: 'analysis' })],
+      ['штольц характеристика', model({ target: 'main_faq' })],
+    ]);
+    expect(fallback).toMatchObject({
+      target: 'world_entity',
+      worldEntityId: 'stolz',
+      intent: 'character',
+    });
+    expect(summary.target).toBe('summary');
+    expect(entity).toMatchObject({ target: 'world_entity', worldEntityId: 'stolz' });
+  });
+
+  it('a model exclusion beats rules 2-7 but not the piracy marker', () => {
+    const [foreign, piracy] = run([
+      ['штольц характеристика', model({ excludeReason: 'foreign_work' })],
+      ['обломов скачать', model({ excludeReason: 'offtopic' })],
+    ]);
+    expect(foreign).toMatchObject({ target: 'excluded', excludeReason: 'foreign_work' });
+    expect(piracy).toMatchObject({ target: 'excluded', excludeReason: 'piracy' });
+  });
+
+  // Решение `F09 | F09-3 круг 2` R3: модель не даёт main_meta — строка правила 8 идёт в
+  // main_description с намерением модели, пятёрку собирает только правило 7.
+  it('main_meta of the model goes to main_description; the five comes from rule 7 only', () => {
+    const [film, read] = run([
+      ['обломов экранизация', model({ target: 'main_meta', intent: 'find' })],
+      ['читать онлайн бесплатно', model({ target: 'main_meta', intent: 'read' })],
+    ]);
+    expect(film).toMatchObject({ target: 'main_description', intent: 'find' });
+    expect(read).toMatchObject({ target: 'main_description', intent: 'read' });
+    const five = run([
+      ['обломов', null],
+      ['обломов гончаров', null],
+      ['обломов экранизация', model({ target: 'main_meta' })],
+    ]);
+    expect(five.map((p) => p.target)).toEqual(['main_meta', 'main_meta', 'main_description']);
   });
 });

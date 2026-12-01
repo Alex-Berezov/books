@@ -57,7 +57,13 @@ import {
   WorldWriteValueDto,
 } from '../dto/world-write-response.dto';
 import { WorldWriteService } from '../world-write/world-write.service';
-import type { RunKind } from '../draft-quality/run-regen';
+import {
+  SeoCoreWriteDto,
+  SeoCoreWriteEstimateDto,
+  SeoCoreWriteStateDto,
+} from '../dto/seo-core-write-response.dto';
+import { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
+import { isProposalRunKind, type ProposalRunKind, type RunKind } from '../draft-quality/run-regen';
 import { MarkAutoTextReadDto } from '../dto/auto-text-read-request.dto';
 import { AutoTextReadDto } from '../dto/auto-text-read-response.dto';
 import {
@@ -136,6 +142,12 @@ const WORLD_ESTIMATE_CONFLICTS = [
   STAGE_CONFLICTS,
 ].join('; ');
 
+const SEO_CORE_START_CONFLICTS = [
+  'DRAFT_IN_PROGRESS: an SEO core run is being built',
+  'LLM_CEILING_REACHED: the spending ceiling is reached',
+  STAGE_CONFLICTS,
+].join('; ');
+
 const WORLD_ITEM_CONFLICTS =
   'WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated';
 
@@ -146,6 +158,18 @@ const RUN_RESPONSE = {
       { $ref: getSchemaPath(SummaryWriteDto) },
       { $ref: getSchemaPath(AnalysisWriteDto) },
       { $ref: getSchemaPath(WorldWriteDto) },
+    ],
+  },
+};
+
+/** Отмена хода: ход «Build SEO core» тоже (`F09-3`), у него предложений нет. */
+const DISCARD_RUN_RESPONSE = {
+  schema: {
+    oneOf: [
+      { $ref: getSchemaPath(SummaryWriteDto) },
+      { $ref: getSchemaPath(AnalysisWriteDto) },
+      { $ref: getSchemaPath(WorldWriteDto) },
+      { $ref: getSchemaPath(SeoCoreWriteDto) },
     ],
   },
 };
@@ -201,6 +225,7 @@ const ANALYSIS_ITEM_CONFLICTS =
   WorldAcceptAllDto,
   AnalysisWriteValueDto,
   WorldWriteValueDto,
+  SeoCoreWriteDto,
 )
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.Admin)
@@ -211,6 +236,7 @@ export class ContentDraftController {
     private readonly summaryWrite: SummaryWriteService,
     private readonly analysisWrite: AnalysisWriteService,
     private readonly worldWrite: WorldWriteService,
+    private readonly seoCoreWrite: SeoCoreWriteService,
     private readonly autoTextRead: AutoTextReadService,
   ) {}
 
@@ -221,6 +247,69 @@ export class ContentDraftController {
    */
   private async byKind<R>(id: string, handlers: Record<RunKind, () => Promise<R>>): Promise<R> {
     return handlers[await this.drafts.runKindOf(id)]();
+  }
+
+  /**
+   * Развилка ручек предложений (`F09 | F09-3` Q2): вид хода без предложений (`seo_core_write`) - 404,
+   * как строка не хода.
+   */
+  private async byProposalKind<R>(
+    id: string,
+    handlers: Record<ProposalRunKind, () => Promise<R>>,
+  ): Promise<R> {
+    const kind = await this.drafts.runKindOf(id);
+    if (!isProposalRunKind(kind)) throw new NotFoundException('Run not found');
+    return handlers[kind]();
+  }
+
+  // Ход «Build SEO core» (`F09-3`, `features/F09-seo-core/tech.md` §4; решение арбитра `F09 | F09-3`
+  // Q1): маршруты как у соседних ходов; предложений нет - отмена общей `content-drafts/:id/discard-run`.
+
+  @Get('versions/:id/drafts/seo_core_write/estimate')
+  @ApiOperation({
+    summary:
+      'Upper cost estimate of the SEO core run: the expansion of the template seed by the model and the classification of the queries in batches, each call × 2',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: SeoCoreWriteEstimateDto })
+  @ApiNotFoundResponse({ description: 'Book version not found' })
+  @ApiConflictResponse({ description: STAGE_CONFLICTS })
+  seoCoreEstimate(@Param('id', ParseUUIDPipe) id: string): Promise<SeoCoreWriteEstimateDto> {
+    return this.seoCoreWrite.estimate(id);
+  }
+
+  @Get('versions/:id/drafts/seo_core_write')
+  @ApiOperation({
+    summary:
+      'The latest SEO core run that is not discarded, in any status: its steps, classification batches and spending; null - none',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: SeoCoreWriteStateDto })
+  seoCoreLatest(@Param('id', ParseUUIDPipe) id: string): Promise<SeoCoreWriteStateDto> {
+    return this.seoCoreWrite.latest(id);
+  }
+
+  @Post('versions/:id/drafts/seo_core_write')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary:
+      '«Build SEO core»: template seed, expansion by the model, cleaning, classification and the write of the SEO core of the version in the background under its own operation; unlocked keywords are placed again, locked ones keep their target; the previous ready or failed run is discarded',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiAcceptedResponse({ type: SeoCoreWriteDto })
+  @ApiNotFoundResponse({ description: 'Book version not found' })
+  @ApiConflictResponse({ description: SEO_CORE_START_CONFLICTS })
+  @ApiServiceUnavailableResponse({ description: 'LLM_DISABLED: no OpenRouter key' })
+  seoCoreStart(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: StartContentDraftDto,
+    @Req() req: { user: RequestUser },
+  ): Promise<SeoCoreWriteDto> {
+    return this.seoCoreWrite.start(
+      id,
+      dto.limitUsd != null ? new Prisma.Decimal(dto.limitUsd) : undefined,
+      req.user.userId,
+    );
   }
 
   // Ход мира «Write World» (`F08-4a`, `features/F08-book-wiki/tech.md` §5): свои литеральные
@@ -469,7 +558,7 @@ export class ContentDraftController {
   ): Promise<AnalysisWriteValueDto | WorldWriteValueDto> {
     // У хода пересказа содержимого предложения нет (текст - в его ответе): 404 сразу после выборки
     // вида. Анализ и мир читают строку ещё раз в своём сервисе (вид нужен до него).
-    return this.byKind<AnalysisWriteValueDto | WorldWriteValueDto>(id, {
+    return this.byProposalKind<AnalysisWriteValueDto | WorldWriteValueDto>(id, {
       summary_write: () => Promise.reject(new NotFoundException('Run not found')),
       analysis_write: () => this.analysisWrite.proposal(id, index),
       world_write: () => this.worldWrite.proposal(id, index),
@@ -500,7 +589,7 @@ export class ContentDraftController {
     @Req() req: { user: RequestUser },
   ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
     const remark = dto.remark || null;
-    return this.byKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+    return this.byProposalKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
       summary_write: () => this.summaryWrite.regenerate(id, index, remark, req.user.userId),
       analysis_write: () => this.analysisWrite.regenerate(id, index, remark, req.user.userId),
       world_write: () => this.worldWrite.regenerate(id, index, remark, req.user.userId),
@@ -528,7 +617,7 @@ export class ContentDraftController {
     @Param('index', ParseIntPipe) index: number,
     @Body() dto: AcceptSummaryItemDto,
   ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
-    return this.byKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+    return this.byProposalKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
       summary_write: () => this.summaryWrite.accept(id, index, dto.confirmChapterChange === true),
       analysis_write: () => this.analysisWrite.accept(id, index, dto.expectedPrint),
       world_write: () => this.worldWrite.accept(id, index, dto.expectedPrint),
@@ -555,7 +644,7 @@ export class ContentDraftController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('index', ParseIntPipe) index: number,
   ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
-    return this.byKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+    return this.byProposalKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
       summary_write: () => this.summaryWrite.discardItem(id, index),
       analysis_write: () => this.analysisWrite.discardItem(id, index),
       world_write: () => this.worldWrite.discardItem(id, index),
@@ -566,10 +655,10 @@ export class ContentDraftController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'Discard a summary or analysis run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields and the blocks are not touched',
+      'Discard a summary, analysis, world or SEO core run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks and the SEO core are not touched',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse(RUN_RESPONSE)
+  @ApiOkResponse(DISCARD_RUN_RESPONSE)
   @ApiNotFoundResponse({ description: 'Run not found (a draft of another kind too)' })
   @ApiConflictResponse({
     description:
@@ -577,11 +666,12 @@ export class ContentDraftController {
   })
   async discardRun(
     @Param('id', ParseUUIDPipe) id: string,
-  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
-    return this.byKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | SeoCoreWriteDto> {
+    return this.byKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | SeoCoreWriteDto>(id, {
       summary_write: () => this.summaryWrite.discard(id),
       analysis_write: () => this.analysisWrite.discard(id),
       world_write: () => this.worldWrite.discard(id),
+      seo_core_write: () => this.seoCoreWrite.discard(id),
     });
   }
 
@@ -600,7 +690,7 @@ export class ContentDraftController {
   async acceptAll(
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<SummaryWriteDto | AnalysisAcceptAllDto | WorldAcceptAllDto> {
-    return this.byKind<SummaryWriteDto | AnalysisAcceptAllDto | WorldAcceptAllDto>(id, {
+    return this.byProposalKind<SummaryWriteDto | AnalysisAcceptAllDto | WorldAcceptAllDto>(id, {
       summary_write: () => this.summaryWrite.acceptAll(id),
       analysis_write: () => this.analysisWrite.acceptAll(id),
       world_write: () => this.worldWrite.acceptAll(id),

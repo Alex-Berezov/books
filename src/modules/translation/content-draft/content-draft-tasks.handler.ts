@@ -11,7 +11,7 @@ import {
 } from './content-draft.constants';
 import { ContentDraftService, draftTaskInput } from './content-draft.service';
 import { summaryWriteTaskInput, SummaryWriteHandler } from '../summary-write/summary-write.handler';
-import { draftRowOf, isRunKind, RunKind } from '../draft-quality/run-regen';
+import { draftRowOf, isRunKind, ProposalRunKind, RunKind } from '../draft-quality/run-regen';
 import { failRun } from '../draft-quality/run-steps';
 import { pauseOnFailure } from '../pause-by-failure';
 import {
@@ -19,12 +19,14 @@ import {
   analysisWriteTaskInput,
 } from '../analysis-write/analysis-write.handler';
 import { WorldWriteHandler, worldWriteTaskInput } from '../world-write/world-write.handler';
+import { seoCoreWriteTaskInput } from '../seo-core-write/seo-core-write.handler';
 
 /** Задача хода своего вида (Л1 `F07-1a`): задача заготовки отбила бы строку чужого вида. */
 const RUN_TASK: Record<RunKind, typeof analysisWriteTaskInput> = {
   summary_write: summaryWriteTaskInput,
   analysis_write: analysisWriteTaskInput,
   world_write: worldWriteTaskInput,
+  seo_core_write: seoCoreWriteTaskInput,
 };
 
 /** Обработчик хода с перегенерациями: «Continue» и отмена её операции. */
@@ -51,8 +53,11 @@ export class ContentDraftTasksHandler implements LlmOperationKindHandler {
     private readonly worldWrite: WorldWriteHandler,
   ) {}
 
-  /** Обработчики ходов по виду (решение арбитра `F08 | F08-4`, Q10): вид без записи не собирается. */
-  private get owners(): Record<RunKind, RegenOwner> {
+  /**
+   * Обработчики ходов с перегенерациями по виду (решение арбитра `F08 | F08-4`, Q10): вид без записи
+   * не собирается. Ход «Build SEO core» перегенераций не имеет (`F09 | F09-3` Q2).
+   */
+  private get owners(): Record<ProposalRunKind, RegenOwner> {
     return {
       summary_write: this.summaryWrite,
       analysis_write: this.analysisWrite,

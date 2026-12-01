@@ -4,7 +4,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, SeoIntent, SeoTarget } from '@prisma/client';
+import {
+  Language,
+  Prisma,
+  SeoIntent,
+  SeoKeywordOrigin,
+  SeoTarget,
+  SeoVolumeTier,
+  WorldEntityType,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseJsonStringArray } from '../../shared/prisma/json-string-array.util';
 import { readerNameForms } from '../book-world/book-world-data';
@@ -25,18 +33,19 @@ import {
   intentForTarget,
   SEO_EXCLUDE_EDITOR,
   type SeoDistributeContext,
+  type SeoModelVerdict,
   type SeoPlacement,
 } from './seo-distribute';
 import { cleanSeoPhrase, normalizeSeoPhrase } from './seo-normalize';
-import { seedSeoCandidates } from './seo-seed';
+import { seedSeoCandidates, type SeoSeedCandidate } from './seo-seed';
 
 /** Потолок строк ядра одной версии: выборки собираются в память целиком. */
 export const SEO_CORE_MAX_KEYWORDS = 5000;
 /** Потолок сущностей мира версии в затравке и правиле 2. */
 const SEO_CORE_MAX_ENTITIES = 500;
 /**
- * Транзакции затравки и группового действия: затравка на тысячах строк не укладывается в 5 с
- * по умолчанию, а групповое действие ждёт её блокировок строк (L-020).
+ * Транзакции записи сборки и группового действия: запись тысяч строк не укладывается в 5 с
+ * по умолчанию, а групповое действие ждёт замка ядра (L-020).
  */
 const SEO_CORE_TX = { timeout: 30_000, maxWait: 10_000 };
 
@@ -58,21 +67,79 @@ const KEYWORD_SELECT = {
   gscClicks: true,
   gscPosition: true,
   editorLocked: true,
+  noPage: true,
   worldEntity: { select: { id: true, key: true, name: true } },
 } satisfies Prisma.SeoKeywordSelect;
 
 type KeywordRow = Prisma.SeoKeywordGetPayload<{ select: typeof KEYWORD_SELECT }>;
 
-interface Placement {
-  target: SeoTarget;
-  worldEntityId: string | null;
-  excludeReason: string | null;
+type Placement = Omit<SeoPlacement, 'intent'>;
+
+/** Сущность мира версии во входе сборки: ключ для ответа модели, видимость — «нет страницы» (Q5). */
+export interface SeoBuildEntity {
+  id: string;
+  key: string;
+  type: WorldEntityType;
+  name: string;
+  visible: boolean;
+}
+
+/** Данные версии для сборки ядра (`F09-3`): правила, затравка и вход модели. */
+export interface SeoBuildInput {
+  language: Language;
+  ctx: SeoDistributeContext;
+  title: string;
+  author: string;
+  altTitles: string[];
+  year: number | null;
+  entities: SeoBuildEntity[];
+  /** Кандидаты затравки шаблонами (шаг 1). */
+  templates: SeoSeedCandidate[];
 }
 
 /**
- * SEO-ядро версии (F09-1): чтение для вкладки «SEO», затравка шаблонами с раскладкой правилами
- * кода, ручные правки редактора и выгрузка CSV. Модели и провайдеров здесь нет (`F09-3`, `F09-4`).
- * Публичных ручек нет (U3): ядро читают только админские ручки этого модуля.
+ * Ход, который пишет ядро (`F09-3`): `owns` — ход ещё строится этой операцией (до замка ядра);
+ * `onWritten` — отметка шага хода в той же транзакции, что запись ядра (обрыв между ними иначе давал
+ * повтор с «записано 0», ревью F09-3 круг 2).
+ */
+export interface SeoBuildRunHooks {
+  owns?: (tx: Prisma.TransactionClient) => Promise<boolean>;
+  onWritten?: (tx: Prisma.TransactionClient, written: number) => Promise<void>;
+}
+
+/** Строка, которую принёс ход сборки (шаги 1–5), для записи шагом 6. */
+export interface SeoBuildRow {
+  phrase: string;
+  normalized: string;
+  origin: SeoKeywordOrigin;
+  tier: SeoVolumeTier | null;
+  model: SeoModelVerdict | null;
+}
+
+/**
+ * Замок ядра версии (`L-019`, решение `F09 | F09-3` Q10): ядро создаётся при первой записи, его строка
+ * берётся `FOR UPDATE` первым шагом каждого писателя — ручное добавление, правка, групповое действие
+ * и запись сборки. Потолок строк и закреплённые строки `main_meta` читаются уже под замком: два
+ * параллельных писателя встают в очередь, а не считают по одному снимку.
+ */
+async function lockSeoCore(
+  tx: Prisma.TransactionClient,
+  versionId: string,
+): Promise<{ id: string }> {
+  const core = await tx.seoCore.upsert({
+    where: { bookVersionId: versionId },
+    create: { bookVersionId: versionId },
+    update: {},
+    select: { id: true },
+  });
+  await tx.$queryRaw`SELECT "id" FROM "SeoCore" WHERE "id" = ${core.id} FOR UPDATE`;
+  return core;
+}
+
+/**
+ * SEO-ядро версии (F09): чтение для вкладки «SEO», запись сборки (ход `F09-3` — затравка шаблонами,
+ * модель, раскладка правилами кода), ручные правки редактора и выгрузка CSV. Провайдеров здесь нет
+ * (`F09-4`). Публичных ручек нет (U3): ядро читают только админские ручки этого модуля.
  */
 @Injectable()
 export class SeoCoreService {
@@ -83,16 +150,44 @@ export class SeoCoreService {
     return this.view(versionId);
   }
 
+  /** Данные сборки: правила, затравка шаблонами (`product.md` §3 п.1) и вход модели. */
+  async buildInput(versionId: string): Promise<SeoBuildInput> {
+    const data = await this.context(versionId);
+    return {
+      ...data,
+      templates: seedSeoCandidates(
+        data.ctx.lexicon,
+        data.title,
+        data.author,
+        data.heroes,
+        data.altTitles,
+      ),
+    };
+  }
+
   /**
-   * Затравка (`product.md` §3 п.1, §4): новые фразы шаблонов добавляются, а все строки без
-   * `editorLocked` раскладываются заново (решение арбитра `F09 | F09-1` п.5). Закреплённые строки
-   * не меняются. Повторный вызов без новых данных ничего не меняет.
+   * Запись сборки (`tech.md` §4 шаг 6, `product.md` §3): одна транзакция под замком ядра. Новые фразы
+   * добавляются, все строки без `editorLocked` раскладываются заново — с ответом модели, если фраза
+   * была в этой сборке; закреплённые не меняются. Пятёрку `main_meta` выбирает код, закреплённые
+   * строки `main_meta` занимают её места. `builtAt`, `volumeSource = estimate`, `lastCostUsd`.
+   *
+   * `owns` — проверка вызывающего в той же транзакции до замка ядра (ход ещё строится этой
+   * операцией): отменённый ход ядро не пишет — `null`, ничего не записано. Иначе — число записанных
+   * строк: новых и незакреплённых с новым местом или группой частоты. Сущность из ответа
+   * модели или правил, которую удалили или скрыли за время хода, сверяется под замком: такая
+   * строка уходит в `world` с «нет страницы», а не падает на внешнем ключе (решение `F09 | F09-3` Q5).
    */
-  async seed(versionId: string): Promise<SeoCoreResponseDto> {
-    const { ctx, title, altTitles, author, heroes } = await this.context(versionId);
-    const candidates = seedSeoCandidates(ctx.lexicon, title, author, heroes, altTitles);
-    await this.prisma.$transaction(async (tx) => {
-      const core = await this.ensureCore(tx, versionId);
+  async writeBuild(
+    versionId: string,
+    rows: readonly SeoBuildRow[],
+    costUsd: Prisma.Decimal,
+    run: SeoBuildRunHooks = {},
+  ): Promise<number | null> {
+    const { ctx } = await this.context(versionId);
+    const built = new Map(rows.map((row) => [row.normalized, row] as const));
+    return this.prisma.$transaction(async (tx) => {
+      if (run.owns && !(await run.owns(tx))) return null;
+      const core = await lockSeoCore(tx, versionId);
       const existing = await tx.seoKeyword.findMany({
         where: { coreId: core.id },
         select: {
@@ -105,69 +200,117 @@ export class SeoCoreService {
           intent: true,
           worldEntityId: true,
           excludeReason: true,
+          noPage: true,
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: SEO_CORE_MAX_KEYWORDS,
       });
       const known = new Set(existing.map((row) => row.normalized));
-      const fresh = candidates
-        .filter((c) => !known.has(c.normalized))
+      const fresh = [...built.values()]
+        .filter((row) => !known.has(row.normalized))
         .slice(0, Math.max(0, SEO_CORE_MAX_KEYWORDS - existing.length));
       const unlocked = existing.filter((row) => !row.editorLocked);
       const lockedMeta = existing.filter(
         (row) => row.editorLocked && row.target === 'main_meta',
       ).length;
+      // Строка прошлой сборки, которой нет в этой или которую модель не размечала (пиратская),
+      // держит свою группу частоты; измеренная частота (`volume`) главнее оценки модели (`product.md` §2).
+      const unlockedInput = unlocked.map((row) => {
+        const fromBuild = built.get(row.normalized);
+        return {
+          normalized: row.normalized,
+          volume: row.volume,
+          tier: row.volume === null ? (fromBuild?.tier ?? row.tier) : row.tier,
+          model: fromBuild?.model ?? null,
+        };
+      });
       const placed = distributeSeoCore(
         [
-          ...unlocked.map((row) => ({
+          ...unlockedInput,
+          ...fresh.map((row) => ({
             normalized: row.normalized,
-            volume: row.volume,
+            volume: null,
             tier: row.tier,
+            model: row.model,
           })),
-          ...fresh.map((c) => ({ normalized: c.normalized, volume: null, tier: null })),
         ],
         ctx,
         lockedMeta,
       );
+      // Сущности, на которые ссылается раскладка, сверяются под замком ядра по своим id (не по выборке
+      // с пределом: у версии больше 500 сущностей живая не должна выпасть, ревью F09-3 круг 2).
+      const referenced = [
+        ...new Set(placed.flatMap((p) => (p.worldEntityId === null ? [] : [p.worldEntityId]))),
+      ];
+      const visible = new Set(
+        referenced.length === 0
+          ? []
+          : (
+              await tx.bookWorldEntity.findMany({
+                where: { id: { in: referenced }, bookVersionId: versionId, isVisible: true },
+                select: { id: true },
+              })
+            ).map((e) => e.id),
+      );
+      const live = placed.map((place) => withLiveEntity(place, visible));
       // Перераскладка группами по месту: одна запись на группу, а не на строку (L-020). Условие
-      // `editorLocked: false` — строку, закреплённую редактором после чтения, затравка не трогает.
-      const groups = new Map<string, { data: SeoPlacement; ids: string[] }>();
+      // `editorLocked: false` — строку, закреплённую редактором после чтения, сборка не трогает.
+      const groups = new Map<
+        string,
+        { data: SeoPlacement & { tier: SeoVolumeTier | null }; ids: string[] }
+      >();
       for (const [index, row] of unlocked.entries()) {
-        const p = placed[index];
+        const place = live[index];
+        const tier = unlockedInput[index].tier;
         if (
-          p.target === row.target &&
-          p.intent === row.intent &&
-          p.worldEntityId === row.worldEntityId &&
-          p.excludeReason === row.excludeReason
+          place.target === row.target &&
+          place.intent === row.intent &&
+          place.worldEntityId === row.worldEntityId &&
+          place.excludeReason === row.excludeReason &&
+          place.noPage === row.noPage &&
+          tier === row.tier
         ) {
           continue;
         }
-        const key = JSON.stringify([p.target, p.intent, p.worldEntityId, p.excludeReason]);
-        const group = groups.get(key) ?? { data: p, ids: [] };
+        const key = JSON.stringify([
+          place.target,
+          place.intent,
+          place.worldEntityId,
+          place.excludeReason,
+          place.noPage,
+          tier,
+        ]);
+        const group = groups.get(key) ?? { data: { ...place, tier }, ids: [] };
         group.ids.push(row.id);
         groups.set(key, group);
       }
       for (const { data, ids } of groups.values()) {
-        await tx.seoKeyword.updateMany({
-          where: { id: { in: ids }, editorLocked: false },
-          data,
-        });
+        await tx.seoKeyword.updateMany({ where: { id: { in: ids }, editorLocked: false }, data });
       }
+      let created = 0;
       if (fresh.length > 0) {
-        await tx.seoKeyword.createMany({
-          data: fresh.map((c, i) => ({
+        ({ count: created } = await tx.seoKeyword.createMany({
+          data: fresh.map((row, i) => ({
             coreId: core.id,
-            phrase: c.phrase,
-            normalized: c.normalized,
-            origin: 'template' as const,
-            ...placed[unlocked.length + i],
+            phrase: row.phrase,
+            normalized: row.normalized,
+            origin: row.origin,
+            tier: row.tier,
+            ...live[unlocked.length + i],
           })),
           skipDuplicates: true,
-        });
+        }));
       }
-      await tx.seoCore.update({ where: { id: core.id }, data: { builtAt: new Date() } });
+      await tx.seoCore.update({
+        where: { id: core.id },
+        data: { builtAt: new Date(), volumeSource: 'estimate', lastCostUsd: costUsd },
+      });
+      // Записано: новые строки (без пропущенных дублей) и незакреплённые, чьё место или группа
+      // частоты сменились. Ход отмечает свой шаг в этой же транзакции (`onWritten`).
+      const written = created + [...groups.values()].reduce((sum, g) => sum + g.ids.length, 0);
+      if (run.onWritten) await run.onWritten(tx, written);
+      return written;
     }, SEO_CORE_TX);
-    return this.view(versionId);
   }
 
   /** Ручное добавление: `origin: manual`, закреплено; намерение — по разделу (`intentForTarget`). */
@@ -178,7 +321,7 @@ export class SeoCoreService {
     const placement = await this.placement(versionId, dto);
     try {
       return await this.prisma.$transaction(async (tx) => {
-        const core = await this.ensureCore(tx, versionId);
+        const core = await lockSeoCore(tx, versionId);
         const size = await tx.seoKeyword.count({ where: { coreId: core.id } });
         if (size >= SEO_CORE_MAX_KEYWORDS) {
           throw new ConflictException(
@@ -198,7 +341,7 @@ export class SeoCoreService {
           select: KEYWORD_SELECT,
         });
         return toKeywordDto(row);
-      });
+      }, SEO_CORE_TX);
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException('This phrase is already in the SEO core of the version');
@@ -211,37 +354,34 @@ export class SeoCoreService {
   async update(keywordId: string, dto: UpdateSeoKeywordDto): Promise<SeoKeywordDto> {
     const row = await this.prisma.seoKeyword.findUnique({
       where: { id: keywordId },
-      select: {
-        normalized: true,
-        target: true,
-        excludeReason: true,
-        core: { select: { bookVersionId: true } },
-      },
+      select: { core: { select: { bookVersionId: true } } },
     });
     if (!row) throw new NotFoundException('SEO keyword not found');
     const versionId = row.core.bookVersionId;
     const { ctx } = await this.context(versionId);
     const placement = await this.placement(versionId, dto);
-    const keepReason = keepsExcludeReason(dto, row.target);
-    try {
-      const updated = await this.prisma.seoKeyword.update({
+    return this.prisma.$transaction(async (tx) => {
+      // Под замком ядра: сборка, пишущая ядро, не перекладывает строку между чтением и записью.
+      await lockSeoCore(tx, versionId);
+      const current = await tx.seoKeyword.findUnique({
+        where: { id: keywordId },
+        select: { normalized: true, target: true, excludeReason: true },
+      });
+      // Строку удалили между чтением и записью (каскад от версии): 404, а не 500.
+      if (!current) throw new NotFoundException('SEO keyword not found');
+      const keepReason = keepsExcludeReason(dto, current.target);
+      const updated = await tx.seoKeyword.update({
         where: { id: keywordId },
         data: {
           ...placement,
-          ...(keepReason ? { excludeReason: row.excludeReason } : {}),
-          intent: intentForTarget(row.normalized, placement.target, ctx),
+          ...(keepReason ? { excludeReason: current.excludeReason } : {}),
+          intent: intentForTarget(current.normalized, placement.target, ctx),
           editorLocked: true,
         },
         select: KEYWORD_SELECT,
       });
       return toKeywordDto(updated);
-    } catch (e) {
-      // Строку удалили между чтением и записью (каскад от версии): 404, а не 500.
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
-        throw new NotFoundException('SEO keyword not found');
-      }
-      throw e;
-    }
+    }, SEO_CORE_TX);
   }
 
   /** Групповой перенос или исключение: все `ids` обязаны быть запросами этой версии. */
@@ -252,6 +392,7 @@ export class SeoCoreService {
     const wanted = [...new Set(dto.ids.map((id) => id.toLowerCase()))];
     const where = { id: { in: wanted }, core: { bookVersionId: versionId } };
     return this.prisma.$transaction(async (tx) => {
+      await lockSeoCore(tx, versionId);
       const rows = await tx.seoKeyword.findMany({
         where,
         select: { id: true, normalized: true, target: true },
@@ -301,16 +442,6 @@ export class SeoCoreService {
     return { fileName: `seo-core-${version.language}-${versionId}.csv`, csv: toSeoCsv(rows) };
   }
 
-  /** Ядро версии: создаётся при первой записи. */
-  private ensureCore(tx: Prisma.TransactionClient, versionId: string) {
-    return tx.seoCore.upsert({
-      where: { bookVersionId: versionId },
-      create: { bookVersionId: versionId },
-      update: {},
-      select: { id: true },
-    });
-  }
-
   private async requireVersion(versionId: string) {
     const version = await this.prisma.bookVersion.findUnique({
       where: { id: versionId },
@@ -330,6 +461,7 @@ export class SeoCoreService {
         alternativeTitles: true,
         author: true,
         type: true,
+        firstPublishedYear: true,
         chapters: { select: { id: true }, take: 1 },
         worldEntities: {
           select: {
@@ -339,6 +471,7 @@ export class SeoCoreService {
             name: true,
             aliases: true,
             aliasExclusions: true,
+            isVisible: true,
           },
           orderBy: { key: 'asc' },
           take: SEO_CORE_MAX_ENTITIES,
@@ -351,26 +484,41 @@ export class SeoCoreService {
       .filter((t) => normalizeSeoPhrase(t) !== '');
     const entities = version.worldEntities.map((e) => ({
       id: e.id,
+      key: e.key,
       type: e.type,
       name: e.name,
+      visible: e.isVisible,
       forms: [...new Set(readerNameForms(e).map(normalizeSeoPhrase))].filter((f) => f !== ''),
     }));
+    const visible = entities.filter((e) => e.visible);
     const ctx: SeoDistributeContext = {
       lexicon: SEO_LEXICONS[version.language],
       title: normalizeSeoPhrase(version.title),
       altTitles: altTitles.map(normalizeSeoPhrase),
       author: normalizeSeoPhrase(version.author),
       hasReader: version.type === 'text' && version.chapters.length > 0,
-      entities: entities.map(({ id, forms }) => ({ id, forms })),
+      entities: visible.map(({ id, forms }) => ({ id, forms })),
+      // Скрытая сущность — страницы нет: правило 2 к ней не привязывает (Q5).
+      hiddenEntities: entities.filter((e) => !e.visible).map(({ id, forms }) => ({ id, forms })),
     };
     return {
+      language: version.language,
       ctx,
       title: version.title,
       author: version.author,
       altTitles,
-      // Шаблоны `{n}` — про героя (`product.md` §3 п.1): только `character`, и только с именем
-      // среди форм `readerNameForms`: то, что правило 2 не узнает как форму, в шаблон не идёт.
-      heroes: entities
+      year: version.firstPublishedYear,
+      entities: entities.map(({ id, key, type, name, visible: shown }) => ({
+        id,
+        key,
+        type,
+        name,
+        visible: shown,
+      })),
+      // Шаблоны `{n}` — про героя (`product.md` §3 п.1): только видимый `character` (скрытый —
+      // «нет страницы», Q5), и только с именем среди форм `readerNameForms`: то, что правило 2
+      // не узнает как форму, в шаблон не идёт.
+      heroes: visible
         .filter((e) => e.type === 'character' && e.forms.includes(normalizeSeoPhrase(e.name)))
         .map((e) => ({ name: e.name })),
     };
@@ -384,10 +532,11 @@ export class SeoCoreService {
         target: 'excluded',
         worldEntityId: null,
         excludeReason: reason ? reason : SEO_EXCLUDE_EDITOR,
+        noPage: false,
       };
     }
     if (dto.target !== 'world_entity') {
-      return { target: dto.target, worldEntityId: null, excludeReason: null };
+      return { target: dto.target, worldEntityId: null, excludeReason: null, noPage: false };
     }
     if (!dto.entityKey) throw new BadRequestException('entityKey is required for world_entity');
     const entity = await this.prisma.bookWorldEntity.findUnique({
@@ -395,7 +544,12 @@ export class SeoCoreService {
       select: { id: true },
     });
     if (!entity) throw new NotFoundException('World entity not found in this version');
-    return { target: 'world_entity', worldEntityId: entity.id, excludeReason: null };
+    return {
+      target: 'world_entity',
+      worldEntityId: entity.id,
+      excludeReason: null,
+      noPage: false,
+    };
   }
 
   private async view(versionId: string): Promise<SeoCoreResponseDto> {
@@ -438,9 +592,19 @@ function keepsExcludeReason(dto: UpdateSeoKeywordDto, current: SeoTarget): boole
   return dto.target === 'excluded' && !dto.excludeReason?.trim() && current === 'excluded';
 }
 
+/**
+ * Место с сущностью, которой под замком ядра уже нет среди видимых (удалили или скрыли за время
+ * хода): `world` с «нет страницы» (Q5) — запрос не теряется и не падает на внешнем ключе.
+ */
+function withLiveEntity(place: SeoPlacement, visible: ReadonlySet<string>): SeoPlacement {
+  if (place.worldEntityId === null || visible.has(place.worldEntityId)) return place;
+  return { ...place, target: 'world', worldEntityId: null, noPage: true };
+}
+
 /** Строка `world_entity`, чья сущность удалена (SetNull), читается как `world` (п.13). */
 function toKeywordDto(row: KeywordRow): SeoKeywordDto {
   const orphan = row.target === 'world_entity' && row.worldEntity === null;
+  // Сирота — героя без страницы: сущность удалена (п.13), пометка «нет страницы» (Q5).
   return {
     id: row.id,
     phrase: row.phrase,
@@ -456,6 +620,7 @@ function toKeywordDto(row: KeywordRow): SeoKeywordDto {
     gscClicks: row.gscClicks,
     gscPosition: row.gscPosition == null ? null : Number(row.gscPosition),
     editorLocked: row.editorLocked,
+    noPage: row.noPage || orphan,
   };
 }
 

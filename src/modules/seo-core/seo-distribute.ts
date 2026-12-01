@@ -7,20 +7,26 @@ import { seoWords } from './seo-normalize';
  * `F09 | F09-1` п.3, п.4, п.7, п.8, п.9). Без модели и без базы: чистые функции.
  *
  * Порядок — первое совпадение решает:
- * 1. пиратский маркер → `excluded` (`piracy`);
+ * 1. пиратский маркер → `excluded` (`piracy`); чужое произведение или нецелевой — по ответу модели
+ *    (`F09-3`, `SeoModelVerdict.excludeReason`);
  * 2. имя сущности мира + маркер характеристики, или имя, которого нет в словах названия
- *    («Штольц», но не «Обломов» у романа «Обломов», п.7) → `world_entity`;
+ *    («Штольц», но не «Обломов» у романа «Обломов», п.7) → `world_entity`; сущность скрыта
+ *    (`isVisible = false`) → `world` с пометкой «нет страницы» (решение `F09 | F09-3` Q5);
  * 3. «герои / персонажи» → `world`;
  * 4. пересказ → `summary`;
  * 5. разбор и цитаты → `analysis`;
  *    — «читать онлайн» без читалки → `excluded` (`no_reader`, п.8): после 2–5, чтобы
  *      «читать краткое содержание» осталось пересказом;
- * 6. вопрос, или группа частоты `low` (только при `tier = low`, п.3) → `main_faq`;
+ * 6. вопрос, или измеренная группа частоты `low` (только при `tier = low` и `volume`, п.3; оценка
+ *    модели — нет, решение `F09 | F09-3 живая проверка`) → `main_faq`; название
+ *    и «название + автор» по `low` сюда не идут (решение `F09 | F09-3 круг 1` R1);
  * 7. ровно шесть видов — название, «название + автор», «читать онлайн», «книга», «о чём»,
- *    «отзывы» — кандидаты в `main_meta`; пятёрку выбирает `distributeSeoCore` (п.4), остальные
- *    кандидаты — `main_description`;
+ *    «отзывы» — кандидаты в `main_meta`, маркеры четырёх последних — только вместе с основным или
+ *    альтернативным названием (решение `F09 | F09-3` Q4); пятёрку выбирает `distributeSeoCore`
+ *    (п.4), остальные кандидаты — `main_description`;
  * 8. не попавшее ни под одно правило (в том числе «название + другое слово») → `main_description`
- *    (`product.md` §4 правило 8, решение арбитра п.9).
+ *    (`product.md` §4 правило 8, решение арбитра п.9); с ответом модели (`F09-3`) — раздел модели,
+ *    кроме `main_meta` (решение `F09 | F09-3 круг 2` R3).
  *
  * Маркеры ищутся в словах фразы **без** слов названия и автора: «The Book Thief summary» —
  * пересказ, а не «книга». Имена сущностей — по всей фразе.
@@ -28,9 +34,14 @@ import { seoWords } from './seo-normalize';
 
 export const SEO_META_LIMIT = 5;
 
-/** Причины исключения: две ставят правила кода, третью — редактор, если не назвал свою. */
+/**
+ * Причины исключения: две ставят правила кода, две — модель по правилу 1 (`F09-3`: чужое
+ * произведение, нецелевой), последнюю — редактор, если не назвал свою.
+ */
 export const SEO_EXCLUDE_PIRACY = 'piracy';
 export const SEO_EXCLUDE_NO_READER = 'no_reader';
+export const SEO_EXCLUDE_FOREIGN_WORK = 'foreign_work';
+export const SEO_EXCLUDE_OFFTOPIC = 'offtopic';
 /** Причина исключения редактором по умолчанию. */
 export const SEO_EXCLUDE_EDITOR = 'editor';
 
@@ -49,7 +60,10 @@ export interface SeoDistributeContext {
   author: string;
   /** У версии есть читалка: `type = text` и хотя бы одна глава (п.8). */
   hasReader: boolean;
+  /** Видимые сущности мира (`isVisible = true`): правило 2 привязывает только к ним. */
   entities: readonly SeoEntityForms[];
+  /** Скрытые сущности (`isVisible = false`): правило 2 даёт `world` с «нет страницы» (Q5). */
+  hiddenEntities?: readonly SeoEntityForms[];
 }
 
 export interface SeoPlacement {
@@ -57,6 +71,39 @@ export interface SeoPlacement {
   intent: SeoIntent;
   worldEntityId: string | null;
   excludeReason: string | null;
+  /** Запрос про героя без публичной страницы (`F09-3`, Q5). */
+  noPage: boolean;
+}
+
+/**
+ * Какое правило решило место (`F09-3`, решение `F09 | F09-3` Q3): `fallback` — правило 8, такие строки
+ * размещает ответ модели; `model` — исключение или раздел из ответа модели.
+ */
+export type SeoRule =
+  | 'piracy'
+  | 'entity'
+  | 'world'
+  | 'summary'
+  | 'analysis'
+  | 'noReader'
+  | 'faq'
+  | 'meta'
+  | 'fallback'
+  | 'model';
+
+/**
+ * Ответ модели о строке (стадия `seo_core_classify`, `F09-3`). `excludeReason` — правило 1 модели
+ * (чужое произведение, нецелевой): перекрывает правила 2–7, но не пиратский маркер. Раздел — только
+ * для строк правила 8; `main_meta` модели — `main_description`: пятёрку даёт только правило 7
+ * (решение `F09 | F09-3 круг 2` R3). Сущность уже
+ * проверена вызывающим: битый ключ или раздел сюда не доходят (`main_description`).
+ */
+export interface SeoModelVerdict {
+  excludeReason: string | null;
+  target: Exclude<SeoTarget, 'excluded'> | null;
+  intent: SeoIntent | null;
+  worldEntityId: string | null;
+  noPage: boolean;
 }
 
 /** Место кандидата в `main_meta` при равной частоте (п.4): меньше — выше. */
@@ -72,6 +119,7 @@ const META_RANK = {
 interface RulePlacement extends SeoPlacement {
   /** Только у правила 7: место в очереди на пятёрку `main_meta`. */
   metaRank: number | null;
+  rule: SeoRule;
 }
 
 function tokenMatches(word: string, token: string): boolean {
@@ -125,15 +173,30 @@ function matchEntity(
 function placement(
   target: SeoTarget,
   intent: SeoIntent,
+  rule: SeoRule,
   extra: Partial<RulePlacement> = {},
 ): RulePlacement {
-  return { target, intent, worldEntityId: null, excludeReason: null, metaRank: null, ...extra };
+  return {
+    target,
+    intent,
+    worldEntityId: null,
+    excludeReason: null,
+    noPage: false,
+    metaRank: null,
+    rule,
+    ...extra,
+  };
 }
 
+/**
+ * `measured` — группа частоты из измеренной частоты (`volume`), а не оценка модели: только такая
+ * `low` переводит строку в FAQ по правилу 6 (решение `F09 | F09-3 живая проверка`).
+ */
 function placeByRules(
   normalized: string,
   tier: SeoVolumeTier | null,
   ctx: SeoDistributeContext,
+  measured = false,
 ): RulePlacement {
   const { lexicon } = ctx;
   const words = seoWords(normalized);
@@ -150,47 +213,55 @@ function placeByRules(
   const rest = without(without(words, titleWords), authorWords);
 
   if (hasMarker(rest, lexicon.piracy)) {
-    return placement('excluded', 'offtopic', { excludeReason: SEO_EXCLUDE_PIRACY });
+    return placement('excluded', 'offtopic', 'piracy', { excludeReason: SEO_EXCLUDE_PIRACY });
   }
   const characterMarker = hasMarker(rest, lexicon.character);
-  const entityId = matchEntity(
-    words,
-    new Set([...allTitles.flat(), ...authorWords]),
-    characterMarker,
-    ctx.entities,
-  );
+  const knownWords = new Set([...allTitles.flat(), ...authorWords]);
+  const entityId = matchEntity(words, knownWords, characterMarker, ctx.entities);
   if (entityId !== null) {
-    return placement('world_entity', 'character', { worldEntityId: entityId });
+    return placement('world_entity', 'character', 'entity', { worldEntityId: entityId });
   }
-  if (hasMarker(rest, lexicon.worldList)) return placement('world', 'character');
-  if (hasMarker(rest, lexicon.summary)) return placement('summary', 'plot');
+  // Скрытая сущность — героя на сайте нет: раздел `World` с пометкой «нет страницы» (Q5).
+  if (matchEntity(words, knownWords, characterMarker, ctx.hiddenEntities ?? []) !== null) {
+    return placement('world', 'character', 'entity', { noPage: true });
+  }
+  if (hasMarker(rest, lexicon.worldList)) return placement('world', 'character', 'world');
+  if (hasMarker(rest, lexicon.summary)) return placement('summary', 'plot', 'summary');
   if (hasMarker(rest, lexicon.analysis)) {
-    return placement('analysis', hasMarker(rest, lexicon.quote) ? 'quote' : 'meaning');
+    return placement('analysis', hasMarker(rest, lexicon.quote) ? 'quote' : 'meaning', 'analysis');
   }
   const readOnline = hasMarker(rest, lexicon.readOnline);
   if (readOnline && !ctx.hasReader) {
-    return placement('excluded', 'read', { excludeReason: SEO_EXCLUDE_NO_READER });
+    return placement('excluded', 'read', 'noReader', { excludeReason: SEO_EXCLUDE_NO_READER });
   }
-  const question = hasMarker(rest, lexicon.question);
-  if (question || tier === 'low') return placement('main_faq', question ? 'question' : 'find');
-
   const hasTitle = indexOfSequence(words, titleWords) !== -1;
   // «Название + автор»: после названия остаются только слова имени автора — целиком или часть
   // («обломов гончаров» у «Иван Гончаров»: фамилию набирают чаще полного имени).
   const afterTitle = without(words, titleWords);
   const onlyAuthor = afterTitle.length > 0 && afterTitle.every((w) => authorWords.includes(w));
+  const titleOnly = hasTitle && (afterTitle.length === 0 || onlyAuthor);
+  const question = hasMarker(rest, lexicon.question);
+  // Группа `low` — правило 6, кроме названия и «название + автор» (решение `F09 | F09-3 круг 1` R1),
+  // и только измеренная (решение `F09 | F09-3 живая проверка`): оценка модели у малоизвестной книги
+  // ставит low почти всему хвосту и уводила бы в FAQ строки, которым модель назвала раздел.
+  if (question || (measured && tier === 'low' && !titleOnly)) {
+    return placement('main_faq', question ? 'question' : 'find', 'faq');
+  }
+
+  // Маркеры правила 7 — только вместе с названием (Q4): «читать онлайн» без названия — не мета
+  // этой книги, а правило 8; намерение `read` у такой фразы остаётся (оно про запрос, а не раздел).
   let metaRank: number | null = null;
-  if (hasTitle && (afterTitle.length === 0 || onlyAuthor)) {
+  if (titleOnly) {
     metaRank = afterTitle.length === 0 ? META_RANK.title : META_RANK.titleAuthor;
-  } else if (readOnline) metaRank = META_RANK.readOnline;
-  else if (hasMarker(rest, lexicon.book)) metaRank = META_RANK.book;
-  else if (hasMarker(rest, lexicon.about)) metaRank = META_RANK.about;
-  else if (hasMarker(rest, lexicon.reviews)) metaRank = META_RANK.reviews;
+  } else if (hasTitle && readOnline) metaRank = META_RANK.readOnline;
+  else if (hasTitle && hasMarker(rest, lexicon.book)) metaRank = META_RANK.book;
+  else if (hasTitle && hasMarker(rest, lexicon.about)) metaRank = META_RANK.about;
+  else if (hasTitle && hasMarker(rest, lexicon.reviews)) metaRank = META_RANK.reviews;
 
   if (metaRank !== null) {
-    return placement('main_meta', readOnline ? 'read' : 'find', { metaRank });
+    return placement('main_meta', readOnline ? 'read' : 'find', 'meta', { metaRank });
   }
-  return placement('main_description', 'find');
+  return placement('main_description', readOnline ? 'read' : 'find', 'fallback');
 }
 
 function stripRank(p: RulePlacement): SeoPlacement {
@@ -199,6 +270,7 @@ function stripRank(p: RulePlacement): SeoPlacement {
     intent: p.intent,
     worldEntityId: p.worldEntityId,
     excludeReason: p.excludeReason,
+    noPage: p.noPage,
   };
 }
 
@@ -207,8 +279,18 @@ export function placeSeoPhrase(
   normalized: string,
   tier: SeoVolumeTier | null,
   ctx: SeoDistributeContext,
+  measured = false,
 ): SeoPlacement {
-  return stripRank(placeByRules(normalized, tier, ctx));
+  return stripRank(placeByRules(normalized, tier, ctx, measured));
+}
+
+/** Правило, которое решило место фразы без модели: `fallback` — строка идёт к модели за разделом (Q3). */
+export function seoRuleOf(
+  normalized: string,
+  tier: SeoVolumeTier | null,
+  ctx: SeoDistributeContext,
+): SeoRule {
+  return placeByRules(normalized, tier, ctx).rule;
 }
 
 /** Намерение раздела, куда редактор положил запрос, если правила кода положили бы его иначе. */
@@ -242,6 +324,31 @@ export interface SeoDistributeInput {
   normalized: string;
   volume: number | null;
   tier: SeoVolumeTier | null;
+  /** Ответ модели о строке (`F09-3`); нет — только правила кода. */
+  model?: SeoModelVerdict | null;
+}
+
+/**
+ * Место строки с ответом модели (Q3): пиратский маркер главнее модели; исключение модели (правило 1)
+ * перекрывает правила 2–7; раздел модели — только у строки правила 8; `main_meta` модели —
+ * `main_description` с намерением модели (R3): строка правила 8 не бывает title/H1 книги (Q4, §4 п.8).
+ */
+function placeWithModel(row: SeoDistributeInput, ctx: SeoDistributeContext): RulePlacement {
+  const byRules = placeByRules(row.normalized, row.tier, ctx, row.volume !== null);
+  const model = row.model;
+  if (!model || byRules.rule === 'piracy') return byRules;
+  if (model.excludeReason !== null) {
+    return placement('excluded', 'offtopic', 'model', { excludeReason: model.excludeReason });
+  }
+  if (byRules.rule !== 'fallback' || model.target === null) return byRules;
+  const intent = model.intent ?? TARGET_INTENT[model.target];
+  if (model.target === 'main_meta') {
+    return placement('main_description', intent, 'model');
+  }
+  return placement(model.target, intent, 'model', {
+    worldEntityId: model.target === 'world_entity' ? model.worldEntityId : null,
+    noPage: model.target === 'world' && model.noPage,
+  });
 }
 
 const TIER_ORDER: Record<SeoVolumeTier, number> = { high: 0, mid: 1, low: 2 };
@@ -272,7 +379,7 @@ export function distributeSeoCore(
   ctx: SeoDistributeContext,
   lockedMeta = 0,
 ): SeoPlacement[] {
-  const placed = rows.map((row) => placeByRules(row.normalized, row.tier, ctx));
+  const placed = rows.map((row) => placeWithModel(row, ctx));
   const candidates = placed
     .map((p, index) => ({ p, row: rows[index] }))
     .filter(({ p }) => p.metaRank !== null)

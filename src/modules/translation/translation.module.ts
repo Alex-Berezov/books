@@ -84,6 +84,13 @@ import {
 import { WorldWriteFields } from './world-write/world-write.fields';
 import { WorldWriteHandler } from './world-write/world-write.handler';
 import { WorldWriteService } from './world-write/world-write.service';
+import { SeoCoreModule } from '../seo-core/seo-core.module';
+import {
+  registerSeoCoreWriteStages,
+  SEO_CORE_WRITE_TASK_KIND,
+} from './seo-core-write/seo-core-write.constants';
+import { SeoCoreWriteHandler } from './seo-core-write/seo-core-write.handler';
+import { SeoCoreWriteService } from './seo-core-write/seo-core-write.service';
 
 /**
  * Автоперевод книги (F05): исходник по D8, блоки главы, отпечаток текста, досье и глоссарий
@@ -109,6 +116,8 @@ import { WorldWriteService } from './world-write/world-write.service';
     BookWorldModule,
     // Загрузка файла иллюстрации героя (`F08-11d-3`): файл кладёт `WorldImageService`.
     StorageModule,
+    // Запись хода «Build SEO core» `F09-3` - `SeoCoreService.writeBuild` под замком ядра.
+    SeoCoreModule,
   ],
   controllers: [
     DossierController,
@@ -152,6 +161,8 @@ import { WorldWriteService } from './world-write/world-write.service';
     WorldWriteFields,
     WorldWriteHandler,
     WorldWriteService,
+    SeoCoreWriteHandler,
+    SeoCoreWriteService,
     ContentAutostartHandler,
     WorldImageService,
     WorldImageHandler,
@@ -170,6 +181,7 @@ export class TranslationModule implements OnModuleInit {
     private readonly summaryWriteTasks: SummaryWriteHandler,
     private readonly analysisWriteTasks: AnalysisWriteHandler,
     private readonly worldWriteTasks: WorldWriteHandler,
+    private readonly seoCoreWriteTasks: SeoCoreWriteHandler,
     private readonly autostartTasks: ContentAutostartHandler,
     private readonly worldImageTasks: WorldImageHandler,
   ) {}
@@ -200,6 +212,9 @@ export class TranslationModule implements OnModuleInit {
     registerWorldWriteStages(this.stages);
     // Ход мира (`F08-4a`): операция вида `draft` - «Continue» и отмена идут через `draftTasks`.
     this.handlers.register(WORLD_WRITE_TASK_KIND, this.worldWriteTasks.handler);
+    registerSeoCoreWriteStages(this.stages);
+    // Ход «Build SEO core» (`F09-3`): операция вида `draft` - «Continue» и отмена идут через `draftTasks`.
+    this.handlers.register(SEO_CORE_WRITE_TASK_KIND, this.seoCoreWriteTasks.handler);
     // Автозапуск раздела по `done` языка (`F06-5`): операция вида `draft` - «Continue» и отмена
     // идут через `draftTasks` (решение арбитра `F06 | F06-5`, Р4).
     this.handlers.register(CONTENT_AUTOSTART_TASK_KIND, this.autostartTasks.handler);

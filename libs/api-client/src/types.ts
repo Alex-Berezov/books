@@ -300,7 +300,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Discard a summary or analysis run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields and the blocks are not touched */
+    /** Discard a summary, analysis, world or SEO core run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks and the SEO core are not touched */
     post: operations['ContentDraftController_discardRun'];
     delete?: never;
     options?: never;
@@ -2816,6 +2816,41 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/admin/versions/{id}/drafts/seo_core_write': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The latest SEO core run that is not discarded, in any status: its steps, classification batches and spending; null - none */
+    get: operations['ContentDraftController_seoCoreLatest'];
+    put?: never;
+    /** «Build SEO core»: template seed, expansion by the model, cleaning, classification and the write of the SEO core of the version in the background under its own operation; unlocked keywords are placed again, locked ones keep their target; the previous ready or failed run is discarded */
+    post: operations['ContentDraftController_seoCoreStart'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/drafts/seo_core_write/estimate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Upper cost estimate of the SEO core run: the expansion of the template seed by the model and the classification of the queries in batches, each call × 2 */
+    get: operations['ContentDraftController_seoCoreEstimate'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/admin/versions/{id}/drafts/summary_write': {
     parameters: {
       query?: never;
@@ -3210,23 +3245,6 @@ export interface paths {
     put?: never;
     /** Move or exclude several keywords of the version (locks them) */
     post: operations['SeoCoreController_bulk'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/admin/versions/{id}/seo-core/seed': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Seed the SEO core from templates and place every unlocked keyword by code rules (no model, free) */
-    post: operations['SeoCoreController_seed'];
     delete?: never;
     options?: never;
     head?: never;
@@ -14061,6 +14079,65 @@ export interface components {
       keywords: components['schemas']['SeoKeywordDto'][];
       target: components['schemas']['SeoTarget'];
     };
+    SeoCoreWriteDto: {
+      /** @description Classification batches of the run (0 before clean) */
+      batches: number;
+      batchesDone: number;
+      /** Format: uuid */
+      bookVersionId: string;
+      /**
+       * Format: decimal
+       * @description Spent by the model calls of the run
+       * @example 100.00000000
+       */
+      costUsd: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** @description Why the run failed: SEO_WRITE_INVALID_RESPONSE, SEO_WRITE_STEP_UNKNOWN, DRAFT_CANCELLED, STEP_ERROR */
+      failedReason: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      language: 'en' | 'es' | 'fr' | 'pt' | 'ru';
+      operation: components['schemas']['LlmOperationDto'];
+      /** @enum {string} */
+      status: 'building' | 'ready' | 'failed' | 'discarded';
+      steps: components['schemas']['SeoCoreWriteStepDto'][];
+      /** Format: date-time */
+      updatedAt: string;
+    };
+    SeoCoreWriteEstimateDto: {
+      /** @description Classification calls: the queries in batches of 100 */
+      batches: number;
+      /** @description Up to N queries for the classification: the template seed, up to 300 queries of the model and the unlocked keywords of the core */
+      queries: number;
+      /**
+       * Format: decimal
+       * @description Upper estimate: the expansion call and the classification calls, each × 2 (one retry with a remark); no volume provider (F09-4)
+       * @example 100.00000000
+       */
+      stageUsd: string;
+      /**
+       * Format: decimal
+       * @description Default operation limit: stageUsd × 1.5
+       * @example 100.00000000
+       */
+      suggestedLimitUsd: string;
+    };
+    SeoCoreWriteStateDto: {
+      draft: components['schemas']['SeoCoreWriteDto'] | null;
+    };
+    SeoCoreWriteStepDto: {
+      /** @description seed - template queries; expand - queries of the model; clean - queries sent to the classification; classify - classified; write - written */
+      count: number | null;
+      /** @enum {string} */
+      name: 'seed' | 'expand' | 'clean' | 'volume' | 'classify' | 'write';
+      /**
+       * @description skipped - volume: no provider, the tier comes from the classification
+       * @enum {string}
+       */
+      status: 'pending' | 'done' | 'skipped';
+    };
     SeoInputDto: {
       /** @description Canonical URL */
       canonicalUrl?: Record<string, never>;
@@ -14111,6 +14188,8 @@ export interface components {
       /** Format: uuid */
       id: string;
       intent: components['schemas']['SeoIntent'];
+      /** @description A query about a character without a public page (F09-3): no world entity or the entity is hidden; target is world */
+      noPage: boolean;
       origin: components['schemas']['SeoKeywordOrigin'];
       phrase: string;
       /** @description world_entity whose entity was deleted is returned as world */
@@ -18113,7 +18192,8 @@ export interface operations {
           'application/json':
             | components['schemas']['SummaryWriteDto']
             | components['schemas']['AnalysisWriteDto']
-            | components['schemas']['WorldWriteDto'];
+            | components['schemas']['WorldWriteDto']
+            | components['schemas']['SeoCoreWriteDto'];
         };
       };
       /** @description Run not found (a draft of another kind too) */
@@ -22904,6 +22984,108 @@ export interface operations {
       };
     };
   };
+  ContentDraftController_seoCoreLatest: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoCoreWriteStateDto'];
+        };
+      };
+    };
+  };
+  ContentDraftController_seoCoreStart: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['StartContentDraftDto'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoCoreWriteDto'];
+        };
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description DRAFT_IN_PROGRESS: an SEO core run is being built; LLM_CEILING_REACHED: the spending ceiling is reached; LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description LLM_DISABLED: no OpenRouter key */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  ContentDraftController_seoCoreEstimate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoCoreWriteEstimateDto'];
+        };
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   ContentDraftController_writeLatest: {
     parameters: {
       query?: never;
@@ -23626,7 +23808,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description The phrase is already in the core */
+      /** @description The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock) */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23666,34 +23848,6 @@ export interface operations {
         content?: never;
       };
       /** @description No such version, entity, or a keyword of another version */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-    };
-  };
-  SeoCoreController_seed: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['SeoCoreResponseDto'];
-        };
-      };
-      /** @description No such version */
       404: {
         headers: {
           [name: string]: unknown;

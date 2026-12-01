@@ -26356,6 +26356,170 @@
         ],
         "type": "object"
       },
+      "SeoCoreWriteDto": {
+        "properties": {
+          "batches": {
+            "description": "Classification batches of the run (0 before clean)",
+            "type": "number"
+          },
+          "batchesDone": {
+            "type": "number"
+          },
+          "bookVersionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "costUsd": {
+            "description": "Spent by the model calls of the run",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failedReason": {
+            "description": "Why the run failed: SEO_WRITE_INVALID_RESPONSE, SEO_WRITE_STEP_UNKNOWN, DRAFT_CANCELLED, STEP_ERROR",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "en",
+              "es",
+              "fr",
+              "pt",
+              "ru"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/LlmOperationDto"
+          },
+          "status": {
+            "enum": [
+              "building",
+              "ready",
+              "failed",
+              "discarded"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/SeoCoreWriteStepDto"
+            },
+            "type": "array"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bookVersionId",
+          "status",
+          "language",
+          "failedReason",
+          "operation",
+          "steps",
+          "batches",
+          "batchesDone",
+          "costUsd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "SeoCoreWriteEstimateDto": {
+        "properties": {
+          "batches": {
+            "description": "Classification calls: the queries in batches of 100",
+            "type": "number"
+          },
+          "queries": {
+            "description": "Up to N queries for the classification: the template seed, up to 300 queries of the model and the unlocked keywords of the core",
+            "type": "number"
+          },
+          "stageUsd": {
+            "description": "Upper estimate: the expansion call and the classification calls, each × 2 (one retry with a remark); no volume provider (F09-4)",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "suggestedLimitUsd": {
+            "description": "Default operation limit: stageUsd × 1.5",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "queries",
+          "batches",
+          "stageUsd",
+          "suggestedLimitUsd"
+        ],
+        "type": "object"
+      },
+      "SeoCoreWriteStateDto": {
+        "properties": {
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoCoreWriteDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "type": "object"
+      },
+      "SeoCoreWriteStepDto": {
+        "properties": {
+          "count": {
+            "description": "seed - template queries; expand - queries of the model; clean - queries sent to the classification; classify - classified; write - written",
+            "nullable": true,
+            "type": "number"
+          },
+          "name": {
+            "enum": [
+              "seed",
+              "expand",
+              "clean",
+              "volume",
+              "classify",
+              "write"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "description": "skipped - volume: no provider, the tier comes from the classification",
+            "enum": [
+              "pending",
+              "done",
+              "skipped"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "count"
+        ],
+        "type": "object"
+      },
       "SeoInputDto": {
         "properties": {
           "canonicalUrl": {
@@ -26469,6 +26633,10 @@
               }
             ]
           },
+          "noPage": {
+            "description": "A query about a character without a public page (F09-3): no world entity or the entity is hidden; target is world",
+            "type": "boolean"
+          },
           "origin": {
             "allOf": [
               {
@@ -26521,7 +26689,8 @@
           "gscImpressions",
           "gscClicks",
           "gscPosition",
-          "editorLocked"
+          "editorLocked",
+          "noPage"
         ],
         "type": "object"
       },
@@ -36786,6 +36955,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/WorldWriteDto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SeoCoreWriteDto"
                     }
                   ]
                 }
@@ -36805,7 +36977,7 @@
             "bearer": []
           }
         ],
-        "summary": "Discard a summary or analysis run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields and the blocks are not touched",
+        "summary": "Discard a summary, analysis, world or SEO core run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks and the SEO core are not touched",
         "tags": [
           "admin"
         ]
@@ -46132,6 +46304,140 @@
         ]
       }
     },
+    "/admin/versions/{id}/drafts/seo_core_write": {
+      "get": {
+        "operationId": "ContentDraftController_seoCoreLatest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoCoreWriteStateDto"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The latest SEO core run that is not discarded, in any status: its steps, classification batches and spending; null - none",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "ContentDraftController_seoCoreStart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartContentDraftDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoCoreWriteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "Book version not found"
+          },
+          "409": {
+            "description": "DRAFT_IN_PROGRESS: an SEO core run is being built; LLM_CEILING_REACHED: the spending ceiling is reached; LLM_NO_PRICE; LLM_STAGE_DISABLED"
+          },
+          "503": {
+            "description": "LLM_DISABLED: no OpenRouter key"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "«Build SEO core»: template seed, expansion by the model, cleaning, classification and the write of the SEO core of the version in the background under its own operation; unlocked keywords are placed again, locked ones keep their target; the previous ready or failed run is discarded",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/drafts/seo_core_write/estimate": {
+      "get": {
+        "operationId": "ContentDraftController_seoCoreEstimate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoCoreWriteEstimateDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "Book version not found"
+          },
+          "409": {
+            "description": "LLM_NO_PRICE; LLM_STAGE_DISABLED"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Upper cost estimate of the SEO core run: the expansion of the template seed by the model and the classification of the queries in batches, each call × 2",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/versions/{id}/drafts/summary_write": {
       "get": {
         "operationId": "ContentDraftController_writeLatest",
@@ -47234,7 +47540,7 @@
             "description": "No such version or world entity"
           },
           "409": {
-            "description": "The phrase is already in the core"
+            "description": "The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock)"
           }
         },
         "security": [
@@ -47296,46 +47602,6 @@
           }
         ],
         "summary": "Move or exclude several keywords of the version (locks them)",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/admin/versions/{id}/seo-core/seed": {
-      "post": {
-        "operationId": "SeoCoreController_seed",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SeoCoreResponseDto"
-                }
-              }
-            },
-            "description": ""
-          },
-          "404": {
-            "description": "No such version"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Seed the SEO core from templates and place every unlocked keyword by code rules (no model, free)",
         "tags": [
           "admin"
         ]

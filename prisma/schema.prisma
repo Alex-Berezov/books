@@ -461,6 +461,8 @@ model SeoKeyword {
   gscPosition     Decimal?         @db.Decimal(6, 2)
   /// Решение редактора: сборка не меняет раздел, сущность и исключение.
   editorLocked    Boolean          @default(false)
+  /// Запрос про героя без публичной страницы (`F09-3`, решение `F09 | F09-3` Q5): сущности нет или она скрыта.
+  noPage          Boolean          @default(false)
   /// Покрытие текстами (F09-5).
   usage           Json?
   createdAt       DateTime         @default(now())
@@ -4924,6 +4926,8 @@ enum ContentDraftKind {
   analysis_write
   /// Ход «Write World» на версии (`F08-4`): страницы героев `main` анализа версии, запись через импорт мира `F08-1`.
   world_write
+  /// Ход «Build SEO core» на версии (`F09-3`): ядро запросов версии, запись прямо в `SeoKeyword` без предложений.
+  seo_core_write
 }
 
 /// `failed` - операция кончилась насовсем; пауза операции заготовку не меняет: она `building`,

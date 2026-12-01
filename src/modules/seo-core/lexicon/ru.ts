@@ -1,6 +1,9 @@
 import type { SeoLexicon } from './seo-lexicon.types';
 
-/** Русский словарь SEO-ядра (F09-1). Маркеры — в виде `normalizeSeoPhrase` (`ё` → `е`). */
+/**
+ * Русский словарь SEO-ядра (F09-1; F09-3 — формы «скачать», «образ {n}» в порядке запроса).
+ * Маркеры — в виде `normalizeSeoPhrase` (`ё` → `е`).
+ */
 export const SEO_LEXICON_RU: SeoLexicon = {
   seeds: [
     { pattern: '{t}', intent: 'find' },
@@ -18,13 +21,13 @@ export const SEO_LEXICON_RU: SeoLexicon = {
     { pattern: '{t} цитаты', intent: 'quote' },
     { pattern: '{t} герои', intent: 'character' },
     { pattern: '{n} характеристика', intent: 'character' },
-    { pattern: '{n} образ', intent: 'character' },
+    { pattern: 'образ {n}', intent: 'character' },
     { pattern: '{t} чем закончилась', intent: 'question' },
     { pattern: '{t} сколько страниц', intent: 'question' },
   ],
-  piracy: ['скачать', 'fb2', 'epub', 'pdf', 'txt', 'mobi', 'torrent', 'торрент*'],
+  piracy: ['скача*', 'скачив*', 'fb2', 'epub', 'pdf', 'txt', 'mobi', 'torrent', 'торрент*'],
   character: ['характеристик*', 'образ*', 'кто такой', 'кто такая', 'внешность'],
-  worldList: ['геро*', 'персонаж*', 'действующие лица'],
+  worldList: ['геро*', 'персонаж*', 'действующие лица', 'главный герой'],
   summary: ['краткое содержание', 'кратко', 'пересказ*', 'по главам', 'сюжет*', 'содержание'],
   analysis: [
     'анализ*',
@@ -46,6 +49,11 @@ export const SEO_LEXICON_RU: SeoLexicon = {
     'зачем',
     'чем закончил*',
     'чем заканчива*',
+    // Вопросы о концовке и смерти, как в en/es/fr/pt (решение `F09 | F09-3 круг 3`).
+    'чем все закончил*',
+    'как заканчива*',
+    'как закончил*',
+    'как умер*',
     'сколько',
     'когда',
     'кто написал',
@@ -57,4 +65,5 @@ export const SEO_LEXICON_RU: SeoLexicon = {
   book: ['книга', 'книги', 'роман'],
   about: ['о чем'],
   reviews: ['отзыв*'],
+  functionWords: ['для', 'при', 'над', 'под', 'или', 'как', 'что', 'это', 'про'],
 };

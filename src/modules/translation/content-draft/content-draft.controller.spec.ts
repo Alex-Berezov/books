@@ -3,6 +3,7 @@ import type { AnalysisWriteService } from '../analysis-write/analysis-write.serv
 import type { AutoTextReadService } from './auto-text-read.service';
 import type { SummaryWriteService } from '../summary-write/summary-write.service';
 import type { WorldWriteService } from '../world-write/world-write.service';
+import type { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
 import { ContentDraftController } from './content-draft.controller';
 import type { ContentDraftService } from './content-draft.service';
 
@@ -12,7 +13,7 @@ import type { ContentDraftService } from './content-draft.service';
  * вид - 404.
  */
 
-type Kind = 'summary_write' | 'analysis_write' | 'world_write';
+type Kind = 'summary_write' | 'analysis_write' | 'world_write' | 'seo_core_write';
 const user = { user: { userId: 'u1' } };
 
 function setup(kind: Kind | Error) {
@@ -27,6 +28,12 @@ function setup(kind: Kind | Error) {
   const summary = methods();
   const analysis = methods();
   const world = methods();
+  const seo = {
+    ...methods(),
+    start: jest.fn().mockResolvedValue({}),
+    estimate: jest.fn().mockResolvedValue({}),
+    latest: jest.fn().mockResolvedValue({ draft: null }),
+  };
   const autoTextRead = {
     state: jest.fn().mockResolvedValue({ read: false }),
     mark: jest.fn().mockResolvedValue({ read: true }),
@@ -41,6 +48,7 @@ function setup(kind: Kind | Error) {
     summary as unknown as SummaryWriteService,
     analysis as unknown as AnalysisWriteService,
     world as unknown as WorldWriteService,
+    seo as unknown as SeoCoreWriteService,
     autoTextRead as unknown as AutoTextReadService,
   );
   const calls = {
@@ -50,7 +58,7 @@ function setup(kind: Kind | Error) {
     discardRun: () => controller.discardRun('d1'),
     acceptAll: () => controller.acceptAll('d1'),
   };
-  return { controller, summary, analysis, world, drafts, calls, autoTextRead };
+  return { controller, summary, analysis, world, seo, drafts, calls, autoTextRead };
 }
 
 const ROUTES = [
@@ -88,6 +96,54 @@ describe('ContentDraftController: the fork by the kind of the run (F07-1b)', () 
     expect(world[method]).toHaveBeenCalledTimes(1);
     expect(summary[method]).not.toHaveBeenCalled();
     expect(analysis[method]).not.toHaveBeenCalled();
+  });
+
+  // F09-3, решение арбитра `F09 | F09-3` Q2: у хода «Build SEO core» предложений нет - ручки
+  // предложений отвечают ему 404, отмена хода идёт в его сервис.
+  it('discardRun of an SEO core run goes to the SEO core service', async () => {
+    const { summary, analysis, world, seo, calls } = setup('seo_core_write');
+    await calls.discardRun();
+    expect(seo.discard).toHaveBeenCalledTimes(1);
+    expect(seo.discard).toHaveBeenCalledWith('d1');
+    expect(summary.discard).not.toHaveBeenCalled();
+    expect(analysis.discard).not.toHaveBeenCalled();
+    expect(world.discard).not.toHaveBeenCalled();
+  });
+
+  it.each(ROUTES.filter(([route]) => route !== 'discardRun'))(
+    '%s of an SEO core run is 404: the run has no proposals, no service is touched',
+    async (route, method) => {
+      const { summary, analysis, world, seo, calls } = setup('seo_core_write');
+      await expect(calls[route]()).rejects.toBeInstanceOf(NotFoundException);
+      for (const service of [summary, analysis, world, seo]) {
+        expect(service[method]).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('the SEO core run routes: start passes the limit as a Decimal and the user, in this order', async () => {
+    const { controller, seo } = setup('seo_core_write');
+    await controller.seoCoreStart('v1', { limitUsd: 0.5 } as never, user);
+    expect(seo.start).toHaveBeenCalledTimes(1);
+    const [versionId, limit, userId] = seo.start.mock.calls[0] as [
+      string,
+      { toString(): string },
+      string,
+    ];
+    expect([versionId, limit.toString(), userId]).toEqual(['v1', '0.5', 'u1']);
+    await controller.seoCoreStart('v1', {} as never, user);
+    expect(seo.start).toHaveBeenLastCalledWith('v1', undefined, 'u1');
+    await controller.seoCoreEstimate('v1');
+    await controller.seoCoreLatest('v1');
+    expect(seo.estimate).toHaveBeenCalledWith('v1');
+    expect(seo.latest).toHaveBeenCalledWith('v1');
+  });
+
+  it('the proposal content of an SEO core run is 404', async () => {
+    const { controller, analysis, world } = setup('seo_core_write');
+    await expect(controller.proposal('d1', 2)).rejects.toBeInstanceOf(NotFoundException);
+    expect(analysis.proposal).not.toHaveBeenCalled();
+    expect(world.proposal).not.toHaveBeenCalled();
   });
 
   it('the world service gets the print of the proposal, the remark and the user', async () => {

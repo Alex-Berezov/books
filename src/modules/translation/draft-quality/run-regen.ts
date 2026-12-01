@@ -10,21 +10,39 @@ import type { EnqueueTaskInput, LlmTaskService } from '../../llm-worker/llm-task
  * одна функция вместо копий в двух ходах).
  */
 
-/** Вид строки хода с перегенерациями: пересказ `F06`, анализ `F07`, мир `F08-4`. */
-export type RunKind = 'summary_write' | 'analysis_write' | 'world_write';
+/**
+ * Вид хода с предложениями и перегенерациями: пересказ `F06`, анализ `F07`, мир `F08-4` (решение
+ * арбитра `F09 | F09-3` Q2) - таблицы ручек предложения, «Accept», «Regenerate» и владельцев
+ * перегенераций строятся по нему.
+ */
+export type ProposalRunKind = 'summary_write' | 'analysis_write' | 'world_write';
+
+/** Вид строки хода: ходы с предложениями и ход «Build SEO core» `F09-3` (пишет ядро сам). */
+export type RunKind = ProposalRunKind | 'seo_core_write';
 
 /**
- * Все виды хода - таблицей по виду (решение арбитра `F08 | F08-4`, Q10): развилки общих ручек и
- * «Continue» строятся по ней, и новый вид, не добавленный сюда, не собирается, а не уходит молча
- * в ветку по умолчанию.
+ * Все виды хода - таблицей по виду (решение арбитра `F08 | F08-4`, Q10): старт, «Continue», отмена
+ * хода и отказ старта строятся по ней, и новый вид, не добавленный сюда, не собирается, а не уходит
+ * молча в ветку по умолчанию.
  */
 export const RUN_KINDS: Readonly<Record<RunKind, true>> = {
+  summary_write: true,
+  analysis_write: true,
+  world_write: true,
+  seo_core_write: true,
+};
+
+/** Виды с предложениями (`F09 | F09-3` Q2): ходу без них ручки предложений отвечают 404. */
+const PROPOSAL_RUN_KINDS: Readonly<Record<ProposalRunKind, true>> = {
   summary_write: true,
   analysis_write: true,
   world_write: true,
 };
 
 export const isRunKind = (kind: string): kind is RunKind => Object.hasOwn(RUN_KINDS, kind);
+
+export const isProposalRunKind = (kind: string): kind is ProposalRunKind =>
+  Object.hasOwn(PROPOSAL_RUN_KINDS, kind);
 
 type Db = Prisma.TransactionClient | PrismaService;
 

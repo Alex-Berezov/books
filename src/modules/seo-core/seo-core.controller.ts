@@ -76,26 +76,16 @@ export class SeoCoreController {
     return this.seoCore.get(id);
   }
 
-  @Post('versions/:id/seo-core/seed')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary:
-      'Seed the SEO core from templates and place every unlocked keyword by code rules (no model, free)',
-  })
-  @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse({ type: SeoCoreResponseDto })
-  @ApiNotFoundResponse({ description: 'No such version' })
-  seed(@Param('id', new ParseUUIDPipe()) id: string): Promise<SeoCoreResponseDto> {
-    return this.seoCore.seed(id);
-  }
-
   @Post('versions/:id/seo-core/keywords')
   @ApiOperation({ summary: 'Add a keyword by hand (locked against rebuilds)' })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiCreatedResponse({ type: SeoKeywordDto })
   @ApiBadRequestResponse({ description: 'Invalid body or world_entity without entityKey' })
   @ApiNotFoundResponse({ description: 'No such version or world entity' })
-  @ApiConflictResponse({ description: 'The phrase is already in the core' })
+  @ApiConflictResponse({
+    description:
+      'The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock)',
+  })
   add(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: AddSeoKeywordDto,

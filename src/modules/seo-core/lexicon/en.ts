@@ -24,7 +24,8 @@ export const SEO_LEXICON_EN: SeoLexicon = {
   ],
   piracy: ['download', 'pdf', 'epub', 'fb2', 'txt', 'mobi', 'torrent*'],
   character: ['character analysis', 'character', 'who is', 'personality', 'appearance'],
-  worldList: ['characters', 'character list', 'cast'],
+  // `cast` снят (F09-3): «cast» — актёры экранизации, а не герои книги.
+  worldList: ['characters', 'character list', 'main character', 'protagonist'],
   summary: ['summary', 'summaries', 'plot', 'synopsis', 'recap', 'chapter summary'],
   analysis: [
     'analysis',
@@ -57,4 +58,5 @@ export const SEO_LEXICON_EN: SeoLexicon = {
   book: ['book', 'novel'],
   about: ['about'],
   reviews: ['review*'],
+  functionWords: ['the', 'and', 'for', 'with', 'from', 'about'],
 };

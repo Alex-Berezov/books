@@ -65,6 +65,13 @@ export class SeoKeywordDto {
 
   @ApiProperty({ type: Boolean, description: 'Editor decision: a rebuild keeps target and entity' })
   editorLocked!: boolean;
+
+  @ApiProperty({
+    type: Boolean,
+    description:
+      'A query about a character without a public page (F09-3): no world entity or the entity is hidden; target is world',
+  })
+  noPage!: boolean;
 }
 
 /** Раздел ядра: запросы по частоте (числа, затем high → mid → low, затем без оценки). */
