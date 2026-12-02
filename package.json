@@ -120,11 +120,11 @@
   },
   "lint-staged": {
     "*.{ts,tsx,js}": [
-      "eslint --fix",
-      "prettier --write"
+      "node node_modules/eslint/bin/eslint.js --fix",
+      "node node_modules/prettier/bin/prettier.cjs --write"
     ],
     "*.{md,yml,yaml,json}": [
-      "prettier --write"
+      "node node_modules/prettier/bin/prettier.cjs --write"
     ]
   },
   "jest": {
