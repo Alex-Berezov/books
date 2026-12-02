@@ -47,6 +47,32 @@ describe('redactKeys', () => {
       expect(out.authorization).toBe('[Filtered]');
     });
 
+    // F09-4, решение `F09 | F09-4` Q6: секреты провайдеров частоты — точным ключом, а не подстрокой.
+    it('ключ сервисного аккаунта GSC, подписанный JWT и переменные DataForSEO стираются', () => {
+      const out = asObject(
+        redactKeys({
+          private_key: '-----BEGIN PRIVATE KEY-----x',
+          privateKey: '-----BEGIN PRIVATE KEY-----y',
+          assertion: 'eyJhbGciOiJSUzI1NiJ9.e30.sig',
+          GSC_SERVICE_ACCOUNT_JSON: '{"private_key":"z"}',
+          DATAFORSEO_LOGIN: 'dfs-login',
+          DATAFORSEO_PASSWORD: 'dfs-password',
+          keyword: 'обломов краткое содержание',
+          privateKeyword: 'kept',
+        }),
+      );
+      expect(out).toEqual({
+        private_key: '[Filtered]',
+        privateKey: '[Filtered]',
+        assertion: '[Filtered]',
+        GSC_SERVICE_ACCOUNT_JSON: '[Filtered]',
+        DATAFORSEO_LOGIN: '[Filtered]',
+        DATAFORSEO_PASSWORD: '[Filtered]',
+        keyword: 'обломов краткое содержание',
+        privateKeyword: 'kept',
+      });
+    });
+
     it('скаляр и `null` проходят насквозь', () => {
       expect(redactKeys('plain')).toBe('plain');
       expect(redactKeys(42)).toBe(42);

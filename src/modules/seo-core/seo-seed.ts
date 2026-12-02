@@ -31,10 +31,10 @@ export function seedSeoCandidates(
   altTitles: readonly string[] = [],
 ): SeoSeedCandidate[] {
   const out = new Map<string, string>();
-  const add = (pattern: string, name: string, title: string): void => {
+  const add = (pattern: string, name: string, variant: string): void => {
     // Одна подстановка на все три метки и функцией, а не строкой: `$&`, `$'` в названии
     // String.replace иначе раскрывает, а `{a}` внутри названия подменился бы автором.
-    const values: Record<string, string> = { t: title, a: author, n: name };
+    const values: Record<string, string> = { t: variant, a: author, n: name };
     const clean = cleanSeoPhrase(pattern.replace(/\{([tan])\}/g, (_m, key: string) => values[key]));
     const normalized = normalizeSeoPhrase(clean);
     if (normalized !== '' && !out.has(normalized)) out.set(normalized, clean);
@@ -42,10 +42,12 @@ export function seedSeoCandidates(
   const titles = [title, ...altTitles];
   for (const { pattern } of lexicon.seeds) {
     if (!pattern.includes('{n}')) {
-      for (const t of titles) add(pattern, '', t);
+      for (const variant of titles) add(pattern, '', variant);
       continue;
     }
-    for (const t of titles) for (const entity of entities) add(pattern, entity.name, t);
+    for (const variant of titles) {
+      for (const entity of entities) add(pattern, entity.name, variant);
+    }
   }
   return [...out].map(([normalized, phrase]) => ({ phrase, normalized }));
 }

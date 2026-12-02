@@ -14065,8 +14065,10 @@ export interface components {
       builtAt: string | null;
       /** Format: date-time */
       gscSyncedAt: string | null;
-      /** @description Cost of the last build, USD */
+      /** @description Cost of the last build, USD: the model and DataForSEO */
       lastCostUsd: number | null;
+      /** @description Volume and GSC sources available now */
+      providers: components['schemas']['SeoProvidersDto'];
       /** @description Every target, in product.md §1 order */
       sections: components['schemas']['SeoCoreSectionDto'][];
       total: number;
@@ -14100,6 +14102,12 @@ export interface components {
       /** @enum {string} */
       language: 'en' | 'es' | 'fr' | 'pt' | 'ru';
       operation: components['schemas']['LlmOperationDto'];
+      /**
+       * Format: decimal
+       * @description Spent on DataForSEO by the run (F09-4)
+       * @example 100.00000000
+       */
+      providerCostUsd: string;
       /** @enum {string} */
       status: 'building' | 'ready' | 'failed' | 'discarded';
       steps: components['schemas']['SeoCoreWriteStepDto'][];
@@ -14109,11 +14117,17 @@ export interface components {
     SeoCoreWriteEstimateDto: {
       /** @description Classification calls: the queries in batches of 100 */
       batches: number;
-      /** @description Up to N queries for the classification: the template seed, up to 300 queries of the model and the unlocked keywords of the core */
+      /**
+       * Format: decimal
+       * @description Upper estimate of DataForSEO (suggestions and volume in every region of the language), at most the 0.30 USD ceiling; 0.0000 without DataForSEO keys
+       * @example 100.00000000
+       */
+      providerUsd: string;
+      /** @description Up to N queries for the classification: the template seed, up to 300 queries of the model, up to 200 GSC queries and 100 DataForSEO suggestions when the source is on, and the unlocked keywords of the core */
       queries: number;
       /**
        * Format: decimal
-       * @description Upper estimate: the expansion call and the classification calls, each × 2 (one retry with a remark); no volume provider (F09-4)
+       * @description Upper estimate of the model: the expansion call and the classification calls, each × 2 (one retry with a remark)
        * @example 100.00000000
        */
       stageUsd: string;
@@ -14128,10 +14142,12 @@ export interface components {
       draft: components['schemas']['SeoCoreWriteDto'] | null;
     };
     SeoCoreWriteStepDto: {
-      /** @description seed - template queries; expand - queries of the model; clean - queries sent to the classification; classify - classified; write - written */
+      /** @description seed - template queries; expand - queries of the model, GSC and DataForSEO suggestions; clean - queries sent to the classification; volume - queries with a measured volume; classify - classified; write - written */
       count: number | null;
       /** @enum {string} */
       name: 'seed' | 'expand' | 'clean' | 'volume' | 'classify' | 'write';
+      /** @description suggestions_ceiling - expand: DataForSEO suggestions skipped, the ceiling is kept for the volume; comma-separated codes: volume_partial - volume: the rest of the queries did not fit the 0.30 USD ceiling, they keep their previous volume or the estimate of the model; volume_none_fit - volume: no query fit the ceiling, nothing was asked or paid; volume_region_failed:<country> - a region had no data, the volume is the sum of the other regions; volume_provider_failed - DataForSEO refused a later chunk, the measured chunks are kept (the reason is in the server log); SEO_PROVIDER_FAILED:<GSC|DataForSEO> - that provider refused, the step failed (Continue repeats it; cleared once the step is done) */
+      note: string | null;
       /**
        * @description skipped - volume: no provider, the tier comes from the classification
        * @enum {string}
@@ -14213,6 +14229,15 @@ export interface components {
     SeoMetaSummaryDto: {
       metaDescription: string | null;
       metaTitle: string | null;
+    };
+    SeoProvidersDto: {
+      /** @description Search Console key and property are set */
+      gsc: boolean;
+      /**
+       * @description dataforseo: DataForSEO keys are set; estimate: the model estimates the tier
+       * @enum {string}
+       */
+      volume: 'dataforseo' | 'estimate';
     };
     SeoResolveBreadcrumbDto: {
       name: string;

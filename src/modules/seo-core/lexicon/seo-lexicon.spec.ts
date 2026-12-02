@@ -13,6 +13,17 @@ const SAMPLE: Record<Language, { title: string; author: string; hero: string }> 
   ru: { title: 'Тихая гавань', author: 'Мария Каменева', hero: 'Фома Тростников' },
 };
 
+/**
+ * Написание без диакритики латиницы: «análisis» → «analisis», «reseña» → «resena». Кириллица
+ * не трогается: «й» — своя буква, а не «и» с ударением.
+ */
+const unaccented = (marker: string): string =>
+  marker.replace(/[À-ɏ]/g, (c) => c.normalize('NFD').replace(/\p{M}/gu, ''));
+
+/** Маркер `other` ловит написание `spelling`: то же слово или начало слова со `*`. */
+const covers = (other: string, spelling: string): boolean =>
+  other === spelling || (other.endsWith('*') && spelling.startsWith(other.slice(0, -1)));
+
 const TARGETED_INTENTS = Object.values(SeoIntent).filter((intent) => intent !== 'offtopic');
 
 describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
@@ -48,9 +59,45 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
       lexicon.book,
       lexicon.about,
       lexicon.reviews,
+      lexicon.functionWords,
     ].flat();
     for (const marker of markers) {
       expect(normalizeSeoPhrase(marker.replace(/\*/g, ''))).toBe(marker.replace(/\*/g, ''));
+    }
+  });
+
+  // Хвост F09-3 (Q10): читатели набирают es/fr/pt без ударений — у каждого маркера с диакритикой
+  // есть написание без неё (своим маркером или общим началом слова со `*`).
+  it('has an unaccented spelling for every accented marker', () => {
+    const lists = {
+      character: lexicon.character,
+      worldList: lexicon.worldList,
+      summary: lexicon.summary,
+      analysis: lexicon.analysis,
+      quote: lexicon.quote,
+      question: lexicon.question,
+      readOnline: lexicon.readOnline,
+      book: lexicon.book,
+      about: lexicon.about,
+      reviews: lexicon.reviews,
+    };
+    const missing = Object.entries(lists).flatMap(([name, list]) =>
+      list
+        .filter((marker) => unaccented(marker) !== marker)
+        .filter((marker) => !list.some((other) => covers(other, unaccented(marker))))
+        .map((marker) => `${name}: ${marker}`),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  // Служебные слова (`F09-3` шаг 3): в виде `normalizeSeoPhrase`, по одному слову, от трёх букв
+  // (короче служебными считаются и без списка), без повторов и не маркеры правил.
+  it('lists function words as single normalized words of three letters or more', () => {
+    expect(lexicon.functionWords.length).toBeGreaterThan(0);
+    expect(new Set(lexicon.functionWords).size).toBe(lexicon.functionWords.length);
+    for (const word of lexicon.functionWords) {
+      expect(word).toMatch(/^\p{L}{3,}$/u);
+      expect(normalizeSeoPhrase(word)).toBe(word);
     }
   });
 

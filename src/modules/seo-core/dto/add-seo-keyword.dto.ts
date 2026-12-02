@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsString, Matches, MaxLength } from 'class-validator';
-import { SEO_CORE_LIMITS, UpdateSeoKeywordDto } from './update-seo-keyword.dto';
+import { SEO_CORE_LIMITS } from '../seo-core.limits';
+import { UpdateSeoKeywordDto } from './update-seo-keyword.dto';
 
 /** Ручное добавление (`origin: manual`, закреплено). */
 export class AddSeoKeywordDto extends UpdateSeoKeywordDto {

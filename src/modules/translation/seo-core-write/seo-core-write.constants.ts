@@ -17,6 +17,37 @@ export const SEO_CORE_WRITE_TASK_KIND = 'seo_core_write';
 /** Потолок фраз расширения моделью (`tech.md` §4 шаг 2). */
 export const SEO_EXPAND_MAX = 300;
 
+/** Потолок подсказок DataForSEO после свода дублей (решение `F09 | F09-4` Q3), отдельно от модели. */
+export const SEO_SUGGEST_MAX = 100;
+
+/**
+ * Потолок новых фраз из запросов GSC (`F09-4`): берутся по убыванию показов; сверх — хвост без
+ * показов, который разметка моделью оплачивала бы впустую. Колонки GSC пишутся всем найденным.
+ */
+export const SEO_GSC_PHRASES_MAX = 200;
+
+/** Подсказки DataForSEO пропущены: не влезли в потолок U6 с резервом на частоту (Q3). */
+export const SEO_SUGGEST_CEILING_NOTE = 'suggestions_ceiling';
+/** Частота измерена не у всех строк: остаток не влез в потолок U6 (решение `F09 | F09-4 круг 1` R4). */
+export const SEO_VOLUME_PARTIAL_NOTE = 'volume_partial';
+/**
+ * Ни одна фраза не влезла в потолок U6 — ничего не спрошено и не оплачено. Отдельный код, а не
+ * `volume_partial` с нулём: ноль замеров бывает и у оплаченного шага без данных (ревью круг 6).
+ */
+export const SEO_VOLUME_NONE_FIT_NOTE = 'volume_none_fit';
+
+/**
+ * Задача региона отказала, частота — по ответившим регионам (решение `F09 | F09-4 круг 2` V2):
+ * пометка `volume_region_failed:<страна>`.
+ */
+export const SEO_VOLUME_REGION_FAILED_NOTE = 'volume_region_failed';
+
+/**
+ * Провайдер отказал на куске после первого: замеренное записано, хвост не спрошен (решение
+ * `F09 | F09-4 круг 3` W2); причина — в журнале бэкенда.
+ */
+export const SEO_VOLUME_PROVIDER_FAILED_NOTE = 'volume_provider_failed';
+
 /**
  * Строк в одном вызове разметки: вызов на всё ядро не уложился бы в ответ модели, а пакет — шаг хода,
  * обрыв теряет только его.

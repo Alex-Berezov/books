@@ -4,6 +4,14 @@ import type { LlmService } from '../../llm/llm.service';
 import type { LlmTaskService } from '../../llm-worker/llm-task.service';
 import type { LlmTaskContext } from '../../llm-worker/llm-task.types';
 import { SEO_LEXICONS } from '../../seo-core/lexicon';
+import type { DataForSeoClient } from '../../seo-core/providers/dataforseo.client';
+import type { GscClient } from '../../seo-core/providers/gsc.client';
+import {
+  SEO_PROVIDER_FAILED,
+  SeoProviderError,
+  SeoProviderInterrupted,
+} from '../../seo-core/providers/provider-http';
+import type { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.config';
 import type { SeoBuildInput, SeoCoreService } from '../../seo-core/seo-core.service';
 import {
   SEO_CORE_CLASSIFY_STAGE,
@@ -11,7 +19,13 @@ import {
   SEO_WRITE_INVALID_RESPONSE,
   SEO_WRITE_STEP_UNKNOWN,
 } from './seo-core-write.constants';
-import { emptySeoWriteData, readSeoWriteData, SeoWriteData } from './seo-core-write.data';
+import {
+  emptySeoWriteData,
+  readSeoWriteData,
+  SeoWriteData,
+  seoWriteDataJson,
+  volumeSourceOf,
+} from './seo-core-write.data';
 import { SeoCoreWriteHandler } from './seo-core-write.handler';
 
 /**
@@ -35,6 +49,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     author: 'Иван Гончаров',
     altTitles: [],
     year: 1859,
+    bookPath: '/ru/book/oblomov',
     entities: [{ id: 'e-stolz', key: 'stolz', type: 'character', name: 'Штольц', visible: true }],
     templates: [{ phrase: 'обломов краткое содержание', normalized: 'обломов краткое содержание' }],
   };
@@ -46,7 +61,19 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     callOptions: { beforeAttempt: jest.fn(), signal: new AbortController().signal, taskId: 't1' },
   } as unknown as LlmTaskContext;
 
-  function setup(answers: unknown[], data: SeoWriteData = emptySeoWriteData()) {
+  interface ProviderSetup {
+    dataForSeo?: { volumes?: jest.Mock; suggestions?: jest.Mock };
+    gsc?: { queriesForPages: jest.Mock };
+    locked?: Array<{ phrase: string }>;
+    /** Нормализованные фразы ядра версии (резерв подсказок, X5). */
+    core?: string[];
+  }
+
+  function setup(
+    answers: unknown[],
+    data: SeoWriteData = emptySeoWriteData(),
+    providerSetup: ProviderSetup = {},
+  ) {
     const row = {
       id: 'd1',
       kind: 'seo_core_write',
@@ -65,13 +92,38 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
         }),
       },
       seoKeyword: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue([
-            { phrase: 'обломов диван', normalized: 'обломов диван', origin: 'template' },
-          ]),
+        findMany: jest.fn((args: { where: { editorLocked?: boolean } }) =>
+          Promise.resolve(
+            args.where.editorLocked === undefined
+              ? (providerSetup.core ?? []).map((normalized) => ({ normalized }))
+              : args.where.editorLocked
+                ? (providerSetup.locked ?? [])
+                : [{ phrase: 'обломов диван', normalized: 'обломов диван', origin: 'template' }],
+          ),
+        ),
       },
       bookAnalysis: { findUnique: jest.fn().mockResolvedValue(null) },
+      // «База» для двух записей сырым SQL: `persist` (данные хода целиком + своя разница трат,
+      // круг 5 X2) и атомарная прибавка трат прерванного шага (W1, круг 4).
+      $executeRaw: jest.fn((sql: TemplateStringsArray, ...values: unknown[]) => {
+        const current = readSeoWriteData(row.data);
+        if (row.status !== 'building') return Promise.resolve(0);
+        if (sql.join('?').includes('jsonb_build_object')) {
+          const [json, delta] = values as [string, string];
+          row.data = seoWriteDataJson({
+            ...readSeoWriteData(JSON.parse(json) as Prisma.JsonValue),
+            providerCostUsd: new Prisma.Decimal(current.providerCostUsd).add(delta).toString(),
+          }) as Prisma.JsonValue;
+          return Promise.resolve(1);
+        }
+        row.data = seoWriteDataJson({
+          ...current,
+          providerCostUsd: new Prisma.Decimal(current.providerCostUsd)
+            .add(values[0] as string)
+            .toString(),
+        }) as Prisma.JsonValue;
+        return Promise.resolve(1);
+      }),
     };
     const queue = [...answers];
     const llm = {
@@ -95,13 +147,12 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
         if (fn) await fn(prisma);
       }),
     };
+    // Транзакция записи ядра: отметка шага — `persistSeoRun` сырым SQL (X2, ревью круг 6).
     const writeTx = {
-      contentDraft: {
-        update: jest.fn((args: { data: { data: unknown } }) => {
-          row.data = args.data.data as Prisma.JsonValue;
-          return Promise.resolve({});
-        }),
-      },
+      $executeRaw: jest.fn((_sql: TemplateStringsArray, json: string) => {
+        row.data = JSON.parse(json) as Prisma.JsonValue;
+        return Promise.resolve(1);
+      }),
     };
     const seoCore = {
       buildInput: jest.fn().mockResolvedValue(input),
@@ -119,13 +170,35 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
         },
       ),
     };
+    const providers = {
+      dataForSeo: jest.fn(() =>
+        providerSetup.dataForSeo ? { login: 'dfs-login', password: 'dfs-password' } : null,
+      ),
+      gsc: jest.fn(() =>
+        providerSetup.gsc
+          ? {
+              clientEmail: 'sa@x.iam.gserviceaccount.com',
+              privateKey: 'pk',
+              siteUrl: 'sc-domain:x',
+            }
+          : null,
+      ),
+    };
+    const dataForSeo = {
+      volumes: providerSetup.dataForSeo?.volumes ?? jest.fn(),
+      suggestions: providerSetup.dataForSeo?.suggestions ?? jest.fn(),
+    };
+    const gsc = { queriesForPages: providerSetup.gsc?.queriesForPages ?? jest.fn() };
     const handler = new SeoCoreWriteHandler(
       prisma as unknown as PrismaService,
       llm as unknown as LlmService,
       tasks as unknown as LlmTaskService,
       seoCore as unknown as SeoCoreService,
+      providers as unknown as SeoProvidersConfig,
+      dataForSeo as unknown as DataForSeoClient,
+      gsc as unknown as GscClient,
     );
-    return { handler, row, prisma, llm, tasks, seoCore, writeTx };
+    return { handler, row, prisma, llm, tasks, seoCore, writeTx, dataForSeo, gsc };
   }
 
   const classifyAll = (size: number) => ({
@@ -187,8 +260,9 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     ]);
     expect(cost.toString()).toBe('0.02');
     // отметка шага write — в транзакции записи ядра (`onWritten`), а не отдельной записью
-    expect(writeTx.contentDraft.update).toHaveBeenCalledTimes(1);
+    expect(writeTx.$executeRaw).toHaveBeenCalledTimes(1);
     // конец хода — `ready` вместе с концом операции
+    expect(tasks.completeOperation).toHaveBeenCalledTimes(1);
     expect(tasks.completeOperation).toHaveBeenCalledWith('op-1', expect.any(Function));
   });
 
@@ -198,8 +272,12 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       step: 2,
     });
     expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'done' });
+    expect(tasks.failOperation).toHaveBeenCalledTimes(1);
     expect(tasks.failOperation).toHaveBeenCalledWith('op-1', expect.any(Function));
-    expect(prisma.contentDraft.updateMany).toHaveBeenCalledWith({
+    // трата сохранена до отказа (`persist` сырым SQL), затем строка хода — `failed` (один раз каждое)
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.contentDraft.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.contentDraft.updateMany).toHaveBeenLastCalledWith({
       where: { id: 'd1', status: 'building' },
       data: { status: 'failed', failedReason: SEO_WRITE_INVALID_RESPONSE },
     });
@@ -257,7 +335,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     expect(tasks.failOperation).not.toHaveBeenCalled();
     expect(readSeoWriteData(row.data).rows[0]).toMatchObject({
       tier: null,
-      model: { target: 'main_description', excludeReason: null, intent: null },
+      model: { target: null, excludeReason: null, intent: null },
     });
   });
 
@@ -312,6 +390,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       ...over,
     } as never);
     expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'done' });
+    expect(tasks.completeOperation).toHaveBeenCalledTimes(1);
     expect(tasks.completeOperation).toHaveBeenCalledWith('op-1');
     expect(llm.callStage).not.toHaveBeenCalled();
     expect(seoCore.writeBuild).not.toHaveBeenCalled();
@@ -338,8 +417,9 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     expect(sql).toContain('"operationId" =');
     tx.$queryRaw.mockResolvedValueOnce([{ id: 'd1' }]);
     await expect(owns(tx)).resolves.toBe(true);
-    expect(writeTx.contentDraft.update).not.toHaveBeenCalled();
+    expect(writeTx.$executeRaw).not.toHaveBeenCalled();
     // ход не стал готовым: операция закрыта без записи `ready`
+    expect(tasks.completeOperation).toHaveBeenCalledTimes(1);
     expect(tasks.completeOperation).toHaveBeenCalledWith('op-1');
   });
 
@@ -358,10 +438,54 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     });
   });
 
+  // Хвост F09-3 (решение `F09 | F09-4 круг 1` R2): шаг записи отмечает себя транзакцией и числом,
+  // которые дал `onWritten`, и сдвигает номер шага за последний (7) — повтор после обрыва только
+  // закрывает ход.
+  it('write: onWritten marks the step with its own transaction and count, the step moves to 7', async () => {
+    const { handler, row, prisma, seoCore, writeTx } = setup([], {
+      ...emptySeoWriteData(),
+      step: 6,
+    });
+    seoCore.writeBuild.mockImplementationOnce(
+      async (
+        _v: string,
+        _rows: unknown,
+        _cost: unknown,
+        run?: { onWritten?: (tx: unknown, n: number) => Promise<void> },
+      ) => {
+        await run?.onWritten?.(writeTx, 5);
+        return 5;
+      },
+    );
+    expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'done' });
+    expect(writeTx.$executeRaw).toHaveBeenCalledTimes(1);
+    const [sql, json, delta, , id, operationId] = writeTx.$executeRaw.mock.calls[0] as unknown as [
+      TemplateStringsArray,
+      string,
+      string,
+      unknown,
+      string,
+      string,
+    ];
+    // та же запись, что `persist`: траты прибавкой разницы, под условием «ход этой операции»
+    expect(sql.join('?')).toContain('jsonb_build_object');
+    expect([delta, id, operationId]).toEqual(['0', 'd1', 'op-1']);
+    const marked = readSeoWriteData(JSON.parse(json));
+    expect(marked.step).toBe(7);
+    expect(marked.steps.find((s) => s.name === 'write')).toMatchObject({
+      status: 'done',
+      count: 5,
+    });
+    // отметка — не мимо транзакции записи: строку хода пишет только конец хода
+    expect(prisma.contentDraft.updateMany).toHaveBeenCalledTimes(1);
+    expect(readSeoWriteData(row.data).step).toBe(7);
+  });
+
   it('a step outside the run fails it instead of looping', async () => {
     const { handler, tasks, prisma } = setup([], { ...emptySeoWriteData(), step: 42 });
     expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'done' });
     expect(tasks.failOperation).toHaveBeenCalledTimes(1);
+    expect(prisma.contentDraft.updateMany).toHaveBeenCalledTimes(1);
     expect(prisma.contentDraft.updateMany).toHaveBeenCalledWith({
       where: { id: 'd1', status: 'building' },
       data: { status: 'failed', failedReason: SEO_WRITE_STEP_UNKNOWN },
@@ -375,5 +499,604 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     const messages = (llm.callStage.mock.calls[0] as unknown[])[2] as Array<{ content: string }>;
     expect(messages[1].content).toContain('<<<THEMES\nNONE\nTHEMES>>>');
     expect(messages[1].content).toContain('<<<CHARACTERS\nNONE\nCHARACTERS>>>');
+  });
+  describe('F09-4: GSC, DataForSEO suggestions and volume', () => {
+    const volumesOf = jest.fn((_c: unknown, phrases: string[]) =>
+      Promise.resolve({
+        // первая фраза без числа, у остальных число — длина фразы (точное значение в проверках)
+        volumes: new Map(phrases.map((p, i) => [p, i === 0 ? null : p.length])),
+        asked: phrases.length,
+        costUsd: new Prisma.Decimal('0.15'),
+        failedRegions: [],
+        failure: null,
+      }),
+    );
+    const buildRow = (phrase: string) => ({
+      phrase,
+      normalized: phrase,
+      origin: 'llm' as const,
+      tier: null,
+      check: false,
+      classify: true,
+      model: null,
+    });
+
+    it('expand is model → GSC → suggestions, one task each; volume measures build and locked rows', async () => {
+      const suggestions = jest.fn().mockResolvedValue({
+        phrases: ['обломов отзывы', 'Обломов  отзывы', ''],
+        costUsd: new Prisma.Decimal('0.02'),
+      });
+      const queriesForPages = jest.fn().mockResolvedValue([
+        {
+          query: 'штольц',
+          page: 'https://bibliaris.com/ru/book/oblomov/wiki/stolz',
+          impressions: 12,
+          clicks: 2,
+          position: 3,
+        },
+      ]);
+      const { handler, row, seoCore, gsc, dataForSeo } = setup(
+        [{ queries: ['обломов экранизация', 'обломов краткое содержание'] }, classifyAll(5)],
+        emptySeoWriteData(),
+        {
+          dataForSeo: { volumes: volumesOf, suggestions },
+          gsc: { queriesForPages },
+          locked: [{ phrase: 'обломов гончаров' }],
+        },
+      );
+      const results: string[] = [];
+      for (let i = 0; i < 15; i++) {
+        const result = await handler.handler.run(TASK, ctx);
+        results.push(result.kind);
+        if (result.kind === 'done') break;
+      }
+      // seed, expand×3 (модель, GSC, подсказки), clean, volume, classify×2, write
+      expect(results).toHaveLength(9);
+      expect(gsc.queriesForPages).toHaveBeenCalledTimes(1);
+      expect(gsc.queriesForPages).toHaveBeenCalledWith(expect.anything(), '/ru/book/oblomov', {
+        beforeAttempt: ctx.renewLease,
+        signal: ctx.signal,
+      });
+      expect(dataForSeo.suggestions).toHaveBeenCalledTimes(1);
+      expect(dataForSeo.suggestions).toHaveBeenCalledWith(
+        expect.anything(),
+        ['Обломов Иван Гончаров', 'Обломов'],
+        'ru',
+        100,
+        { beforeAttempt: ctx.renewLease, signal: ctx.signal },
+      );
+      expect(dataForSeo.volumes).toHaveBeenCalledTimes(1);
+      const measuredPhrases = (dataForSeo.volumes.mock.calls[0] as unknown[])[1] as string[];
+      expect(measuredPhrases).toEqual(
+        expect.arrayContaining(['штольц', 'обломов отзывы', 'обломов диван', 'обломов гончаров']),
+      );
+      const data = readSeoWriteData(row.data);
+      expect(data.steps.map((st) => [st.name, st.status, st.count])).toEqual([
+        ['seed', 'done', 1],
+        ['expand', 'done', 4],
+        ['clean', 'done', 5],
+        ['volume', 'done', measuredPhrases.length - 1],
+        ['classify', 'done', 5],
+        ['write', 'done', 2],
+      ]);
+      expect(data.providerCostUsd).toBe('0.17');
+      const call = seoCore.writeBuild.mock.calls[0] as unknown[];
+      const rows = call[1] as Array<{ normalized: string; origin: string }>;
+      expect(rows.map((r) => [r.normalized, r.origin])).toEqual(
+        expect.arrayContaining([
+          ['штольц', 'gsc'],
+          ['обломов отзывы', 'dataforseo'],
+        ]),
+      );
+      const measure = call[4] as {
+        volumes: Map<string, number | null>;
+        gsc: Array<{ normalized: string; hint: unknown }>;
+        providerCostUsd: Prisma.Decimal;
+      };
+      expect(measure.volumes.get('обломов гончаров')).toBe('обломов гончаров'.length);
+      expect(call[4]).toMatchObject({ volumeSource: 'dataforseo' });
+      expect(measure.gsc).toEqual([
+        expect.objectContaining({
+          normalized: 'штольц',
+          hint: { target: 'world_entity', worldEntityId: 'e-stolz' },
+        }),
+      ]);
+      expect(measure.providerCostUsd.toString()).toBe('0.17');
+    });
+
+    it('providers off: no provider call, volume skipped, the core is written without a measure', async () => {
+      const { handler, row, dataForSeo, gsc } = setup([], {
+        ...emptySeoWriteData(),
+        step: 4,
+        rows: [buildRow('обломов фильм')],
+      });
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(readSeoWriteData(row.data).steps[3]).toMatchObject({ status: 'skipped', count: null });
+      expect(dataForSeo.volumes).not.toHaveBeenCalled();
+      expect(gsc.queriesForPages).not.toHaveBeenCalled();
+      const write = setup([], { ...emptySeoWriteData(), step: 6 });
+      await write.handler.handler.run(TASK, ctx);
+      const measure = (write.seoCore.writeBuild.mock.calls[0] as unknown[])[4];
+      expect(measure).toMatchObject({ volumes: null, gsc: null });
+    });
+
+    // R4 (решение `F09 | F09-4 круг 1`): потолок не тупик — мерится то, что влезает, по приоритету.
+    it('volume within the U6 ceiling: template rows first, then pinned, the rest unmeasured with a note', async () => {
+      const volumes = jest.fn((_c: unknown, phrases: string[]) =>
+        Promise.resolve({
+          volumes: new Map(phrases.map((p) => [p, 10] as const)),
+          asked: phrases.length,
+          costUsd: new Prisma.Decimal('0.075'),
+          failedRegions: [],
+          failure: null,
+        }),
+      );
+      const many = Array.from({ length: 1500 }, (_, i) => buildRow(`обломов вопрос ${i}`));
+      const { handler, row } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 4,
+          rows: [...many, { ...buildRow('обломов краткое содержание'), origin: 'template' }],
+          providerCostUsd: '0.2',
+        },
+        { dataForSeo: { volumes }, locked: [{ phrase: 'Обломов, Гончаров!' }] },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      // остаток 0.10 — одна задача на регион ru: 1000 фраз
+      expect(volumes).toHaveBeenCalledTimes(1);
+      const sent = (volumes.mock.calls[0] as unknown[])[1] as string[];
+      expect(sent).toHaveLength(1000);
+      expect(sent.slice(0, 2)).toEqual(['обломов краткое содержание', 'обломов гончаров']);
+      const data = readSeoWriteData(row.data);
+      expect(data.step).toBe(5);
+      expect(data.steps[3]).toMatchObject({ status: 'done', count: 1000, note: 'volume_partial' });
+      expect(data.providerCostUsd).toBe('0.275');
+    });
+
+    it('no budget left: no paid call, the step is done with the none-fit note', async () => {
+      const volumes = jest.fn();
+      const { handler, row } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 4,
+          rows: [buildRow('обломов фильм')],
+          providerCostUsd: '0.25',
+        },
+        { dataForSeo: { volumes } },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(volumes).not.toHaveBeenCalled();
+      const data = readSeoWriteData(row.data);
+      expect(data.steps[3]).toMatchObject({ status: 'done', count: 0, note: 'volume_none_fit' });
+      // V1: ни одной фразы не спросили — частоту ядра не трогаем
+      expect(data.volumes).toBeNull();
+    });
+
+    // Ревью круг 6: спросили всё, но фразу ответ назвал в другом написании — не «часть не влезла».
+    it('every phrase asked, one missing from the answer: no partial note', async () => {
+      const volumes = jest.fn((_c: unknown, phrases: string[]) =>
+        Promise.resolve({
+          volumes: new Map(phrases.slice(1).map((p) => [p, 10] as const)),
+          asked: phrases.length,
+          costUsd: new Prisma.Decimal('0.075'),
+          failedRegions: [],
+          failure: null,
+        }),
+      );
+      const { handler, row } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 4,
+          rows: [
+            {
+              phrase: 'обломов фильм',
+              normalized: 'обломов фильм',
+              origin: 'llm',
+              tier: null,
+              check: false,
+              classify: true,
+              model: null,
+            },
+            {
+              phrase: 'обломов сон',
+              normalized: 'обломов сон',
+              origin: 'llm',
+              tier: null,
+              check: false,
+              classify: true,
+              model: null,
+            },
+          ],
+        },
+        { dataForSeo: { volumes } },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(volumes).toHaveBeenCalledTimes(1);
+      const step = readSeoWriteData(row.data).steps[3];
+      expect(step.status).toBe('done');
+      expect(step.note ?? null).toBeNull();
+    });
+
+    // V2 (решение `F09 | F09-4 круг 2`): регион без данных — частичная сумма с пометкой места.
+    it('a region that failed its task is named in the step note; the volume source is dataforseo', async () => {
+      const volumes = jest.fn().mockResolvedValue({
+        volumes: new Map([['обломов фильм', 40]]),
+        asked: 1,
+        costUsd: new Prisma.Decimal('0.085'),
+        failedRegions: ['Portugal'],
+        failure: null,
+      });
+      const { handler, row } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 4, rows: [buildRow('обломов фильм')] },
+        { dataForSeo: { volumes } },
+      );
+      await handler.handler.run(TASK, ctx);
+      const data = readSeoWriteData(row.data);
+      expect(data.steps[3]).toMatchObject({
+        status: 'done',
+        count: 1,
+        note: 'volume_region_failed:Portugal',
+      });
+      expect(volumeSourceOf(data)).toBe('dataforseo');
+      // V3: ход передаёт клиенту уже потраченное — потолок сверяется с фактом
+      expect(volumes).toHaveBeenCalledTimes(1);
+      expect((volumes.mock.calls[0] as unknown[])[4]).toEqual(new Prisma.Decimal(0));
+    });
+
+    // W1 (решение `F09 | F09-4 круг 3`): остановка шага — оплаченное в траты свежих данных строки,
+    // без пометки отказа; наверх уходит исходная ошибка.
+    it('a stop of the step records the paid cost without a note and rethrows the original error', async () => {
+      const stop = Object.assign(new Error('aborted'), { name: 'AbortError' });
+      const volumes = jest
+        .fn()
+        .mockRejectedValue(new SeoProviderInterrupted(new Prisma.Decimal('0.075'), stop));
+      const { handler, row, prisma } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 4,
+          rows: [buildRow('обломов фильм')],
+          providerCostUsd: '0.1',
+        },
+        { dataForSeo: { volumes } },
+      );
+      const error = await handler.handler.run(TASK, ctx).catch((e: unknown) => e);
+      expect(error).toBe(stop);
+      const data = readSeoWriteData(row.data);
+      expect(data.providerCostUsd).toBe('0.175');
+      expect(data.steps[3].status).toBe('pending');
+      expect(data.steps[3].note ?? null).toBeNull();
+      // траты прибавлены одной атомарной записью в базе, без перезаписи остальных данных хода
+      const adds = prisma.$executeRaw.mock.calls.filter((c) =>
+        c[0].join('?').includes('jsonb_set('),
+      );
+      expect(adds).toHaveLength(1);
+      const [sql, cost, , id, operationId] = adds[0] as unknown as [
+        TemplateStringsArray,
+        string,
+        unknown,
+        string,
+        string,
+      ];
+      expect(sql.join('?')).toContain('jsonb_set(');
+      expect(sql.join('?')).toContain(`"status" = 'building' AND "operationId" = ?`);
+      expect([cost, id, operationId]).toEqual(['0.075', 'd1', 'op-1']);
+    });
+
+    // W2: отказ позднего куска — шаг закрыт с замеренным и пометками.
+    it('a later chunk failure closes the step with what was measured and both notes', async () => {
+      const volumes = jest.fn().mockResolvedValue({
+        volumes: new Map([['обломов фильм', 40]]),
+        asked: 1,
+        costUsd: new Prisma.Decimal('0.15'),
+        failedRegions: [],
+        failure: 'api.dataforseo.com: HTTP 503',
+      });
+      const { handler, row } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 4,
+          rows: [buildRow('обломов фильм'), buildRow('обломов отзывы')],
+        },
+        { dataForSeo: { volumes } },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      const data = readSeoWriteData(row.data);
+      expect(data.steps[3]).toMatchObject({
+        status: 'done',
+        count: 1,
+        note: 'volume_partial,volume_provider_failed',
+      });
+      expect(data.volumes).toEqual({ 'обломов фильм': 40 });
+      expect(data.providerCostUsd).toBe('0.15');
+    });
+
+    it('nothing measurable (every phrase too long): no paid call and no ceiling note', async () => {
+      const volumes = jest.fn();
+      const long = 'обломов один два три четыре пять шесть семь восемь девять десять';
+      const { handler, row } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 4, rows: [buildRow(long)] },
+        { dataForSeo: { volumes } },
+      );
+      await handler.handler.run(TASK, ctx);
+      expect(volumes).not.toHaveBeenCalled();
+      expect(readSeoWriteData(row.data).steps[3]).toMatchObject({ status: 'done', note: null });
+    });
+
+    it('volume source: estimate when skipped, kept when no number came, dataforseo with one', () => {
+      const base = emptySeoWriteData();
+      const withVolume = (status: 'skipped' | 'done', volumes: SeoWriteData['volumes']) => ({
+        ...base,
+        volumes,
+        steps: base.steps.map((st) => (st.name === 'volume' ? { ...st, status } : st)),
+      });
+      expect(volumeSourceOf(withVolume('skipped', null))).toBe('estimate');
+      expect(volumeSourceOf(withVolume('done', null))).toBeNull();
+      expect(volumeSourceOf(withVolume('done', { x: null }))).toBeNull();
+      expect(volumeSourceOf(withVolume('done', { x: null, y: 3 }))).toBe('dataforseo');
+    });
+
+    it('a successful GSC part clears the refusal note of the previous attempt', async () => {
+      const data = {
+        ...emptySeoWriteData(),
+        step: 2,
+        expanded: ['обломов фильм'],
+        steps: emptySeoWriteData().steps.map((st) =>
+          st.name === 'expand' ? { ...st, note: SEO_PROVIDER_FAILED } : st,
+        ),
+      };
+      const { handler, row } = setup([], data, {
+        gsc: { queriesForPages: jest.fn().mockResolvedValue([]) },
+        dataForSeo: { suggestions: jest.fn() },
+      });
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      const next = readSeoWriteData(row.data);
+      expect(next.step).toBe(2);
+      expect(next.steps[1]).toMatchObject({ status: 'pending', note: null });
+    });
+
+    it('the provider call renews the lease and listens to the stop signal of the step', async () => {
+      const { handler, dataForSeo } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 4, rows: [buildRow('обломов фильм')] },
+        { dataForSeo: { volumes: volumesOf } },
+      );
+      await handler.handler.run(TASK, ctx);
+      const call = (dataForSeo.volumes.mock.calls[0] as unknown[])[3];
+      expect(call).toEqual({ beforeAttempt: ctx.renewLease, signal: ctx.signal });
+    });
+
+    // Ревью F09-4 круг 1: пометка паузы не переживает удачный «Continue».
+    it('Continue after a refusal: the done step loses the pause note', async () => {
+      const data = {
+        ...emptySeoWriteData(),
+        step: 4,
+        rows: [buildRow('обломов фильм')],
+        steps: emptySeoWriteData().steps.map((st) =>
+          st.name === 'volume' ? { ...st, note: SEO_PROVIDER_FAILED } : st,
+        ),
+      };
+      const { handler, row } = setup([], data, { dataForSeo: { volumes: volumesOf } });
+      await handler.handler.run(TASK, ctx);
+      expect(readSeoWriteData(row.data).steps[3]).toMatchObject({ status: 'done', note: null });
+    });
+
+    it('a GSC refusal fails the step with the note; Continue after it does not ask the model again', async () => {
+      const queriesForPages = jest
+        .fn()
+        .mockRejectedValueOnce(new SeoProviderError('searchconsole.googleapis.com: HTTP 403'))
+        .mockResolvedValueOnce([]);
+      const { handler, row, llm } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: ['обломов фильм'] },
+        { gsc: { queriesForPages } },
+      );
+      await expect(handler.handler.run(TASK, ctx)).rejects.toThrow(SeoProviderError);
+      expect(readSeoWriteData(row.data).steps[1].note).toBe(`${SEO_PROVIDER_FAILED}:GSC`);
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(queriesForPages).toHaveBeenCalledTimes(2);
+      expect(llm.callStage).not.toHaveBeenCalled();
+      const data = readSeoWriteData(row.data);
+      expect(data.step).toBe(3);
+      expect(data.steps[1]).toMatchObject({ status: 'done', count: 1, note: null });
+    });
+
+    it('a suggestion refusal keeps the paid cost; Continue asks only the suggestions, not GSC again', async () => {
+      const suggestions = jest
+        .fn()
+        .mockRejectedValueOnce(new SeoProviderError('HTTP 500', new Prisma.Decimal('0.01')))
+        .mockResolvedValueOnce({
+          phrases: ['обломов отзывы'],
+          costUsd: new Prisma.Decimal('0.01'),
+        });
+      const queriesForPages = jest.fn();
+      const { handler, row } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 2,
+          expanded: ['обломов фильм'],
+          gscDone: true,
+          gsc: [],
+        },
+        { dataForSeo: { suggestions }, gsc: { queriesForPages } },
+      );
+      await expect(handler.handler.run(TASK, ctx)).rejects.toThrow(SeoProviderError);
+      expect(readSeoWriteData(row.data).providerCostUsd).toBe('0.01');
+      await handler.handler.run(TASK, ctx);
+      expect(suggestions).toHaveBeenCalledTimes(2);
+      expect(queriesForPages).not.toHaveBeenCalled();
+      expect(readSeoWriteData(row.data)).toMatchObject({
+        step: 3,
+        suggested: ['обломов отзывы'],
+        providerCostUsd: '0.02',
+      });
+    });
+
+    it('only GSC on: no suggestion call; only DataForSEO on: no GSC call', async () => {
+      const gscOnly = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: [] },
+        {
+          gsc: { queriesForPages: jest.fn().mockResolvedValue([]) },
+        },
+      );
+      await gscOnly.handler.handler.run(TASK, ctx);
+      expect(gscOnly.dataForSeo.suggestions).not.toHaveBeenCalled();
+      expect(readSeoWriteData(gscOnly.row.data)).toMatchObject({ step: 3, suggested: [], gsc: [] });
+      const dfsOnly = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: [] },
+        {
+          dataForSeo: {
+            suggestions: jest
+              .fn()
+              .mockResolvedValue({ phrases: [], costUsd: new Prisma.Decimal(0) }),
+          },
+        },
+      );
+      await dfsOnly.handler.handler.run(TASK, ctx);
+      await dfsOnly.handler.handler.run(TASK, ctx);
+      expect(dfsOnly.gsc.queriesForPages).not.toHaveBeenCalled();
+      expect(readSeoWriteData(dfsOnly.row.data)).toMatchObject({ step: 3, gsc: null });
+    });
+
+    it('the write step does not read the build input', async () => {
+      const { handler, seoCore } = setup([], { ...emptySeoWriteData(), step: 6 });
+      await handler.handler.run(TASK, ctx);
+      expect(seoCore.buildInput).not.toHaveBeenCalled();
+      expect(seoCore.writeBuild).toHaveBeenCalledTimes(1);
+    });
+
+    it('a provider refusal keeps the paid cost and fails the step (no estimate fallback)', async () => {
+      const volumes = jest
+        .fn()
+        .mockRejectedValue(new SeoProviderError('HTTP 401', new Prisma.Decimal('0.05')));
+      const { handler, row, seoCore } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 4,
+          rows: [buildRow('обломов фильм')],
+          providerCostUsd: '0.1',
+        },
+        { dataForSeo: { volumes } },
+      );
+      await expect(handler.handler.run(TASK, ctx)).rejects.toThrow(SeoProviderError);
+      const data = readSeoWriteData(row.data);
+      expect(data.providerCostUsd).toBe('0.15');
+      expect(data.step).toBe(4);
+      expect(data.volumes).toBeNull();
+      expect(data.steps[3].note).toBe(`${SEO_PROVIDER_FAILED}:DataForSEO`);
+      expect(seoCore.writeBuild).not.toHaveBeenCalled();
+    });
+
+    it('suggestions that do not fit the ceiling with the volume reserve are skipped with a note', async () => {
+      const suggestions = jest.fn();
+      const { handler, row } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 2,
+          expanded: ['обломов фильм'],
+          gscDone: true,
+          providerCostUsd: '0.2',
+        },
+        { dataForSeo: { suggestions } },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(suggestions).not.toHaveBeenCalled();
+      const data = readSeoWriteData(row.data);
+      expect(data.step).toBe(3);
+      expect(data.suggested).toEqual([]);
+      expect(data.steps[1]).toMatchObject({ status: 'done', note: 'suggestions_ceiling' });
+    });
+
+    // Решение `F09 | F09-4 круг 5` X5: резерв частоты — по уникальным фразам; на пересборке фразы
+    // расширения, совпавшие с ядром, не считаются дважды, и подсказки не теряются.
+    it('the volume reserve counts unique phrases: phrases already in the core are not counted twice', async () => {
+      const phrases = Array.from({ length: 600 }, (_, i) => `обломов вопрос ${i}`);
+      const suggestions = jest
+        .fn()
+        .mockResolvedValue({ phrases: [], costUsd: new Prisma.Decimal('0.02') });
+      const { handler } = setup(
+        [],
+        {
+          ...emptySeoWriteData(),
+          step: 2,
+          expanded: phrases,
+          gscDone: true,
+          providerCostUsd: '0.15',
+        },
+        { dataForSeo: { suggestions }, core: phrases },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      // 600 уникальных + 100 подсказок — один кусок частоты; без свода было бы 1300 — два куска
+      // и 0.15 + затравки + 0.15 > 0.30
+      expect(suggestions).toHaveBeenCalledTimes(1);
+    });
+
+    // Ревью круг 5: на шаге расширения два провайдера — пометка отказа называет, какой.
+    it('a suggestion refusal names DataForSEO in the step note', async () => {
+      const suggestions = jest.fn().mockRejectedValue(new SeoProviderError('HTTP 401'));
+      const { handler, row } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: ['обломов фильм'], gscDone: true },
+        { dataForSeo: { suggestions } },
+      );
+      await handler.handler.run(TASK, ctx).catch((e: unknown) => e);
+      expect(readSeoWriteData(row.data).steps[1].note).toBe(`${SEO_PROVIDER_FAILED}:DataForSEO`);
+    });
+
+    // Решение `F09 | F09-4 круг 5` X1: строка с показами GSC несёт во входе разметки пометку раздела.
+    it('classification input marks a row with its GSC page section', async () => {
+      const rows = [
+        {
+          phrase: 'обломов и ольга',
+          normalized: 'обломов и ольга',
+          origin: 'gsc' as const,
+          tier: null,
+          check: false,
+          classify: true,
+          model: null,
+        },
+        {
+          phrase: 'обломов фильм',
+          normalized: 'обломов фильм',
+          origin: 'llm' as const,
+          tier: null,
+          check: false,
+          classify: true,
+          model: null,
+        },
+      ];
+      const { handler, llm } = setup([{ items: [] }], {
+        ...emptySeoWriteData(),
+        step: 5,
+        rows,
+        batches: 1,
+        gsc: [
+          {
+            normalized: 'обломов и ольга',
+            phrase: 'обломов и ольга',
+            impressions: 10,
+            clicks: 1,
+            position: 4,
+            hint: { target: 'summary', worldEntityId: null },
+          },
+        ],
+      });
+      await handler.handler.run(TASK, ctx).catch((e: unknown) => e);
+      const messages = (llm.callStage.mock.calls[0] as unknown[])[2] as Array<{ content: string }>;
+      const user = messages[1].content;
+      expect(user).toContain('1 [gsc: summary]: обломов и ольга');
+      expect(user).toContain('2: обломов фильм');
+    });
   });
 });

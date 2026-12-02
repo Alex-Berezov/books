@@ -46,7 +46,9 @@ export function seoExpandRequest(input: SeoExpandInput): ShapedRequest {
     ],
     [
       'CHARACTERS',
-      listOrNone(input.characters.map((c) => `${c.name}: ${c.forms.join(', ') || c.name}`)),
+      listOrNone(
+        input.characters.map((hero) => `${hero.name}: ${hero.forms.join(', ') || hero.name}`),
+      ),
     ],
     ['THEMES', listOrNone(input.themes)],
     ['SEEDS', listOrNone(input.seeds)],
@@ -77,9 +79,13 @@ export function seoExpandRequest(input: SeoExpandInput): ShapedRequest {
   ]);
 }
 
-/** Разделы, которые модель может назвать: все, кроме `excluded` (исключает `exclude`). */
+/**
+ * Разделы, которые модель может назвать: все, кроме `excluded` (исключает `exclude`) и `main_meta` —
+ * пятёрку меты даёт только правило 7 кода (решение `F09 | F09-3 круг 2` R3), в тексте промпта её нет.
+ * `main_meta` из ответа модели — неизвестный раздел: `target: null` (`verdictOf`).
+ */
 export const SEO_MODEL_TARGETS = Object.values(SeoTarget).filter(
-  (t): t is Exclude<SeoTarget, 'excluded'> => t !== 'excluded',
+  (t): t is Exclude<SeoTarget, 'excluded' | 'main_meta'> => t !== 'excluded' && t !== 'main_meta',
 );
 
 /**
@@ -111,13 +117,32 @@ export interface SeoClassifyInput {
   author: string;
   /** Сущности мира версии: ключ, вид, имя. */
   entities: ReadonlyArray<{ key: string; type: string; name: string }>;
-  /** Строки пакета: номер в пакете с 1, фраза, пометка «проверить на чужое произведение». */
-  queries: ReadonlyArray<{ n: number; phrase: string; check: boolean }>;
+  /**
+   * Строки пакета: номер в пакете с 1, фраза, пометка «проверить на чужое произведение» и раздел
+   * страницы, на которой запрос показывался в GSC (решение `F09 | F09-4 круг 5` X1).
+   */
+  queries: ReadonlyArray<SeoClassifyQuery>;
 }
 
-/** Строка запроса в блоке данных: номер, пометка проверки, фраза. */
-const classifyLine = (q: { n: number; phrase: string; check: boolean }): string =>
-  `${q.n}${q.check ? ' [check]' : ''}: ${q.phrase}`;
+export interface SeoClassifyQuery {
+  n: number;
+  phrase: string;
+  check: boolean;
+  /** Раздел страницы с наибольшими показами в GSC — подсказка, решает модель. */
+  page?: string | null;
+}
+
+/** Строка запроса в блоке данных: номер, пометки проверки и страницы GSC, фраза. */
+const classifyLine = (q: SeoClassifyQuery): string =>
+  `${q.n}${q.check ? ' [check]' : ''}${q.page ? ` [gsc: ${q.page}]` : ''}: ${q.phrase}`;
+
+/**
+ * Описание пометки GSC — только когда она в пакете есть: без GSC запрос разметки байт-в-байт
+ * прежний (замер F09-3 27/30 остаётся в силе).
+ */
+const GSC_HINT_RULE =
+  'Queries marked [gsc: <target>] already get search impressions on that page of the site: ' +
+  'take it as a hint, not an order - choose the target by the meaning of the query. ';
 
 /** Стадия `seo_core_classify`: группа частоты, исключение, раздел и намерение каждого запроса. */
 export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
@@ -147,6 +172,7 @@ export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
     `"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless or not about this book, otherwise "". ` +
     'Queries marked [check] name neither the book, nor its author, nor its characters: check them ' +
     'for another work with particular care. ' +
+    (input.queries.some((q) => q.page) ? GSC_HINT_RULE : '') +
     'target: the page of the site the query belongs to - "main_description" (the book page: the ' +
     'book as a whole, its reviews, its adaptations compared with the text), "main_faq" (a question about the ' +
     'book), "summary" (plot, summary, chapters), "analysis" (themes, meaning, symbols, quotes, ' +

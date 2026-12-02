@@ -9,7 +9,7 @@ export class SeoCoreWriteEstimateDto {
   @ApiProperty({
     type: Number,
     description:
-      'Up to N queries for the classification: the template seed, up to 300 queries of the model and the unlocked keywords of the core',
+      'Up to N queries for the classification: the template seed, up to 300 queries of the model, up to 200 GSC queries and 100 DataForSEO suggestions when the source is on, and the unlocked keywords of the core',
   })
   queries!: number;
 
@@ -22,9 +22,16 @@ export class SeoCoreWriteEstimateDto {
   @ApiProperty({
     ...LLM_MONEY_PROPERTY,
     description:
-      'Upper estimate: the expansion call and the classification calls, each × 2 (one retry with a remark); no volume provider (F09-4)',
+      'Upper estimate of the model: the expansion call and the classification calls, each × 2 (one retry with a remark)',
   })
   stageUsd!: string;
+
+  @ApiProperty({
+    ...LLM_MONEY_PROPERTY,
+    description:
+      'Upper estimate of DataForSEO (suggestions and volume in every region of the language), at most the 0.30 USD ceiling; 0.0000 without DataForSEO keys',
+  })
+  providerUsd!: string;
 
   @ApiProperty({ ...LLM_MONEY_PROPERTY, description: 'Default operation limit: stageUsd × 1.5' })
   suggestedLimitUsd!: string;
@@ -41,10 +48,18 @@ export class SeoCoreWriteStepDto {
   status!: 'pending' | 'done' | 'skipped';
 
   @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'suggestions_ceiling - expand: DataForSEO suggestions skipped, the ceiling is kept for the volume; comma-separated codes: volume_partial - volume: the rest of the queries did not fit the 0.30 USD ceiling, they keep their previous volume or the estimate of the model; volume_none_fit - volume: no query fit the ceiling, nothing was asked or paid; volume_region_failed:<country> - a region had no data, the volume is the sum of the other regions; volume_provider_failed - DataForSEO refused a later chunk, the measured chunks are kept (the reason is in the server log); SEO_PROVIDER_FAILED:<GSC|DataForSEO> - that provider refused, the step failed (Continue repeats it; cleared once the step is done)',
+  })
+  note!: string | null;
+
+  @ApiProperty({
     type: Number,
     nullable: true,
     description:
-      'seed - template queries; expand - queries of the model; clean - queries sent to the classification; classify - classified; write - written',
+      'seed - template queries; expand - queries of the model, GSC and DataForSEO suggestions; clean - queries sent to the classification; volume - queries with a measured volume; classify - classified; write - written',
   })
   count!: number | null;
 }
@@ -85,6 +100,9 @@ export class SeoCoreWriteDto {
 
   @ApiProperty({ ...LLM_MONEY_PROPERTY, description: 'Spent by the model calls of the run' })
   costUsd!: string;
+
+  @ApiProperty({ ...LLM_MONEY_PROPERTY, description: 'Spent on DataForSEO by the run (F09-4)' })
+  providerCostUsd!: string;
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt!: string;

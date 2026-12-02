@@ -12,6 +12,7 @@ import { LLM_BATCH_PENDING } from './llm-task.types';
 import { LlmTaskService } from './llm-task.service';
 import { LlmWorkerConfig } from './llm-worker.config';
 import { LlmWorkerService, stepFailureCode } from './llm-worker.service';
+import { LlmStepFailure } from './llm-task.types';
 
 describe('LlmWorkerService', () => {
   let env: Record<string, string | undefined>;
@@ -406,6 +407,11 @@ describe('stepFailureCode (Р-Ж)', () => {
     expect(
       stepFailureCode(new ServiceUnavailableException({ statusCode: 503, code: 'LLM_DISABLED' })),
     ).toBe('LLM_DISABLED');
+  });
+
+  // F09-4: отказ шага вне LLM (провайдеры частоты) несёт свой код в `lastError` задачи.
+  it('takes the code of an LlmStepFailure', () => {
+    expect(stepFailureCode(new LlmStepFailure('SEO_PROVIDER_FAILED'))).toBe('SEO_PROVIDER_FAILED');
   });
 
   it('does not take a code from another HTTP status', () => {

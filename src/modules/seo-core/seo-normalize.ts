@@ -18,6 +18,20 @@ export function normalizeSeoPhrase(phrase: string): string {
     .trim();
 }
 
+/** Предел длины фразы из внешнего источника (GSC, DataForSEO), `tech.md` §10. */
+export const SEO_EXTERNAL_PHRASE_MAX = 120;
+
+/**
+ * Фраза из GSC или подсказок DataForSEO (`tech.md` §10, ревью F09-4 круг 6): управляющие и
+ * невидимые символы (`\p{Cc}`, `\p{Cf}` — нулевой байт, двунаправленные, нулевой ширины) вырезаются —
+ * нулевой байт в `jsonb` Postgres отвергает, и шаг падал бы на каждом «Continue»; фраза длиннее 120 знаков
+ * или пустая — не запрос читателя, отбрасывается (`null`), а не обрезается.
+ */
+export function externalSeoPhrase(raw: string): string | null {
+  const phrase = cleanSeoPhrase(raw.replace(/[\p{Cc}\p{Cf}]/gu, ' '));
+  return phrase === '' || phrase.length > SEO_EXTERNAL_PHRASE_MAX ? null : phrase;
+}
+
 /** Фраза для показа: как набрана, без повторных пробелов по краям и внутри. */
 export function cleanSeoPhrase(phrase: string): string {
   return phrase.replace(/\s+/g, ' ').trim();

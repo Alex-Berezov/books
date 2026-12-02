@@ -7,6 +7,14 @@ import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { WorldMentionsSchedulerService } from '../src/modules/book-world/world-mentions-scheduler.service';
 import { SEO_CORE_MAX_KEYWORDS, SeoCoreService } from '../src/modules/seo-core/seo-core.service';
+import {
+  addSeoRunProviderCost,
+  persistSeoRun,
+} from '../src/modules/translation/seo-core-write/seo-core-write.handler';
+import {
+  emptySeoWriteData,
+  readSeoWriteData,
+} from '../src/modules/translation/seo-core-write/seo-core-write.data';
 import { httpServerOf } from './http-server';
 import { createBookFixture } from './helpers/book-fixture';
 import { grantStaffRoles } from './helpers/staff-roles';
@@ -439,6 +447,219 @@ describe('SEO core e2e (F09-1)', () => {
     expect(again.total).toBe(first.total);
   });
 
+  // F09-4 (ревью круг 1): сырой SQL записи замеров (`writeMeasures`, `UPDATE … FROM unnest`) на живой
+  // базе — касты массивов, enum группы и колонки; закреплённая строка получает частоту и группу (R1).
+  it('a build with a measure writes volume, tier and GSC columns to every row, pinned too', async () => {
+    const versionId = await version();
+    const first = await seed(versionId);
+    const pinned = find(first, 'Oblomov themes');
+    const plain = find(first, 'Oblomov quotes');
+    await auth(http().patch(`/admin/seo-keywords/${pinned!.id}`))
+      .send({ target: 'main_faq' })
+      .expect(200);
+    const svc = app.get(SeoCoreService);
+    const input = await svc.buildInput(versionId);
+    const volumes = new Map<string, number | null>(
+      input.templates.map((t) => [t.normalized, null] as const),
+    );
+    volumes.set('oblomov themes', 9000);
+    volumes.set('oblomov quotes', 0);
+    await svc.writeBuild(
+      versionId,
+      input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
+      new Prisma.Decimal('0.01'),
+      {},
+      {
+        volumes,
+        gsc: [
+          {
+            phrase: 'Oblomov quotes',
+            normalized: 'oblomov quotes',
+            impressions: 12,
+            clicks: 3,
+            position: 4.25,
+            hint: null,
+          },
+        ],
+        volumeSource: 'dataforseo',
+        providerCostUsd: new Prisma.Decimal('0.075'),
+      },
+    );
+    const rows = await db.seoKeyword.findMany({
+      where: { id: { in: [pinned!.id, plain!.id] } },
+      select: {
+        id: true,
+        volume: true,
+        tier: true,
+        target: true,
+        editorLocked: true,
+        gscImpressions: true,
+        gscClicks: true,
+        gscPosition: true,
+        volumeCheckedAt: true,
+      },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    expect(byId.get(pinned!.id)).toMatchObject({
+      volume: 9000,
+      tier: 'high',
+      target: 'main_faq',
+      editorLocked: true,
+      gscImpressions: null,
+    });
+    expect(byId.get(pinned!.id)?.volumeCheckedAt).toBeInstanceOf(Date);
+    expect(byId.get(plain!.id)).toMatchObject({
+      volume: 0,
+      tier: 'low',
+      gscImpressions: 12,
+      gscClicks: 3,
+    });
+    expect(byId.get(plain!.id)?.gscPosition?.toString()).toBe('4.25');
+    const core = await db.seoCore.findUnique({ where: { bookVersionId: versionId } });
+    expect(core).toMatchObject({ volumeSource: 'dataforseo' });
+    expect(core?.lastCostUsd?.toString()).toBe('0.085');
+    expect(core?.gscSyncedAt).toBeInstanceOf(Date);
+
+    // V1 (решение `F09 | F09-4 круг 2`): следующая сборка спрашивает только «quotes» — закреплённая
+    // «themes» держит число, дату и группу; показы GSC «quotes» устарели и стираются.
+    const pinnedBefore = byId.get(pinned!.id)!;
+    await svc.writeBuild(
+      versionId,
+      [],
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: new Map<string, number | null>([['oblomov quotes', null]]),
+        volumeSource: null,
+        gsc: [],
+        providerCostUsd: new Prisma.Decimal('0.075'),
+      },
+    );
+    const again = await db.seoKeyword.findMany({
+      where: { id: { in: [pinned!.id, plain!.id] } },
+      select: { id: true, volume: true, tier: true, volumeCheckedAt: true, gscImpressions: true },
+    });
+    const after = new Map(again.map((r) => [r.id, r]));
+    expect(after.get(pinned!.id)).toMatchObject({
+      volume: 9000,
+      tier: 'high',
+      gscImpressions: null,
+    });
+    expect(after.get(pinned!.id)?.volumeCheckedAt?.getTime()).toBe(
+      pinnedBefore.volumeCheckedAt?.getTime(),
+    );
+    // спрошена, числа нет (Q4: не измерена) — группа от числа больше не держится, оценки модели
+    // в этой сборке у строки нет
+    expect(after.get(plain!.id)).toMatchObject({ volume: null, tier: null, gscImpressions: null });
+    const kept = await db.seoCore.findUnique({ where: { bookVersionId: versionId } });
+    expect(kept?.volumeSource).toBe('dataforseo');
+
+    // Состояние источников в HTTP-ответе — без значений ключей (ключей в e2e нет).
+    const res = await auth(http().get(base(versionId))).expect(200);
+    expect((res.body as { providers: unknown }).providers).toEqual({
+      volume: 'estimate',
+      gsc: false,
+    });
+  });
+
+  // W1 (решение `F09 | F09-4 круг 3`, ревью круг 4): оплаченное прерванного шага — атомарной прибавкой
+  // в базе: остальные данные хода не трогаются, чужая операция и закрытый ход не задеваются.
+  it('the paid cost of an interrupted step is added atomically, only to its own building run', async () => {
+    const versionId = await version();
+    const op = await db.llmOperation.create({
+      data: { kind: 'draft', limitUsd: 1, status: 'active', contentKind: 'seo_core_write' },
+    });
+    const draft = await db.contentDraft.create({
+      data: {
+        bookVersionId: versionId,
+        kind: 'seo_core_write',
+        status: 'building',
+        language: 'en',
+        operationId: op.id,
+        data: { step: 5, steps: [], rows: [], costUsd: '0.02', providerCostUsd: '0.1' },
+      },
+    });
+    await addSeoRunProviderCost(db, draft, new Prisma.Decimal('0.075'));
+    const after = await db.contentDraft.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(after.data).toEqual({
+      step: 5,
+      steps: [],
+      rows: [],
+      costUsd: '0.02',
+      providerCostUsd: '0.175',
+    });
+    // Чужая операция и закрытый ход — ничего не пишется.
+    await addSeoRunProviderCost(
+      db,
+      { id: draft.id, operationId: randomUUID() },
+      new Prisma.Decimal('1'),
+    );
+    await db.contentDraft.update({ where: { id: draft.id }, data: { status: 'ready' } });
+    await addSeoRunProviderCost(db, draft, new Prisma.Decimal('1'));
+    const kept = await db.contentDraft.findUniqueOrThrow({ where: { id: draft.id } });
+    expect((kept.data as { providerCostUsd: string }).providerCostUsd).toBe('0.175');
+  });
+
+  // X2 (решение `F09 | F09-4 круг 5`): запись хода прибавляет свою разницу трат к значению в базе —
+  // прибавка старого исполнителя (W1) не затирается ни до, ни после записи нового; итог a + b.
+  // Ход без ключа `providerCostUsd` (запущен до F09-4) — прибавка от нуля.
+  it('the run write and the interrupted-step add sum up in either order', async () => {
+    // у каждого хода своя версия и операция (ход один на версию, operationId уникален)
+    const create = async (data: object) => {
+      const versionId = await version();
+      const op = await db.llmOperation.create({
+        data: { kind: 'draft', limitUsd: 1, status: 'active', contentKind: 'seo_core_write' },
+      });
+      return db.contentDraft.create({
+        data: {
+          bookVersionId: versionId,
+          kind: 'seo_core_write',
+          status: 'building',
+          language: 'en',
+          operationId: op.id,
+          data,
+        },
+      });
+    };
+    // numeric в тексте — «0.10»: сравнение числом, не строкой
+    const costOf = async (id: string) =>
+      new Prisma.Decimal(
+        readSeoWriteData(
+          (await db.contentDraft.findUniqueOrThrow({ where: { id } })).data,
+        ).providerCostUsd,
+      ).toString();
+    const legacy = { step: 4, steps: [], rows: [], costUsd: '0' };
+
+    // Новый исполнитель прочитал ход, старый прибавил 0.05, новый записал своё +0.05.
+    const first = await create(legacy);
+    const newOwner = { ...first };
+    await addSeoRunProviderCost(db, first, new Prisma.Decimal('0.05'));
+    await persistSeoRun(db, newOwner, { ...emptySeoWriteData(), step: 5, providerCostUsd: '0.05' });
+    expect(await costOf(first.id)).toBe('0.1');
+
+    // Обратный порядок: новый записал +0.05, затем старый прибавил 0.05.
+    const second = await create(legacy);
+    await persistSeoRun(
+      db,
+      { ...second },
+      { ...emptySeoWriteData(), step: 5, providerCostUsd: '0.05' },
+    );
+    await addSeoRunProviderCost(db, second, new Prisma.Decimal('0.05'));
+    expect(await costOf(second.id)).toBe('0.1');
+
+    // Две записи одной задачей подряд разницу не удваивают; без ключа — прибавка от нуля.
+    const third = await create(legacy);
+    await addSeoRunProviderCost(db, { ...third }, new Prisma.Decimal('0.02'));
+    const owner = { ...third };
+    await persistSeoRun(db, owner, { ...emptySeoWriteData(), step: 5, providerCostUsd: '0.03' });
+    await persistSeoRun(db, owner, { ...emptySeoWriteData(), step: 6, providerCostUsd: '0.03' });
+    expect(await costOf(third.id)).toBe('0.05');
+    expect(
+      readSeoWriteData((await db.contentDraft.findUniqueOrThrow({ where: { id: third.id } })).data)
+        .step,
+    ).toBe(6);
+  });
+
   it('manual add: locked, manual origin, duplicate 409, world_entity needs a key', async () => {
     const versionId = await version();
     const added = await auth(http().post(`${base(versionId)}/keywords`))
@@ -543,11 +764,19 @@ describe('SEO core e2e (F09-1)', () => {
     expect(res.headers['content-type']).toMatch(/^text\/csv/);
     expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.headers['vary']).toMatch(/Authorization/);
+    const sofa = await auth(http().post(`${base(versionId)}/keywords`))
+      .send({ phrase: 'oblomov sofa', target: 'main_faq' })
+      .expect(201);
+    // Хвост F09-1 (B12, B13): ответы правки ядра — личные, как чтение: POST, bulk и PATCH тоже.
     for (const json of [
       await auth(http().get(base(versionId))).expect(200),
-      await auth(http().post(`${base(versionId)}/keywords`))
-        .send({ phrase: 'oblomov sofa', target: 'main_faq' })
-        .expect(201),
+      sofa,
+      await auth(http().post(`${base(versionId)}/keywords/bulk`))
+        .send({ ids: [(sofa.body as Keyword).id], target: 'summary' })
+        .expect(200),
+      await auth(http().patch(`/admin/seo-keywords/${(sofa.body as Keyword).id}`))
+        .send({ target: 'main_faq' })
+        .expect(200),
     ]) {
       expect(json.headers['cache-control']).toBe('private, no-store');
       expect(json.headers['vary']).toMatch(/Authorization/);
@@ -558,6 +787,80 @@ describe('SEO core e2e (F09-1)', () => {
       true,
     );
     expect(text).toContain('Andrei Stolz character analysis,world_entity,stolz,,,character,');
+  });
+
+  // Хвост F09-1 (LEGACY-108): отказ выгрузки — обычный JSON-отказ, личный и без имени файла.
+  it('export.csv 404: a JSON refusal, private no-store, no file name', async () => {
+    const res = await auth(http().get(`${base(randomUUID())}/export.csv`)).expect(404);
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+    // `no-store` — отказ не кешируется вовсе; `Vary` у отказов приложение не ставит (фаза «после»
+    // интерцептора на ошибке не идёт), при `no-store` он ничего не решает.
+    expect(res.headers['cache-control']).toBe('private, no-store');
+    expect(res.headers['content-disposition']).toBeUndefined();
+    expect(res.body).toMatchObject({ statusCode: 404 });
+  });
+
+  // Хвост F09-1 (§5): PATCH и bulk на world_entity — сущность этой версии; уход с world_entity
+  // снимает привязку; сущность другой версии — 404, строка не меняется.
+  it('PATCH and bulk onto world_entity and away from it; an entity of another version is 404', async () => {
+    const versionId = await version();
+    const other = await version();
+    await db.bookWorldEntity.create({
+      data: { bookVersionId: other, key: 'only-there', type: 'character', name: 'Only There' },
+    });
+    const one = (
+      await auth(http().post(`${base(versionId)}/keywords`))
+        .send({ phrase: 'oblomov and stolz', target: 'main_faq' })
+        .expect(201)
+    ).body as Keyword;
+    const two = (
+      await auth(http().post(`${base(versionId)}/keywords`))
+        .send({ phrase: 'stolz and olga', target: 'main_faq' })
+        .expect(201)
+    ).body as Keyword;
+
+    const patched = await auth(http().patch(`/admin/seo-keywords/${one.id}`))
+      .send({ target: 'world_entity', entityKey: 'stolz' })
+      .expect(200);
+    expect(patched.body).toMatchObject({
+      target: 'world_entity',
+      entity: { key: 'stolz' },
+      intent: 'character',
+      noPage: false,
+    });
+    await auth(http().post(`${base(versionId)}/keywords/bulk`))
+      .send({ ids: [two.id], target: 'world_entity', entityKey: 'oblomov' })
+      .expect(200);
+    let core = (await auth(http().get(base(versionId))).expect(200)).body as Core;
+    expect(find(core, 'stolz and olga')).toMatchObject({
+      target: 'world_entity',
+      entity: { key: 'oblomov' },
+    });
+
+    // сущность другой версии: 404 у обоих, место строк прежнее
+    await auth(http().patch(`/admin/seo-keywords/${one.id}`))
+      .send({ target: 'world_entity', entityKey: 'only-there' })
+      .expect(404);
+    await auth(http().post(`${base(versionId)}/keywords/bulk`))
+      .send({ ids: [two.id], target: 'world_entity', entityKey: 'only-there' })
+      .expect(404);
+    core = (await auth(http().get(base(versionId))).expect(200)).body as Core;
+    expect(find(core, 'oblomov and stolz')).toMatchObject({ entity: { key: 'stolz' } });
+    expect(find(core, 'stolz and olga')).toMatchObject({ entity: { key: 'oblomov' } });
+
+    // уход с world_entity: привязка снята, ключ в теле игнорируется
+    const away = await auth(http().patch(`/admin/seo-keywords/${one.id}`))
+      .send({ target: 'analysis', entityKey: 'stolz' })
+      .expect(200);
+    expect(away.body).toMatchObject({ target: 'analysis', entity: null });
+    await auth(http().post(`${base(versionId)}/keywords/bulk`))
+      .send({ ids: [two.id], target: 'world' })
+      .expect(200);
+    const rows = await db.seoKeyword.findMany({
+      where: { id: { in: [one.id, two.id] } },
+      select: { target: true, worldEntityId: true },
+    });
+    expect(rows.map((r) => r.worldEntityId)).toEqual([null, null]);
   });
 
   it('public answers of the version carry no SEO core field', async () => {

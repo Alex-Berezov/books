@@ -6,6 +6,7 @@ import {
   intentForTarget,
   placeSeoPhrase,
   SEO_META_LIMIT,
+  seoRuleOf,
   type SeoDistributeContext,
 } from './seo-distribute';
 import { normalizeSeoPhrase } from './seo-normalize';
@@ -510,6 +511,31 @@ describe('distributeSeoCore: the five of main_meta (F09-1, п.4)', () => {
     ]);
   });
 
+  // Хвост F09-1 (ревью круга 5, books-tests): без частоты пятёрку решает группа оценки — high, mid,
+  // low, затем без оценки; порядок шаблонов — только внутри одной группы.
+  it('without volume the tier picks the five over the template order', () => {
+    const input = rows([
+      ['обломов', null, null],
+      ['обломов иван гончаров', null, 'low'],
+      ['обломов читать онлайн', null, 'mid'],
+      ['обломов книга', null, 'high'],
+      ['обломов о чем', null, 'high'],
+      ['обломов отзывы', null, 'mid'],
+      ['обломов роман', null, 'low'],
+    ]);
+    const targets = distributeSeoCore(input, ctx('ru', OBLOMOV)).map((p) => p.target);
+    // «обломов» без оценки и «роман» (low, после «название + автор» по шаблону) — вне пятёрки
+    expect(targets).toEqual([
+      'main_description',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_meta',
+      'main_description',
+    ]);
+  });
+
   it('locked main_meta rows take places of the five', () => {
     const input = rows([
       ['обломов', null, null],
@@ -726,20 +752,105 @@ describe('F09-3: rule 7 only with the title, hidden entities, the model verdict'
     expect(piracy).toMatchObject({ target: 'excluded', excludeReason: 'piracy' });
   });
 
-  // Решение `F09 | F09-3 круг 2` R3: модель не даёт main_meta — строка правила 8 идёт в
-  // main_description с намерением модели, пятёрку собирает только правило 7.
+  // Решение `F09 | F09-3 круг 2` R3: модель не даёт main_meta — `verdictOf` делает из него раздел
+  // без места (`target: null`, ревью F09-4 круг 5), строка правила 8 идёт в main_description
+  // с намерением модели, пятёрку собирает только правило 7.
   it('main_meta of the model goes to main_description; the five comes from rule 7 only', () => {
     const [film, read] = run([
-      ['обломов экранизация', model({ target: 'main_meta', intent: 'find' })],
-      ['читать онлайн бесплатно', model({ target: 'main_meta', intent: 'read' })],
+      ['обломов экранизация', model({ target: null, intent: 'find' })],
+      ['читать онлайн бесплатно', model({ target: null, intent: 'read' })],
     ]);
     expect(film).toMatchObject({ target: 'main_description', intent: 'find' });
     expect(read).toMatchObject({ target: 'main_description', intent: 'read' });
     const five = run([
       ['обломов', null],
       ['обломов гончаров', null],
-      ['обломов экранизация', model({ target: 'main_meta' })],
+      ['обломов экранизация', model({ target: null })],
     ]);
     expect(five.map((p) => p.target)).toEqual(['main_meta', 'main_meta', 'main_description']);
+  });
+});
+
+describe('F09-4: the GSC hint and the measured rule', () => {
+  const c = ctx('ru', OBLOMOV);
+  const verdict = (target: SeoTarget | null) => ({
+    excludeReason: null,
+    target: target as Exclude<SeoTarget, 'excluded' | 'main_meta'> | null,
+    intent: null,
+    worldEntityId: null,
+    noPage: false,
+  });
+  const place = (row: Parameters<typeof distributeSeoCore>[0][number]) =>
+    distributeSeoCore([row], c)[0];
+
+  it('a rule-8 row without a model target takes the GSC hint', () => {
+    const row = { normalized: 'обломов и ольга', volume: null, tier: null };
+    expect(place({ ...row, gscHint: { target: 'summary', worldEntityId: null } })).toMatchObject({
+      target: 'summary',
+      intent: 'plot',
+    });
+    expect(
+      place({
+        ...row,
+        model: verdict(null),
+        gscHint: { target: 'world_entity', worldEntityId: 'stolz' },
+      }),
+    ).toMatchObject({ target: 'world_entity', worldEntityId: 'stolz' });
+    expect(place(row).target).toBe('main_description');
+  });
+
+  it('the model target wins over the hint; rules 2-7 and exclusions are not overridden', () => {
+    const hint = { target: 'summary' as const, worldEntityId: null };
+    expect(
+      place({
+        normalized: 'обломов и ольга',
+        volume: null,
+        tier: null,
+        model: verdict('analysis'),
+        gscHint: hint,
+      }).target,
+    ).toBe('analysis');
+    // правило 2: имя героя
+    expect(place({ normalized: 'штольц', volume: null, tier: null, gscHint: hint }).target).toBe(
+      'world_entity',
+    );
+    // правило 7: название — мета, подсказка главной не переводит в описание
+    expect(place({ normalized: 'обломов', volume: null, tier: null, gscHint: hint }).target).toBe(
+      'main_meta',
+    );
+    // пиратский маркер и исключение модели
+    expect(
+      place({ normalized: 'обломов скачать бесплатно', volume: null, tier: null, gscHint: hint })
+        .target,
+    ).toBe('excluded');
+    expect(
+      place({
+        normalized: 'обломов и ольга',
+        volume: null,
+        tier: null,
+        model: { ...verdict(null), excludeReason: 'offtopic' },
+        gscHint: hint,
+      }).target,
+    ).toBe('excluded');
+  });
+
+  // Ревью круг 5: неизвестный раздел модели (`target: null`) не теряет её намерение — ни на месте
+  // по правилам, ни на подсказке GSC.
+  it('a verdict without a target keeps the model intent, with or without the GSC hint', () => {
+    const row = { normalized: 'обломов и ольга', volume: null, tier: null };
+    const quote = { ...verdict(null), intent: 'quote' as const };
+    expect(place({ ...row, model: quote })).toMatchObject({
+      target: 'main_description',
+      intent: 'quote',
+    });
+    expect(
+      place({ ...row, model: quote, gscHint: { target: 'summary', worldEntityId: null } }),
+    ).toMatchObject({ target: 'summary', intent: 'quote' });
+    expect(place({ ...row, model: verdict(null) }).intent).toBe(place(row).intent);
+  });
+
+  it('seoRuleOf: measured low is rule 6 (FAQ), estimated low stays rule 8', () => {
+    expect(seoRuleOf('обломов и ольга', 'low', c, true)).toBe('faq');
+    expect(seoRuleOf('обломов и ольга', 'low', c)).toBe('fallback');
   });
 });

@@ -20,6 +20,18 @@ export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS';
 export const STEP_ERROR = 'STEP_ERROR';
 
 /**
+ * Отказ шага своим кодом вне LLM (провайдеры частоты `F09-4`): исполнитель пишет код в `lastError`
+ * задачи и отдаёт его `onFailed` обработчика, как код `LlmError`. В сообщении — только код: текст
+ * ответа внешнего API и ключи сюда не попадают.
+ */
+export class LlmStepFailure extends Error {
+  constructor(readonly code: string) {
+    super(code);
+    this.name = 'LlmStepFailure';
+  }
+}
+
+/**
  * Причина ожидания шага, чей вызов ждёт ответа батча модели `:batch` (`LlmBatchPendingError`,
  * решение арбитра 14.11.2026): шаг откладывается без счёта неудачи.
  */

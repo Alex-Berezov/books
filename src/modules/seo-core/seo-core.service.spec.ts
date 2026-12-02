@@ -2,6 +2,7 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { SeoModelVerdict } from './seo-distribute';
+import type { SeoProvidersConfig } from './providers/seo-providers.config';
 import { SEO_CORE_MAX_KEYWORDS, SeoCoreService } from './seo-core.service';
 
 /**
@@ -27,6 +28,8 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     author: 'Иван Гончаров',
     type: 'text',
     firstPublishedYear: 1859,
+    slug: null,
+    book: { slug: 'oblomov' },
     chapters: [{ id: 'c1' }],
     worldEntities: [
       entity('stolz', 'character', 'Андрей Штольц'),
@@ -70,7 +73,14 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
   }
 
   function service(
-    opts: { coreSize?: number; existing?: Row[]; keyword?: object; current?: object | null } = {},
+    opts: {
+      coreSize?: number;
+      existing?: Row[];
+      keyword?: object;
+      current?: object | null;
+      entity?: { id: string; isVisible: boolean } | null;
+      providers?: { volume: 'dataforseo' | 'estimate'; gsc: boolean };
+    } = {},
   ) {
     const order: string[] = [];
     const read = <T>(value: T) => {
@@ -82,6 +92,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         order.push('lock');
         return Promise.resolve([]);
       }),
+      $executeRaw: jest.fn().mockResolvedValue(0),
       bookWorldEntity: {
         // Видимые сущности под замком ядра — все видимые из версии ниже.
         findMany: jest
@@ -107,10 +118,24 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     const prisma = {
       bookVersion: { findUnique: jest.fn().mockResolvedValue(version) },
       seoCore: { findUnique: jest.fn().mockResolvedValue(null) },
-      seoKeyword: { findUnique: jest.fn().mockResolvedValue(opts.keyword ?? null) },
+      seoKeyword: {
+        findUnique: jest.fn().mockResolvedValue(opts.keyword ?? null),
+        // запись мимо транзакции: откат её не вернул бы (B09)
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      bookWorldEntity: { findUnique: jest.fn().mockResolvedValue(opts.entity ?? null) },
       $transaction: jest.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
     };
-    return { svc: new SeoCoreService(prisma as unknown as PrismaService), tx, prisma, order };
+    const providers = { state: () => opts.providers ?? { volume: 'estimate', gsc: false } };
+    return {
+      svc: new SeoCoreService(
+        prisma as unknown as PrismaService,
+        providers as unknown as SeoProvidersConfig,
+      ),
+      tx,
+      prisma,
+      order,
+    };
   }
 
   /** Сборка без модели: затравка шаблонами и одна фраза правила 8 — ответ модели по `normalized`. */
@@ -213,6 +238,310 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     expect(createdRows(full.tx)).toHaveLength(2);
   });
 
+  // F09-4 (решения `F09 | F09-4` Q4, Q5, Q7, Q9): частота провайдера — всем строкам ядра, включая
+  // закреплённые; группа измеренных — по рангу, 0 — low и правило 6; подсказка GSC — строке правила 8.
+  it('build with a measure: volumes for every row, ranked tiers, GSC hint, provider cost and gscSyncedAt', async () => {
+    const { svc, tx } = service({
+      existing: [
+        row('a', 'обломов и ольга', { tier: 'high' as never }),
+        row('b', 'обломов цитаты', { editorLocked: true, target: 'analysis' }),
+      ],
+    });
+    await svc.writeBuild(
+      'v1',
+      [
+        {
+          phrase: 'обломов экранизация',
+          normalized: 'обломов экранизация',
+          origin: 'gsc',
+          tier: 'low',
+          model: null,
+        },
+      ],
+      new Prisma.Decimal('0.02'),
+      {},
+      {
+        volumes: new Map<string, number | null>([
+          ['обломов и ольга', 0],
+          ['обломов цитаты', 500],
+          ['обломов экранизация', 100],
+        ]),
+        gsc: [
+          {
+            phrase: 'обломов экранизация',
+            normalized: 'обломов экранизация',
+            impressions: 7,
+            clicks: 1,
+            position: 4.25,
+            hint: { target: 'summary', worldEntityId: null },
+          },
+        ],
+        volumeSource: 'dataforseo',
+        providerCostUsd: new Prisma.Decimal('0.1'),
+      },
+    );
+    // частота и GSC — одной записью на колонку, закреплённая строка тоже (product.md §3)
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
+    const volumeCall = tx.$executeRaw.mock.calls[0] as unknown[];
+    // R1 (решение `F09 | F09-4 круг 1`): группа измеренной строки пишется и закреплённой — по рангу
+    // во всём ядре (500 из [0, 500, 100] — high, 0 — low)
+    expect(volumeCall.slice(2)).toEqual([
+      ['a', 'b'],
+      [0, 500],
+      ['low', 'high'],
+      [true, true],
+      [false, false],
+    ]);
+    const volumeSql = (volumeCall[0] as TemplateStringsArray).join('?');
+    expect(volumeSql).toContain('ELSE COALESCE(v.tier::"SeoVolumeTier", k."tier") END');
+    const gscCall = tx.$executeRaw.mock.calls[1] as unknown[];
+    expect(gscCall.slice(1)).toEqual([
+      ['a', 'b'],
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
+    // незакреплённая строка с измеренным 0 — low и FAQ по правилу 6; закреплённая не перекладывается
+    expect(tx.seoKeyword.updateMany.mock.calls.map((c) => c[0] as unknown)).toEqual([
+      {
+        where: { id: { in: ['a'] }, editorLocked: false },
+        data: expect.objectContaining({ target: 'main_faq', tier: 'low' }) as unknown,
+      },
+    ]);
+    // новая строка: измеренная частота главнее оценки модели (high по рангу), раздел — подсказка GSC
+    expect(createdRows(tx)).toEqual([
+      expect.objectContaining({
+        normalized: 'обломов экранизация',
+        origin: 'gsc',
+        volume: 100,
+        volumeCheckedAt: expect.any(Date) as unknown,
+        tier: 'high',
+        target: 'summary',
+        gscImpressions: 7,
+        gscClicks: 1,
+        gscPosition: new Prisma.Decimal('4.25'),
+      }),
+    ]);
+    expect(tx.seoCore.update).toHaveBeenCalledTimes(1);
+    expect(tx.seoCore.update).toHaveBeenCalledWith({
+      where: { id: 'core-1' },
+      data: {
+        builtAt: expect.any(Date) as unknown,
+        volumeSource: 'dataforseo',
+        lastCostUsd: new Prisma.Decimal('0.12'),
+        gscSyncedAt: expect.any(Date) as unknown,
+      },
+    });
+  });
+
+  // V1 (решение `F09 | F09-4 круг 2`): строка, которую в этой сборке не спрашивали (потолок, длинная
+  // фраза), держит прежние число и дату; группа — по рангу с её прежним числом.
+  it('build: a row not asked this time keeps its volume and check date; a fresh one gets none', async () => {
+    const { svc, tx } = service({
+      existing: [
+        row('a', 'обломов и ольга', { volume: 300 }),
+        row('b', 'обломов цитаты', { editorLocked: true, target: 'analysis' }),
+      ],
+    });
+    await svc.writeBuild(
+      'v1',
+      [
+        {
+          phrase: 'обломов экранизация',
+          normalized: 'обломов экранизация',
+          origin: 'llm',
+          tier: 'mid',
+          model: null,
+        },
+      ],
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: new Map([['обломов цитаты', 500]]),
+        volumeSource: 'dataforseo',
+        gsc: null,
+        providerCostUsd: new Prisma.Decimal('0.075'),
+      },
+    );
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const call = tx.$executeRaw.mock.calls[0] as unknown[];
+    // прежнее число 300 в ранге, спрошена только «цитаты»
+    expect(call.slice(2)).toEqual([
+      ['a', 'b'],
+      [300, 500],
+      ['high', 'high'],
+      [false, true],
+      [false, false],
+    ]);
+    expect((call[0] as TemplateStringsArray).join('?')).toContain(
+      '"volumeCheckedAt" = CASE WHEN v.asked THEN ? ELSE k."volumeCheckedAt" END',
+    );
+    const [created] = createdRows(tx);
+    expect(created).toMatchObject({ normalized: 'обломов экранизация', tier: 'mid' });
+    expect(created).not.toHaveProperty('volume');
+    expect(created).not.toHaveProperty('volumeCheckedAt');
+  });
+
+  // Ревью круг 4: закреплённая строка спрошена, числа нет — группа прежнего числа снимается.
+  it('build: a pinned row asked again without a number loses the tier of its old number', async () => {
+    const { svc, tx } = service({
+      existing: [
+        row('b', 'обломов цитаты', { editorLocked: true, target: 'analysis', volume: 5000 }),
+      ],
+    });
+    await svc.writeBuild(
+      'v1',
+      [],
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: new Map([['обломов цитаты', null]]),
+        volumeSource: null,
+        gsc: null,
+        providerCostUsd: new Prisma.Decimal('0.075'),
+      },
+    );
+    const call = tx.$executeRaw.mock.calls[0] as unknown[];
+    expect(call.slice(2)).toEqual([['b'], [null], [null], [true], [true]]);
+    expect((call[0] as TemplateStringsArray).join('?')).toContain(
+      '"tier" = CASE WHEN v.clear THEN NULL ELSE',
+    );
+  });
+
+  it('build: no number this time keeps the previous volume source', async () => {
+    const { svc, tx } = service({ existing: [row('a', 'обломов и ольга', { volume: 300 })] });
+    await svc.writeBuild(
+      'v1',
+      [],
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: null,
+        volumeSource: null,
+        gsc: null,
+        providerCostUsd: new Prisma.Decimal('0.3'),
+      },
+    );
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    const data = (tx.seoCore.update.mock.calls[0] as unknown as [{ data: object }])[0].data;
+    expect(data).not.toHaveProperty('volumeSource');
+    expect(data).toMatchObject({ lastCostUsd: new Prisma.Decimal('0.3') });
+  });
+
+  it('build with volumes only: GSC columns and gscSyncedAt are untouched', async () => {
+    const { svc, tx } = service({ existing: [row('a', 'обломов и ольга')] });
+    await svc.writeBuild(
+      'v1',
+      [],
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: new Map([['обломов и ольга', 40]]),
+        gsc: null,
+        volumeSource: 'dataforseo',
+        providerCostUsd: new Prisma.Decimal('0.075'),
+      },
+    );
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    // подстрока в склеенном SQL, а не элемент массива (ревью круг 5)
+    expect(
+      ((tx.$executeRaw.mock.calls[0] as unknown[])[0] as TemplateStringsArray).join('?'),
+    ).not.toContain('gsc');
+    const data = (tx.seoCore.update.mock.calls[0] as unknown as [{ data: object }])[0].data;
+    expect(data).toMatchObject({ volumeSource: 'dataforseo' });
+    expect(data).not.toHaveProperty('gscSyncedAt');
+  });
+
+  it('build with GSC only: volumes and the volume source stay as they were', async () => {
+    const { svc, tx } = service({ existing: [row('a', 'обломов и ольга', { volume: 300 })] });
+    await svc.writeBuild(
+      'v1',
+      [],
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: null,
+        gsc: [],
+        volumeSource: 'estimate',
+        providerCostUsd: new Prisma.Decimal(0),
+      },
+    );
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(((tx.$executeRaw.mock.calls[0] as unknown[])[0] as string[]).join('?')).toContain(
+      'gscImpressions',
+    );
+    expect(tx.seoCore.update).toHaveBeenCalledTimes(1);
+    expect(tx.seoCore.update).toHaveBeenCalledWith({
+      where: { id: 'core-1' },
+      data: expect.objectContaining({
+        volumeSource: 'estimate',
+        gscSyncedAt: expect.any(Date) as unknown,
+      }) as unknown,
+    });
+  });
+
+  it('build without a measure writes no volume and no GSC column', async () => {
+    const { svc, tx } = service({ existing: [row('a', 'обломов и ольга', { volume: 300 })] });
+    await build(svc);
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  // Хвост F09-1 (решение `F09 | F09-4 круг 1` R2): сущность удалили между проверкой и записью.
+  it('add, update and bulk: an entity deleted before the write is 404, not 500 (P2003)', async () => {
+    const fk = new Prisma.PrismaClientKnownRequestError('fk', {
+      code: 'P2003',
+      clientVersion: 'x',
+    });
+    const keyword = {
+      normalized: 'штольц',
+      target: 'world',
+      excludeReason: null,
+      core: { bookVersionId: 'v1' },
+    };
+    const added = service({ entity: { id: 'stolz', isVisible: true } });
+    added.tx.seoKeyword.create.mockRejectedValueOnce(fk);
+    await expect(
+      added.svc.add('v1', { phrase: 'штольц', target: 'world_entity', entityKey: 'stolz' }),
+    ).rejects.toThrow(NotFoundException);
+    const updated = service({ keyword, entity: { id: 'stolz', isVisible: true } });
+    updated.tx.seoKeyword.update.mockRejectedValueOnce(fk);
+    await expect(
+      updated.svc.update('k1', { target: 'world_entity', entityKey: 'stolz' }),
+    ).rejects.toThrow(NotFoundException);
+    // групповой перенос — тот же путь (ревью круг 6)
+    const grouped = service({ entity: { id: 'stolz', isVisible: true } });
+    grouped.tx.seoKeyword.findMany.mockResolvedValueOnce([
+      { id: 'k1', normalized: 'штольц', target: 'world' },
+    ]);
+    grouped.tx.seoKeyword.updateMany.mockRejectedValueOnce(fk);
+    await expect(
+      grouped.svc.bulk('v1', { ids: ['k1'], target: 'world_entity', entityKey: 'stolz' }),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  // Хвост F09-3 (R2): ручная привязка к скрытой сущности — как у сборки (`withLiveEntity`).
+  it('a manual placement on a hidden entity goes to world with no page', async () => {
+    const { svc, tx } = service({ entity: { id: 'zakhar', isVisible: false } });
+    await svc.add('v1', { phrase: 'захар', target: 'world_entity', entityKey: 'zakhar' });
+    expect(tx.seoKeyword.create).toHaveBeenCalledTimes(1);
+    expect(tx.seoKeyword.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          target: 'world',
+          worldEntityId: null,
+          noPage: true,
+          intent: 'character',
+        }) as unknown,
+      }),
+    );
+  });
+
+  it('get: the providers state comes with the core, without keys', async () => {
+    const { svc } = service({ providers: { volume: 'dataforseo', gsc: true } });
+    const core = await svc.get('v1');
+    expect(core.providers).toEqual({ volume: 'dataforseo', gsc: true });
+  });
+
   it('build: re-places only unlocked rows, guarded by editorLocked: false', async () => {
     const { svc, tx } = service({
       existing: [
@@ -279,6 +608,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     expect(created.find((d) => d.normalized === 'обломов краткое содержание')).toMatchObject({
       target: 'summary',
     });
+    expect(tx.seoCore.update).toHaveBeenCalledTimes(1);
     expect(tx.seoCore.update).toHaveBeenCalledWith({
       where: { id: 'core-1' },
       data: {
@@ -321,6 +651,13 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       target: 'world',
       worldEntityId: null,
       noPage: true,
+    });
+    // видимые сущности — одним запросом под замком: только упомянутые раскладкой, этой версии и
+    // видимые (хвост F09-3: без `isVisible` или версии строка привязалась бы к скрытой или чужой)
+    expect(tx.bookWorldEntity.findMany).toHaveBeenCalledTimes(1);
+    expect(tx.bookWorldEntity.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['stolz'] }, bookVersionId: 'v1', isVisible: true },
+      select: { id: true },
     });
     // правило 2 по форме имени тоже не привязывает к сущности, которой уже нет
     expect(
@@ -488,8 +825,14 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     tx.seoKeyword.updateMany.mockResolvedValue({ count: 1 });
     const res = await svc.bulk('v1', { ids: [id1.toUpperCase(), id2], target: 'excluded' });
     expect(res).toEqual({ updated: 2 });
-    expect(tx.seoKeyword.findMany.mock.calls[0]).toMatchObject([
-      { where: { id: { in: [id1, id2] } } },
+    // фильтр версии (хвост F09-1, L-005): id чужой версии не найдутся — 404, а не перенос
+    expect(tx.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+    expect(tx.seoKeyword.findMany.mock.calls[0]).toEqual([
+      {
+        where: { id: { in: [id1, id2] }, core: { bookVersionId: 'v1' } },
+        select: { id: true, normalized: true, target: true },
+        take: 500,
+      },
     ]);
     const calls = tx.seoKeyword.updateMany.mock.calls.map(
       (c) => c[0] as { where: { id: { in: string[] } }; data: Record<string, unknown> },
@@ -499,6 +842,123 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     const fresh = calls.find((c) => c.where.id.in.includes(id2));
     expect(kept?.data).not.toHaveProperty('excludeReason');
     expect(fresh?.data).toMatchObject({ excludeReason: 'editor', target: 'excluded' });
+  });
+
+  // Хвост F09-1 (B09): отказ посреди транзакции bulk — все записи шли через `tx` той же транзакции,
+  // ошибка выходит из неё (Prisma откатывает всё), мимо транзакции не записано ничего.
+  it('bulk: a failure mid-transaction rejects it, every write went through the transaction', async () => {
+    const id1 = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    const id2 = '3f2504e0-4f89-41d3-9a0c-0305e82c3302';
+    const { svc, tx, prisma } = service({
+      existing: [
+        row(id1, 'обломов торрент', { target: 'excluded' }),
+        row(id2, 'обломов', { target: 'main_meta' }),
+      ],
+    });
+    tx.seoKeyword.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockRejectedValueOnce(new Error('connection lost'));
+    await expect(svc.bulk('v1', { ids: [id1, id2], target: 'excluded' })).rejects.toThrow(
+      'connection lost',
+    );
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.seoKeyword.updateMany).toHaveBeenCalledTimes(2);
+    expect(prisma.seoKeyword.updateMany).not.toHaveBeenCalled();
+  });
+
+  // Хвост F09-1 (§5): PATCH и bulk на world_entity — сущность этой версии, уход с world_entity
+  // снимает привязку; сущность другой версии не находится — 404.
+  describe('world_entity in PATCH and bulk', () => {
+    const keyword = {
+      normalized: 'андрей штольц',
+      target: 'world',
+      excludeReason: null,
+      core: { bookVersionId: 'v1' },
+    };
+    const id1 = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+
+    it('update: onto a visible entity of the version, then away from it', async () => {
+      const onto = service({ keyword, entity: { id: 'stolz', isVisible: true } });
+      await onto.svc.update('k1', { target: 'world_entity', entityKey: 'stolz' });
+      expect(onto.prisma.bookWorldEntity.findUnique).toHaveBeenCalledTimes(1);
+      expect(onto.prisma.bookWorldEntity.findUnique).toHaveBeenCalledWith({
+        where: { bookVersionId_key: { bookVersionId: 'v1', key: 'stolz' } },
+        select: { id: true, isVisible: true },
+      });
+      expect(onto.tx.seoKeyword.update).toHaveBeenCalledTimes(1);
+      expect(onto.tx.seoKeyword.update.mock.calls[0][0]).toMatchObject({
+        where: { id: 'k1' },
+        data: {
+          target: 'world_entity',
+          worldEntityId: 'stolz',
+          noPage: false,
+          excludeReason: null,
+          intent: 'character',
+          editorLocked: true,
+        },
+      });
+
+      const away = service({ keyword: { ...keyword, target: 'world_entity' } });
+      await away.svc.update('k1', { target: 'summary', entityKey: 'stolz' });
+      expect(away.prisma.bookWorldEntity.findUnique).not.toHaveBeenCalled();
+      expect(away.tx.seoKeyword.update.mock.calls[0][0]).toMatchObject({
+        data: { target: 'summary', worldEntityId: null, noPage: false },
+      });
+    });
+
+    it('bulk: onto an entity of the version, then away from it', async () => {
+      const onto = service({
+        existing: [row(id1, 'андрей штольц', { target: 'world' })],
+        entity: { id: 'stolz', isVisible: true },
+      });
+      await onto.svc.bulk('v1', { ids: [id1], target: 'world_entity', entityKey: 'stolz' });
+      expect(onto.tx.seoKeyword.updateMany).toHaveBeenCalledTimes(1);
+      expect(onto.tx.seoKeyword.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [id1] } },
+        data: {
+          target: 'world_entity',
+          worldEntityId: 'stolz',
+          noPage: false,
+          excludeReason: null,
+          intent: 'character',
+          editorLocked: true,
+        },
+      });
+
+      const away = service({
+        existing: [row(id1, 'андрей штольц', { target: 'world_entity', worldEntityId: 'stolz' })],
+      });
+      await away.svc.bulk('v1', { ids: [id1], target: 'world' });
+      expect(away.tx.seoKeyword.updateMany).toHaveBeenCalledTimes(1);
+      expect(away.tx.seoKeyword.updateMany.mock.calls[0][0]).toMatchObject({
+        data: { target: 'world', worldEntityId: null, noPage: false },
+      });
+    });
+
+    it.each([
+      [
+        'update',
+        (svc: SeoCoreService) => svc.update('k1', { target: 'world_entity', entityKey: 'x' }),
+      ],
+      [
+        'bulk',
+        (svc: SeoCoreService) =>
+          svc.bulk('v1', { ids: [id1], target: 'world_entity', entityKey: 'x' }),
+      ],
+    ] as const)('%s: an entity outside the version is 404, nothing is written', async (_, call) => {
+      const { svc, tx } = service({ keyword, entity: null });
+      await expect(call(svc)).rejects.toThrow(NotFoundException);
+      expect(tx.seoKeyword.update).not.toHaveBeenCalled();
+      expect(tx.seoKeyword.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['update', (svc: SeoCoreService) => svc.update('k1', { target: 'world_entity' })],
+      ['bulk', (svc: SeoCoreService) => svc.bulk('v1', { ids: [id1], target: 'world_entity' })],
+    ] as const)('%s: world_entity without entityKey is 400', async (_, call) => {
+      const { svc } = service({ keyword });
+      await expect(call(svc)).rejects.toThrow('entityKey is required for world_entity');
+    });
   });
 
   it('build: locked main_meta rows take places of the five', async () => {

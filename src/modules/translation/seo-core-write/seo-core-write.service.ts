@@ -22,11 +22,18 @@ import {
   SEO_CORE_CLASSIFY_STAGE,
   SEO_CORE_EXPAND_STAGE,
   SEO_EXPAND_MAX,
+  SEO_GSC_PHRASES_MAX,
+  SEO_SUGGEST_MAX,
 } from './seo-core-write.constants';
 import { emptySeoWriteData, readSeoWriteData, seoWriteDataJson } from './seo-core-write.data';
 import { SeoCoreWriteHandler, seoCoreWriteTaskInput } from './seo-core-write.handler';
 import { seoClassifyRequest, seoExpandRequest } from './seo-core-write.prompts';
-import { classifyInputOf, expandInputOf } from './seo-core-write.steps';
+import { classifyInputOf, expandInputOf, suggestSeeds } from './seo-core-write.steps';
+import {
+  dataForSeoBuildReserve,
+  SEO_PROVIDER_CEILING_USD,
+} from '../../seo-core/providers/dataforseo.client';
+import { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.config';
 
 const KIND = 'seo_core_write' as const;
 
@@ -51,6 +58,7 @@ export class SeoCoreWriteService {
     private readonly tasks: LlmTaskService,
     private readonly seoCore: SeoCoreService,
     private readonly handler: SeoCoreWriteHandler,
+    private readonly providers: SeoProvidersConfig,
   ) {}
 
   async estimate(versionId: string): Promise<SeoCoreWriteEstimateDto> {
@@ -144,7 +152,8 @@ export class SeoCoreWriteService {
   /**
    * Оценка сверху (`tech.md` §4 «Цена»): расширение по затравке и темам анализа, разметка — пакеты
    * по `SEO_CLASSIFY_BATCH` на затравку, `SEO_EXPAND_MAX` фраз модели и незакреплённые строки ядра;
-   * каждый вызов × 2 (повтор по замечанию). Провайдера частоты нет (`F09-4`): его доля — 0.
+   * каждый вызов × 2 (повтор по замечанию). DataForSEO (`F09-4`) — отдельно и вне лимита LLM:
+   * подсказки по затравкам и замер всего списка во всех регионах, не выше потолка U6; без ключей — 0.
    */
   private async estimateOf(versionId: string) {
     const input = await this.seoCore.buildInput(versionId);
@@ -153,12 +162,22 @@ export class SeoCoreWriteService {
       stageEstimatorFor(this.llm, SEO_CORE_CLASSIFY_STAGE),
     ]);
     const { themes } = await this.handler.expandData(versionId);
-    const unlocked = await this.prisma.seoKeyword.count({
-      where: { core: { bookVersionId: versionId }, editorLocked: false },
-    });
+    const [unlocked, locked] = await Promise.all([
+      this.prisma.seoKeyword.count({
+        where: { core: { bookVersionId: versionId }, editorLocked: false },
+      }),
+      this.prisma.seoKeyword.count({
+        where: { core: { bookVersionId: versionId }, editorLocked: true },
+      }),
+    ]);
+    // В разметку идут и запросы GSC, и подсказки DataForSEO, если источник включён (ревью круг 4):
+    // без них лимит операции по умолчанию меньше, чем стоит разметка, — ход встал бы на паузу.
+    const fromProviders =
+      (this.providers.gsc() ? SEO_GSC_PHRASES_MAX : 0) +
+      (this.providers.dataForSeo() ? SEO_SUGGEST_MAX : 0);
     const queries = Math.min(
       SEO_CORE_MAX_KEYWORDS,
-      input.templates.length + SEO_EXPAND_MAX + unlocked,
+      input.templates.length + SEO_EXPAND_MAX + fromProviders + unlocked,
     );
     const batches = Math.ceil(queries / SEO_CLASSIFY_BATCH);
     const expandUsd = expand.estimate(
@@ -183,6 +202,13 @@ export class SeoCoreWriteService {
       ),
     );
     const usd = expandUsd.add(batchUsd.mul(batches)).mul(PASSES);
+    const measured = Math.min(SEO_CORE_MAX_KEYWORDS, queries + locked);
+    const providerUsd = this.providers.dataForSeo()
+      ? Prisma.Decimal.min(
+          SEO_PROVIDER_CEILING_USD,
+          dataForSeoBuildReserve(measured, suggestSeeds(input).length, input.language),
+        )
+      : new Prisma.Decimal(0);
     const suggestedLimitUsd = usd.mul(DRAFT_LIMIT_FACTOR);
     return {
       language: input.language,
@@ -191,6 +217,7 @@ export class SeoCoreWriteService {
         queries,
         batches,
         stageUsd: moneyUsd(usd),
+        providerUsd: moneyUsd(providerUsd),
         suggestedLimitUsd: moneyUsd(suggestedLimitUsd),
       } satisfies SeoCoreWriteEstimateDto,
     };
@@ -206,10 +233,11 @@ function toDto(row: ContentDraft & { operation: LlmOperation }): SeoCoreWriteDto
     language: row.language,
     failedReason: row.failedReason,
     operation: toOperationDto(row.operation),
-    steps: data.steps,
+    steps: data.steps.map((step) => ({ ...step, note: step.note ?? null })),
     batches: data.batches,
     batchesDone: data.batchesDone,
     costUsd: moneyUsd(new Prisma.Decimal(data.costUsd)),
+    providerCostUsd: moneyUsd(new Prisma.Decimal(data.providerCostUsd)),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

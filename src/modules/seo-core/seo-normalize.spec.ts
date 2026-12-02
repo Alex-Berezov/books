@@ -1,4 +1,4 @@
-import { normalizeSeoPhrase } from './seo-normalize';
+import { externalSeoPhrase, normalizeSeoPhrase } from './seo-normalize';
 
 describe('normalizeSeoPhrase (F09-1)', () => {
   it.each([
@@ -34,5 +34,25 @@ describe('normalizeSeoPhrase (F09-1)', () => {
 
   it('punctuation only is empty', () => {
     expect(normalizeSeoPhrase(' — !? ')).toBe('');
+  });
+});
+
+// `tech.md` §10, ревью F09-4 круг 6: фраза из GSC и DataForSEO без управляющих и невидимых символов,
+// не длиннее 120 знаков; длиннее или пустая — отбрасывается.
+describe('externalSeoPhrase (F09-4)', () => {
+  it('strips control and invisible characters, drops empty and too long phrases', () => {
+    const nul = String.fromCharCode(0);
+    const zeroWidth = String.fromCharCode(0x200b);
+    const rtl = String.fromCharCode(0x202e);
+    expect(externalSeoPhrase(`обломов${nul}  краткое${zeroWidth}содержание${rtl}`)).toBe(
+      'обломов краткое содержание',
+    );
+    expect(
+      externalSeoPhrase(`a	b
+c`),
+    ).toBe('a b c');
+    expect(externalSeoPhrase(`${nul}${zeroWidth} `)).toBeNull();
+    expect(externalSeoPhrase('x'.repeat(120))).toBe('x'.repeat(120));
+    expect(externalSeoPhrase('x'.repeat(121))).toBeNull();
   });
 });

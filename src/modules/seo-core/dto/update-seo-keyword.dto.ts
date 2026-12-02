@@ -1,14 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { SeoTarget } from '@prisma/client';
 import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
-
-/** Пределы ручек ядра (F09-1). */
-export const SEO_CORE_LIMITS = {
-  phrase: 200,
-  excludeReason: 64,
-  entityKey: 120,
-  bulkIds: 500,
-} as const;
+import { SEO_CORE_LIMITS } from '../seo-core.limits';
 
 /**
  * Куда положить запрос (F09-1, `tech.md` §3): раздел, сущность мира для `world_entity`, причина

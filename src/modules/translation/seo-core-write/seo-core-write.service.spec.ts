@@ -5,6 +5,7 @@ import type { LlmBudgetService } from '../../llm/llm-budget.service';
 import type { LlmService } from '../../llm/llm.service';
 import type { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { SEO_LEXICONS } from '../../seo-core/lexicon';
+import type { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.config';
 import type { SeoCoreService } from '../../seo-core/seo-core.service';
 import { SEO_EXPAND_MAX } from './seo-core-write.constants';
 import type { SeoCoreWriteHandler } from './seo-core-write.handler';
@@ -41,7 +42,15 @@ describe('SeoCoreWriteService (F09-3)', () => {
 
   const budget = { ceilingReached: jest.fn() };
 
-  function setup(opts: { unlocked?: number; createError?: Error } = {}) {
+  function setup(
+    opts: {
+      unlocked?: number;
+      createError?: Error;
+      dataForSeo?: boolean;
+      gsc?: boolean;
+      data?: object;
+    } = {},
+  ) {
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
       contentDraft: {
@@ -54,11 +63,15 @@ describe('SeoCoreWriteService (F09-3)', () => {
     };
     const prisma = {
       contentDraft: {
-        findUnique: jest.fn().mockResolvedValue({ ...ROW }),
+        findUnique: jest.fn().mockResolvedValue({ ...ROW, data: opts.data ?? ROW.data }),
         findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      seoKeyword: { count: jest.fn().mockResolvedValue(opts.unlocked ?? 0) },
+      seoKeyword: {
+        count: jest.fn((args: { where: { editorLocked: boolean } }) =>
+          Promise.resolve(args.where.editorLocked ? 0 : (opts.unlocked ?? 0)),
+        ),
+      },
       $transaction: jest.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
     };
     const estimator = (usd: string) => ({
@@ -109,6 +122,10 @@ describe('SeoCoreWriteService (F09-3)', () => {
       tasks as unknown as LlmTaskService,
       seoCore as unknown as SeoCoreService,
       handler as unknown as SeoCoreWriteHandler,
+      {
+        dataForSeo: () => (opts.dataForSeo ? { login: 'l', password: 'p' } : null),
+        gsc: () => (opts.gsc ? { clientEmail: 'e', privateKey: 'k', siteUrl: 's' } : null),
+      } as unknown as SeoProvidersConfig,
     );
     return { service, prisma, tx, llm, tasks };
   }
@@ -124,9 +141,22 @@ describe('SeoCoreWriteService (F09-3)', () => {
     expect(dto.suggestedLimitUsd).toBe('0.06000000');
   });
 
+  // F09-4: доля DataForSEO в оценке — подсказки по затравкам и замер всего списка, не выше $0.30.
+  it('estimate: DataForSEO share is 0 without keys and within the ceiling with them', async () => {
+    const off = setup({ unlocked: 0 });
+    expect((await off.service.estimate('v1')).providerUsd).toBe('0.00000000');
+    const on = setup({ unlocked: 0, dataForSeo: true });
+    // 50 шаблонов + 300 модели + 100 подсказок + 200 GSC = 650 фраз: одна задача ru ($0.075) и две
+    // затравки подсказок (название + автор, название) по $0.02
+    expect((await on.service.estimate('v1')).providerUsd).toBe('0.11500000');
+    const big = setup({ unlocked: 4000, dataForSeo: true });
+    expect((await big.service.estimate('v1')).providerUsd).toBe('0.30000000');
+  });
+
   it('start: discards the previous run, one row and the seo_core_write task in one transaction', async () => {
     const { service, tx, tasks, llm } = setup();
     await service.start('v1', undefined, 'u1');
+    expect(tx.contentDraft.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.contentDraft.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ kind: 'seo_core_write' }) as unknown,
@@ -142,6 +172,7 @@ describe('SeoCoreWriteService (F09-3)', () => {
       expect.objectContaining({ kind: 'seo_core_write', payload: { draftId: 'd1' } }),
       tx,
     );
+    expect(llm.operationData).toHaveBeenCalledTimes(1);
     expect(llm.operationData).toHaveBeenCalledWith(
       expect.objectContaining({
         contentKind: 'seo_core_write',
@@ -182,9 +213,49 @@ describe('SeoCoreWriteService (F09-3)', () => {
     expect(tasks.enqueue).not.toHaveBeenCalled();
   });
 
+  // Ревью круг 4: в разметку идут и запросы GSC, и подсказки — оценка и лимит LLM их учитывают.
+  it('estimate: GSC and DataForSEO add their phrases to the classification', async () => {
+    const plain = await setup({ unlocked: 0 }).service.estimate('v1');
+    const both = await setup({ unlocked: 0, dataForSeo: true, gsc: true }).service.estimate('v1');
+    expect(plain).toMatchObject({ queries: 350, batches: 4 });
+    expect(both).toMatchObject({ queries: 650, batches: 7 });
+    // 650 + 0 закреплённых — одна задача ru, две затравки
+    expect(both.providerUsd).toBe('0.11500000');
+    // 950 фраз (300 незакреплённых) против 1250 с GSC — одна задача против двух
+    const noGsc = await setup({ unlocked: 500, dataForSeo: true }).service.estimate('v1');
+    const withGsc = await setup({ unlocked: 500, dataForSeo: true, gsc: true }).service.estimate(
+      'v1',
+    );
+    expect([noGsc.providerUsd, withGsc.providerUsd]).toEqual(['0.11500000', '0.19000000']);
+  });
+
+  // Ревью круг 4: ответ хода несёт траты DataForSEO и пометку шага, старые данные — 0 и null.
+  it('get: providerCostUsd and step notes; an old run reads as no spend and no note', async () => {
+    const steps = [{ name: 'volume', status: 'done', count: 3, note: 'volume_partial' }];
+    const fresh = setup({
+      data: { step: 7, steps, rows: [], costUsd: '0.02', providerCostUsd: '0.15' },
+    });
+    const dto = await fresh.service.get('d1');
+    expect(dto.providerCostUsd).toBe('0.15000000');
+    expect(dto.costUsd).toBe('0.02000000');
+    expect(dto.steps[0].note).toBe('volume_partial');
+    const old = setup({
+      data: {
+        step: 7,
+        steps: [{ name: 'volume', status: 'skipped', count: null }],
+        rows: [],
+        costUsd: '0.02',
+      },
+    });
+    const oldDto = await old.service.get('d1');
+    expect(oldDto.providerCostUsd).toBe('0.00000000');
+    expect(oldDto.steps[0].note).toBeNull();
+  });
+
   it('latest: the newest run that is not discarded, or null', async () => {
     const { service, prisma } = setup();
     await expect(service.latest('v1')).resolves.toEqual({ draft: null });
+    expect(prisma.contentDraft.findFirst).toHaveBeenCalledTimes(1);
     expect(prisma.contentDraft.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { bookVersionId: 'v1', kind: 'seo_core_write', status: { not: 'discarded' } },
@@ -204,11 +275,14 @@ describe('SeoCoreWriteService (F09-3)', () => {
   it('discard: a building run cancels its operation and becomes discarded', async () => {
     const { service, tasks, tx, prisma } = setup();
     await service.discard('d1');
+    expect(tasks.cancelOperation).toHaveBeenCalledTimes(1);
     expect(tasks.cancelOperation).toHaveBeenCalledWith('op-1', expect.any(Function));
+    expect(tx.contentDraft.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.contentDraft.updateMany).toHaveBeenCalledWith({
       where: { id: 'd1', status: 'building' },
       data: { status: 'discarded' },
     });
+    expect(prisma.contentDraft.updateMany).toHaveBeenCalledTimes(1);
     expect(prisma.contentDraft.updateMany).toHaveBeenCalledWith({
       where: { id: 'd1', status: { not: 'discarded' } },
       data: { status: 'discarded' },

@@ -19,6 +19,7 @@ import { LlmTaskService } from './llm-task.service';
 import {
   LLM_BATCH_PENDING,
   LLM_BATCH_POLL_MS,
+  LlmStepFailure,
   LlmTaskContext,
   LlmTaskStepResult,
   STEP_ERROR,
@@ -47,6 +48,7 @@ export function stepFailureCode(error: unknown): string {
   // Уровень потолка нужен обработчику: `LIMIT_REACHED` и `CEILING_REACHED` - разные паузы.
   if (error instanceof LlmBudgetExceededError) return `${error.code}:${error.level}`;
   if (error instanceof LlmError) return error.code;
+  if (error instanceof LlmStepFailure) return error.code;
   if (error instanceof HttpException && error.getStatus() === 503) {
     const code = httpCode(error);
     if (code !== 'HTTP_503') return code;

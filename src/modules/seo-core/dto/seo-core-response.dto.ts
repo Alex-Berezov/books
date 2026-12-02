@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { SeoIntent, SeoKeywordOrigin, SeoTarget, SeoVolumeTier } from '@prisma/client';
+import type { SeoVolumeSource } from '../providers/seo-providers.config';
 
 /** Сущность мира у запроса `world_entity`. */
 export class SeoKeywordEntityDto {
@@ -83,6 +84,18 @@ export class SeoCoreSectionDto {
   keywords!: SeoKeywordDto[];
 }
 
+/** Источники ядра сейчас (`F09-4`, решение `F09 | F09-4` Q1): только факт, без ключей. */
+export class SeoProvidersDto {
+  @ApiProperty({
+    enum: ['dataforseo', 'estimate'],
+    description: 'dataforseo: DataForSEO keys are set; estimate: the model estimates the tier',
+  })
+  volume!: SeoVolumeSource;
+
+  @ApiProperty({ type: Boolean, description: 'Search Console key and property are set' })
+  gsc!: boolean;
+}
+
 /** Ядро версии (F09-1, `product.md` §5): шапка и разделы в порядке таблицы §1. */
 export class SeoCoreResponseDto {
   @ApiProperty({ type: String, format: 'uuid' })
@@ -99,8 +112,15 @@ export class SeoCoreResponseDto {
   @ApiProperty({ type: String, nullable: true, description: 'dataforseo | estimate; null: none' })
   volumeSource!: string | null;
 
-  @ApiProperty({ type: Number, nullable: true, description: 'Cost of the last build, USD' })
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    description: 'Cost of the last build, USD: the model and DataForSEO',
+  })
   lastCostUsd!: number | null;
+
+  @ApiProperty({ type: SeoProvidersDto, description: 'Volume and GSC sources available now' })
+  providers!: SeoProvidersDto;
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   gscSyncedAt!: Date | null;

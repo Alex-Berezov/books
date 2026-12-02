@@ -1,5 +1,6 @@
 import type { SeoIntent, SeoTarget, SeoVolumeTier } from '@prisma/client';
 import type { SeoLexicon } from './lexicon';
+import type { SeoGscHint } from './seo-gsc';
 import { seoWords } from './seo-normalize';
 
 /**
@@ -77,7 +78,8 @@ export interface SeoPlacement {
 
 /**
  * Какое правило решило место (`F09-3`, решение `F09 | F09-3` Q3): `fallback` — правило 8, такие строки
- * размещает ответ модели; `model` — исключение или раздел из ответа модели.
+ * размещает ответ модели; `model` — исключение или раздел из ответа модели; `gsc` — раздел-подсказка
+ * GSC у строки правила 8, которой модель раздела не дала (решение `F09 | F09-4` Q5).
  */
 export type SeoRule =
   | 'piracy'
@@ -89,18 +91,20 @@ export type SeoRule =
   | 'faq'
   | 'meta'
   | 'fallback'
-  | 'model';
+  | 'model'
+  | 'gsc';
 
 /**
  * Ответ модели о строке (стадия `seo_core_classify`, `F09-3`). `excludeReason` — правило 1 модели
  * (чужое произведение, нецелевой): перекрывает правила 2–7, но не пиратский маркер. Раздел — только
- * для строк правила 8; `main_meta` модели — `main_description`: пятёрку даёт только правило 7
- * (решение `F09 | F09-3 круг 2` R3). Сущность уже
- * проверена вызывающим: битый ключ или раздел сюда не доходят (`main_description`).
+ * для строк правила 8; `main_meta` модель не называет: пятёрку даёт только правило 7 (решение
+ * `F09 | F09-3 круг 2` R3, тип раздела её не допускает). Сущность и раздел уже проверены вызывающим:
+ * неизвестный раздел или битый ключ — `target: null` (место по правилам или подсказке GSC,
+ * намерение модели сохраняется; ревью F09-4 круг 5).
  */
 export interface SeoModelVerdict {
   excludeReason: string | null;
-  target: Exclude<SeoTarget, 'excluded'> | null;
+  target: Exclude<SeoTarget, 'excluded' | 'main_meta'> | null;
   intent: SeoIntent | null;
   worldEntityId: string | null;
   noPage: boolean;
@@ -284,13 +288,17 @@ export function placeSeoPhrase(
   return stripRank(placeByRules(normalized, tier, ctx, measured));
 }
 
-/** Правило, которое решило место фразы без модели: `fallback` — строка идёт к модели за разделом (Q3). */
+/**
+ * Правило, которое решило место фразы без модели: `fallback` — строка идёт к модели за разделом (Q3).
+ * `measured` — у строки измеренная частота (`volume !== null`, решение `F09 | F09-4` Q12).
+ */
 export function seoRuleOf(
   normalized: string,
   tier: SeoVolumeTier | null,
   ctx: SeoDistributeContext,
+  measured = false,
 ): SeoRule {
-  return placeByRules(normalized, tier, ctx).rule;
+  return placeByRules(normalized, tier, ctx, measured).rule;
 }
 
 /** Намерение раздела, куда редактор положил запрос, если правила кода положили бы его иначе. */
@@ -326,25 +334,37 @@ export interface SeoDistributeInput {
   tier: SeoVolumeTier | null;
   /** Ответ модели о строке (`F09-3`); нет — только правила кода. */
   model?: SeoModelVerdict | null;
+  /** Раздел-подсказка GSC (`F09-4`): только для строки правила 8 без раздела модели (Q5). */
+  gscHint?: SeoGscHint | null;
 }
 
 /**
  * Место строки с ответом модели (Q3): пиратский маркер главнее модели; исключение модели (правило 1)
- * перекрывает правила 2–7; раздел модели — только у строки правила 8; `main_meta` модели —
- * `main_description` с намерением модели (R3): строка правила 8 не бывает title/H1 книги (Q4, §4 п.8).
+ * перекрывает правила 2–7; раздел модели — только у строки правила 8, `main_meta` среди них нет (R3):
+ * строка правила 8 не бывает title/H1 книги (Q4, §4 п.8). Строка правила 8 без раздела модели берёт
+ * раздел-подсказку GSC (решение `F09 | F09-4` Q5), намерение модели при этом сохраняется; правила
+ * 2–7 и исключения подсказка не перекрывает.
  */
 function placeWithModel(row: SeoDistributeInput, ctx: SeoDistributeContext): RulePlacement {
   const byRules = placeByRules(row.normalized, row.tier, ctx, row.volume !== null);
   const model = row.model;
-  if (!model || byRules.rule === 'piracy') return byRules;
-  if (model.excludeReason !== null) {
+  if (byRules.rule === 'piracy') return byRules;
+  if (model && model.excludeReason !== null) {
     return placement('excluded', 'offtopic', 'model', { excludeReason: model.excludeReason });
   }
-  if (byRules.rule !== 'fallback' || model.target === null) return byRules;
-  const intent = model.intent ?? TARGET_INTENT[model.target];
-  if (model.target === 'main_meta') {
-    return placement('main_description', intent, 'model');
+  if (byRules.rule !== 'fallback') return byRules;
+  if (!model || model.target === null) {
+    const hint = row.gscHint;
+    // Раздела модели нет — место по правилам (или подсказке GSC), намерение модели сохраняется
+    // (ревью круг 5: после `target: null` у неизвестного раздела оно терялось).
+    if (!hint || hint.target === byRules.target) {
+      return model?.intent ? { ...byRules, intent: model.intent } : byRules;
+    }
+    return placement(hint.target, model?.intent ?? TARGET_INTENT[hint.target], 'gsc', {
+      worldEntityId: hint.target === 'world_entity' ? hint.worldEntityId : null,
+    });
   }
+  const intent = model.intent ?? TARGET_INTENT[model.target];
   return placement(model.target, intent, 'model', {
     worldEntityId: model.target === 'world_entity' ? model.worldEntityId : null,
     noPage: model.target === 'world' && model.noPage,
@@ -381,15 +401,15 @@ export function distributeSeoCore(
 ): SeoPlacement[] {
   const placed = rows.map((row) => placeWithModel(row, ctx));
   const candidates = placed
-    .map((p, index) => ({ p, row: rows[index] }))
-    .filter(({ p }) => p.metaRank !== null)
+    .map((place, index) => ({ place, row: rows[index] }))
+    .filter(({ place }) => place.metaRank !== null)
     .sort(
       (a, b) =>
         compareSeoVolume(a.row, b.row) ||
-        (a.p.metaRank ?? 0) - (b.p.metaRank ?? 0) ||
+        (a.place.metaRank ?? 0) - (b.place.metaRank ?? 0) ||
         a.row.normalized.localeCompare(b.row.normalized),
     );
   const free = Math.max(0, SEO_META_LIMIT - lockedMeta);
-  for (const { p } of candidates.slice(free)) p.target = 'main_description';
+  for (const { place } of candidates.slice(free)) place.target = 'main_description';
   return placed.map(stripRank);
 }

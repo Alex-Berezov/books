@@ -37,6 +37,21 @@ const SENSITIVE_KEY_PATTERN =
   /password|token|authorization|secret|cookie|credential|signature|jwt|session|apikey|api[-_]key/i;
 
 /**
+ * Секреты провайдеров частоты (`F09-4`) — **точным** ключом после `normalizeKey`, а не подстрокой
+ * (решение арбитра `F09 | F09-4` Q6): широкая маска выше не расширяется — `key` и `login` как
+ * подстроки задели бы `keyword` и `loginAttempts`. `private_key` — поле JSON ключа сервисного
+ * аккаунта Google, `assertion` — подписанный JWT в запросе токена; остальные — имена переменных.
+ * `dataforseo_password` уже ловится словом `password` выше и стоит здесь для полноты набора.
+ */
+const SECRET_EXACT_KEYS: ReadonlySet<string> = new Set([
+  'private_key',
+  'assertion',
+  'gsc_service_account_json',
+  'dataforseo_login',
+  'dataforseo_password',
+]);
+
+/**
  * Имя ключа, приведённое к словам через нижнее подчёркивание (`LEGACY-334`).
  *
  * 🔴 Персональные маски сверяются со **словами** ключа, а не с его подстрокой.
@@ -211,6 +226,7 @@ function redactByKey(
 ): { handled: true; value: string } | undefined {
   if (SENSITIVE_KEY_PATTERN.test(key)) return { handled: true, value: '[Filtered]' };
   const normalized = normalizeKey(key);
+  if (SECRET_EXACT_KEYS.has(normalized)) return { handled: true, value: '[Filtered]' };
   if (PERSONAL_HASHED_KEY_PATTERN.test(normalized)) {
     return { handled: true, value: redactPersonalValue(value) };
   }

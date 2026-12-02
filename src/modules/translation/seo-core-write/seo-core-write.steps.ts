@@ -7,8 +7,13 @@ import {
   type SeoModelVerdict,
 } from '../../seo-core/seo-distribute';
 import { cleanSeoPhrase, normalizeSeoPhrase, seoWords } from '../../seo-core/seo-normalize';
-import { SEO_CORE_LIMITS } from '../../seo-core/dto/update-seo-keyword.dto';
-import { SEO_CLASSIFY_BATCH, SEO_EXPAND_MAX } from './seo-core-write.constants';
+import { SEO_CORE_LIMITS } from '../../seo-core/seo-core.limits';
+import {
+  SEO_CLASSIFY_BATCH,
+  SEO_EXPAND_MAX,
+  SEO_GSC_PHRASES_MAX,
+  SEO_SUGGEST_MAX,
+} from './seo-core-write.constants';
 import {
   SEO_MODEL_TARGETS,
   type SeoClassifyInput,
@@ -67,28 +72,41 @@ export function seedRows(input: SeoBuildInput): SeoWriteRow[] {
   return input.templates.map((t) => rowOf(t.phrase, t.normalized, 'template', input));
 }
 
+/** Фраза расширения и откуда она: модель, GSC, подсказки DataForSEO (`F09-4`). */
+export interface SeoExpandedPhrase {
+  phrase: string;
+  origin: Extract<SeoKeywordOrigin, 'llm' | 'gsc' | 'dataforseo'>;
+}
+
+/** Потолок фраз расширения по источнику: модель — `SEO_EXPAND_MAX`, GSC и подсказки — свои (`F09-4`). */
+const EXPAND_CAP: Record<SeoExpandedPhrase['origin'], number> = {
+  llm: SEO_EXPAND_MAX,
+  gsc: SEO_GSC_PHRASES_MAX,
+  dataforseo: SEO_SUGGEST_MAX,
+};
+
 /**
  * Шаг 3: ответ расширения — нормализация, свод дублей с затравкой и между собой, пустые и длинные
- * фразы отбрасываются (не больше `SEO_EXPAND_MAX`); незакреплённые строки ядра идут в ту же
+ * фразы отбрасываются (не больше потолка своего источника); незакреплённые строки ядра идут в ту же
  * разметку — пересборка раскладывает их заново с ответом модели (`product.md` §3).
  */
 export function cleanRows(
   rows: readonly SeoWriteRow[],
-  expanded: readonly string[],
+  expanded: readonly SeoExpandedPhrase[],
   unlocked: ReadonlyArray<{ phrase: string; normalized: string; origin: SeoKeywordOrigin }>,
   input: Pick<SeoBuildInput, 'ctx' | 'entities'>,
 ): SeoWriteRow[] {
   const out = new Map(rows.map((row) => [row.normalized, row] as const));
-  let added = 0;
+  const added: Record<SeoExpandedPhrase['origin'], number> = { llm: 0, gsc: 0, dataforseo: 0 };
   for (const raw of expanded) {
-    if (added >= SEO_EXPAND_MAX) break;
-    const phrase = cleanSeoPhrase(raw);
+    if (added[raw.origin] >= EXPAND_CAP[raw.origin]) continue;
+    const phrase = cleanSeoPhrase(raw.phrase);
     const normalized = normalizeSeoPhrase(phrase);
     if (normalized === '' || phrase.length > SEO_CORE_LIMITS.phrase || out.has(normalized)) {
       continue;
     }
-    out.set(normalized, rowOf(phrase, normalized, 'llm', input));
-    added++;
+    out.set(normalized, rowOf(phrase, normalized, raw.origin, input));
+    added[raw.origin]++;
   }
   for (const row of unlocked) {
     if (!out.has(row.normalized)) {
@@ -96,6 +114,34 @@ export function cleanRows(
     }
   }
   return [...out.values()];
+}
+
+/**
+ * Затравки подсказок DataForSEO (решение `F09 | F09-4` Q3): не больше трёх шаблонных фраз с названием —
+ * «название + автор», название, первое альтернативное название.
+ */
+export function suggestSeeds(
+  input: Pick<SeoBuildInput, 'title' | 'author' | 'altTitles'>,
+): string[] {
+  return uniqueSeoPhrases(
+    [`${input.title} ${input.author}`, input.title, input.altTitles[0]]
+      .filter((p): p is string => typeof p === 'string')
+      .map(cleanSeoPhrase),
+  );
+}
+
+/**
+ * Фразы без повторов по `normalizeSeoPhrase`, в порядке первого появления; пустые после
+ * нормализации отбрасываются. Одно правило свода для затравок и подсказок (ревью F09-4 круг 2-3).
+ */
+export function uniqueSeoPhrases(phrases: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return phrases.filter((phrase) => {
+    const key = normalizeSeoPhrase(phrase);
+    if (key === '' || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Номера строк, которые идут к модели, по пакетам `SEO_CLASSIFY_BATCH`. */
@@ -153,7 +199,8 @@ const MODEL_EXCLUDES: ReadonlySet<string> = new Set([
 /**
  * Решение модели по строке (Q3, Q5). Сущность — по ключу версии: видимая — `world_entity`; скрытая или
  * герой без ключа — `world` с «нет страницы»; ключ, которого в версии нет, или неизвестный раздел —
- * `main_description` (запрос не теряется, `tech.md` §4 шаг 5).
+ * раздела нет (`target: null`, намерение модели остаётся): место по правилам кода (`main_description`)
+ * или по подсказке GSC, запрос не теряется (`tech.md` §4 шаг 5; ревью F09-4 круги 4-5).
  */
 export function verdictOf(
   item: SeoClassifyItem,
@@ -161,9 +208,12 @@ export function verdictOf(
 ): SeoModelVerdict {
   const excludeReason = MODEL_EXCLUDES.has(item.exclude) ? item.exclude : null;
   const intent = isIntent(item.intent) ? item.intent : null;
+  // Неизвестный раздел или ключ — раздела модели нет (`target: null`): строка правила 8 уходит
+  // в `main_description` правилами кода или берёт подсказку GSC (Q5; ревью F09-4 круг 4 — прежний
+  // `main_description` здесь закрывал подсказке путь почти всегда).
   const lost = {
     excludeReason,
-    target: 'main_description',
+    target: null,
     intent,
     worldEntityId: null,
     noPage: false,

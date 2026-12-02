@@ -1,6 +1,12 @@
+import { readSeoWriteData } from './seo-core-write.data';
 import { SEO_LEXICONS } from '../../seo-core/lexicon';
 import type { SeoBuildEntity, SeoBuildInput } from '../../seo-core/seo-core.service';
-import { SEO_CLASSIFY_BATCH, SEO_EXPAND_MAX } from './seo-core-write.constants';
+import {
+  SEO_CLASSIFY_BATCH,
+  SEO_EXPAND_MAX,
+  SEO_GSC_PHRASES_MAX,
+  SEO_SUGGEST_MAX,
+} from './seo-core-write.constants';
 import {
   classifyBatches,
   classifyErrors,
@@ -8,12 +14,17 @@ import {
   expandInputOf,
   seedRows,
   SeoClassifyItem,
+  type SeoExpandedPhrase,
+  suggestSeeds,
   verdictOf,
   withVerdicts,
 } from './seo-core-write.steps';
 
 /** Шаги хода «Build SEO core» без базы и модели (`F09-3`, решения `F09 | F09-3` Q3, Q5, Q6). */
 describe('seo-core-write steps (F09-3)', () => {
+  const fromModel = (...phrases: string[]): SeoExpandedPhrase[] =>
+    phrases.map((phrase) => ({ phrase, origin: 'llm' }));
+
   const input: SeoBuildInput = {
     language: 'ru',
     ctx: {
@@ -28,6 +39,7 @@ describe('seo-core-write steps (F09-3)', () => {
     title: 'Обломов',
     author: 'Иван Гончаров',
     altTitles: [],
+    bookPath: '/ru/book/x',
     year: 1859,
     entities: [
       { id: 'e-stolz', key: 'stolz', type: 'character', name: 'Андрей Штольц', visible: true },
@@ -42,7 +54,7 @@ describe('seo-core-write steps (F09-3)', () => {
   const entities = new Map<string, SeoBuildEntity>(input.entities.map((e) => [e.key, e]));
 
   it('seed rows: piracy and read online without a reader do not go to the model', () => {
-    const rows = cleanRows(seedRows(input), ['обломов читать онлайн'], [], input);
+    const rows = cleanRows(seedRows(input), fromModel('обломов читать онлайн'), [], input);
     expect(rows.map((r) => [r.normalized, r.origin, r.classify])).toEqual([
       ['обломов краткое содержание', 'template', true],
       ['обломов скачать', 'template', false],
@@ -54,7 +66,7 @@ describe('seo-core-write steps (F09-3)', () => {
     const many = Array.from({ length: SEO_EXPAND_MAX + 5 }, (_, i) => `обломов вопрос ${i}`);
     const rows = cleanRows(
       seedRows(input),
-      ['  Обломов   КРАТКОЕ содержание ', '!!!', 'x'.repeat(201), ...many],
+      fromModel('  Обломов   КРАТКОЕ содержание ', '!!!', 'x'.repeat(201), ...many),
       [{ phrase: 'обломов диван', normalized: 'обломов диван', origin: 'template' }],
       input,
     );
@@ -65,7 +77,12 @@ describe('seo-core-write steps (F09-3)', () => {
   });
 
   it('clean: a phrase without the title, the author and an entity name is marked for the foreign-work check', () => {
-    const rows = cleanRows([], ['лень и диван', 'штольц и ольга', 'гончаров биография'], [], input);
+    const rows = cleanRows(
+      [],
+      fromModel('лень и диван', 'штольц и ольга', 'гончаров биография'),
+      [],
+      input,
+    );
     expect(rows.map((r) => r.check)).toEqual([true, false, false]);
   });
 
@@ -77,7 +94,9 @@ describe('seo-core-write steps (F09-3)', () => {
       ctx: { ...input.ctx, title: 'война и мир', entities: [], hiddenEntities: [] },
     };
     expect(
-      cleanRows([], ['анна и король фильм', 'война и мир кратко'], [], war).map((r) => r.check),
+      cleanRows([], fromModel('анна и король фильм', 'война и мир кратко'), [], war).map(
+        (r) => r.check,
+      ),
     ).toEqual([true, false]);
     const gatsby = {
       ...input,
@@ -90,13 +109,13 @@ describe('seo-core-write steps (F09-3)', () => {
         hiddenEntities: [],
       },
     };
-    expect(cleanRows([], ['the wolf of wall street'], [], gatsby)[0].check).toBe(true);
+    expect(cleanRows([], fromModel('the wolf of wall street'), [], gatsby)[0].check).toBe(true);
   });
 
   it('batches: only rows for the model, SEO_CLASSIFY_BATCH per call', () => {
     const rows = cleanRows(
       [],
-      Array.from({ length: SEO_CLASSIFY_BATCH + 1 }, (_, i) => `обломов глава ${i}`),
+      fromModel(...Array.from({ length: SEO_CLASSIFY_BATCH + 1 }, (_, i) => `обломов глава ${i}`)),
       [],
       input,
     );
@@ -140,9 +159,15 @@ describe('seo-core-write steps (F09-3)', () => {
     ],
     [
       { target: 'world_entity', entity: 'nobody' },
-      { target: 'main_description', noPage: false },
+      // ревью F09-4 круг 4: неизвестный раздел или ключ — раздела модели нет (правила или подсказка GSC)
+      { target: null, noPage: false },
     ],
-    [{ target: 'nowhere' }, { target: 'main_description', noPage: false }],
+    [{ target: 'nowhere' }, { target: null, noPage: false }],
+    // R3 (`F09 | F09-3 круг 2`): модель не даёт main_meta — раздел не из её списка, намерение остаётся
+    [
+      { target: 'main_meta', intent: 'find' },
+      { target: null, intent: 'find', noPage: false },
+    ],
     [
       { target: 'world', entity: '' },
       { target: 'world', noPage: false },
@@ -157,12 +182,12 @@ describe('seo-core-write steps (F09-3)', () => {
 
   it('an unknown exclusion is no exclusion; an unknown tier is no tier', () => {
     expect(verdictOf(item({ exclude: 'piracy' }), entities).excludeReason).toBeNull();
-    const rows = cleanRows([], ['обломов фильм'], [], input);
+    const rows = cleanRows([], fromModel('обломов фильм'), [], input);
     expect(withVerdicts(rows, [0], [item({ n: 1, tier: 'huge' })], entities)[0].tier).toBeNull();
   });
 
   it('verdicts land on the rows of the batch with the tier of the model', () => {
-    const rows = cleanRows([], ['обломов экранизация', 'обломов фильм'], [], input);
+    const rows = cleanRows([], fromModel('обломов экранизация', 'обломов фильм'), [], input);
     const next = withVerdicts(
       rows,
       [1],
@@ -181,5 +206,68 @@ describe('seo-core-write steps (F09-3)', () => {
     ]);
     expect(expand.themes).toEqual(['Лень']);
     expect(expand.seeds).toEqual(['обломов краткое содержание']);
+  });
+
+  // F09-4: потолок у каждого источника свой — GSC и подсказки не вытесняют фразы модели.
+  it('clean: each source has its own cap (model, GSC, DataForSEO)', () => {
+    const of = (origin: SeoExpandedPhrase['origin'], n: number): SeoExpandedPhrase[] =>
+      Array.from({ length: n }, (_, i) => ({ phrase: `обломов ${origin} ${i}`, origin }));
+    const rows = cleanRows(
+      [],
+      [
+        ...of('gsc', SEO_GSC_PHRASES_MAX + 3),
+        ...of('dataforseo', SEO_SUGGEST_MAX + 3),
+        ...of('llm', 5),
+      ],
+      [],
+      input,
+    );
+    const count = (origin: string) => rows.filter((r) => r.origin === origin).length;
+    expect([count('gsc'), count('dataforseo'), count('llm')]).toEqual([
+      SEO_GSC_PHRASES_MAX,
+      SEO_SUGGEST_MAX,
+      5,
+    ]);
+  });
+
+  it('suggestion seeds: title + author, title, the first alternative title, without repeats', () => {
+    expect(
+      suggestSeeds({ title: 'Обломов', author: 'Иван Гончаров', altTitles: ['Обломовщина', 'X'] }),
+    ).toEqual(['Обломов Иван Гончаров', 'Обломов', 'Обломовщина']);
+    expect(suggestSeeds({ title: 'Обломов', author: '', altTitles: ['обломов'] })).toEqual([
+      'Обломов',
+    ]);
+    expect(suggestSeeds({ title: '', author: '', altTitles: [] })).toEqual([]);
+  });
+});
+
+// Ревью F09-4 круг 6: ход, размеченный до выката, хранит `main_meta` модели — при чтении это раздел
+// без места (пятёрку даёт только правило 7, R3), намерение остаётся.
+describe('readSeoWriteData: a saved main_meta verdict of an older run', () => {
+  it('reads as no target, the intent is kept', () => {
+    const model = {
+      excludeReason: null,
+      target: 'main_meta',
+      intent: 'find',
+      worldEntityId: null,
+      noPage: false,
+    };
+    const data = readSeoWriteData({
+      step: 6,
+      steps: [],
+      costUsd: '0',
+      rows: [
+        {
+          phrase: 'обломов фильм',
+          normalized: 'обломов фильм',
+          origin: 'llm',
+          tier: null,
+          check: false,
+          classify: true,
+          model,
+        },
+      ],
+    });
+    expect(data.rows[0].model).toEqual({ ...model, target: null });
   });
 });
