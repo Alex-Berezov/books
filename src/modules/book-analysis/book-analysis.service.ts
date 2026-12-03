@@ -7,6 +7,7 @@ import {
 import { Language, Prisma } from '@prisma/client';
 import { ModeratorRolesService } from '../../common/roles/moderator-roles.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { getSupportedLanguages } from '../../shared/language/language.util';
 import {
   assertExpectedRowShape,
@@ -60,6 +61,7 @@ export class BookAnalysisService {
   constructor(
     private prisma: PrismaService,
     private readonly moderatorRoles: ModeratorRolesService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /**
@@ -174,6 +176,9 @@ export class BookAnalysisService {
 
     assertExpectedRowShape(expected);
     const saved = await this.saveLocked(bookVersionId, dto, null, expected);
+    // Отметка `usage` ядра «analysis» (`F09-5`, `tech.md` §6) - после коммита, своей транзакцией;
+    // сбой - в лог, а не 500 на записанный текст. Запись хода (`saveGuarded`) пересчитывает сама.
+    await this.seoUsage.refreshQuietly(bookVersionId, 'analysis');
     // Номера глав — после коммита и вне замка (F03-3): замок держит только «прочитал — слил —
     // записал», чтение глав версии запись не защищает и замок не удлиняет.
     const { row, ...summary } = saved;

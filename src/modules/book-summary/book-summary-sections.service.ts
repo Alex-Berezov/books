@@ -14,6 +14,7 @@ import { summarySectionsVisibleWhere } from '../book/book-card';
 import { noindexSeoIds, notNoindexWhere } from '../../shared/seo/noindex-seo';
 import { paginated, type PaginatedResult } from '../../shared/dto/paginated-response.dto';
 import { writeUnderSummaryLock } from './book-summary-lock';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 import {
   SUMMARY_SECTION_LIMITS,
   type CreateBookSummarySectionDto,
@@ -72,6 +73,7 @@ export class BookSummarySectionsService {
     private readonly prisma: PrismaService,
     private readonly moderatorRoles: ModeratorRolesService,
     private readonly geoBlockRuleService: GeoBlockRuleService,
+    private readonly seo: SeoUsageService,
   ) {}
 
   /**
@@ -188,7 +190,7 @@ export class BookSummarySectionsService {
     });
     if (!version) throw new NotFoundException('BookVersion not found');
 
-    return this.write(bookVersionId, async (tx) => {
+    const saved = await this.write(bookVersionId, async (tx) => {
       const row = await appendSection(tx, bookVersionId, dto);
       return {
         section: toAdmin(row),
@@ -196,6 +198,8 @@ export class BookSummarySectionsService {
         warnings: await chapterWarnings(tx, bookVersionId, row.readerChapter),
       };
     });
+    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    return saved;
   }
 
   /**
@@ -208,7 +212,7 @@ export class BookSummarySectionsService {
     dto: UpdateBookSummarySectionDto,
   ): Promise<BookSummarySectionUpdateResponseDto> {
     const bookVersionId = await this.versionOf(sectionId);
-    return this.write(bookVersionId, async (tx) => {
+    const saved = await this.write(bookVersionId, async (tx) => {
       const current = await tx.bookSummarySection.findUnique({
         where: { id: sectionId },
         select: { updatedAt: true },
@@ -223,6 +227,8 @@ export class BookSummarySectionsService {
         warnings: await chapterWarnings(tx, bookVersionId, row.readerChapter),
       };
     });
+    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    return saved;
   }
 
   /**
@@ -263,7 +269,7 @@ export class BookSummarySectionsService {
     bookVersionId: string,
     dto: DeleteBookSummarySectionDto,
   ): Promise<BookSummarySectionListDto> {
-    return this.write(bookVersionId, async (tx) => {
+    const saved = await this.write(bookVersionId, async (tx) => {
       const target = await tx.bookSummarySection.findFirst({
         where: { id: dto.sectionId, bookVersionId },
         select: { number: true },
@@ -285,6 +291,9 @@ export class BookSummarySectionsService {
         WHERE "bookVersionId" = ${bookVersionId} AND "number" < 0`;
       return { sections: await listSections(tx, bookVersionId) };
     });
+    // Удалённый раздел - текст ушёл со страниц: отметка ядра пересчитывается, как после правки.
+    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    return saved;
   }
 
   /**

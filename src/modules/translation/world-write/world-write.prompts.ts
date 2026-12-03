@@ -5,6 +5,7 @@ import { LlmChatMessage } from '../../llm/openrouter.client';
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
+import { keywordBlock, withSeoRule, type SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { Redo, reviewShapeOf } from '../draft-quality/quality-loop';
 import { DraftRemark, DraftRemarkCode } from '../draft-quality/text-checks';
 import {
@@ -484,24 +485,36 @@ export type WorldRedo = Redo<unknown>;
 const remarksText = (remarks: readonly DraftRemark[]): string =>
   remarks.map((r) => `- ${r.code} (${r.where}): ${r.note}`).join('\n');
 
-/** Сообщения автору: данные в оградах, на переделке - прошлый ответ и замечания. */
+/**
+ * Сообщения автору: данные в оградах, на переделке - прошлый ответ и замечания. Ключи SEO
+ * сущности (`F09-5`, `tech.md` §6) - блок `SEO_KEYWORDS` из того же `fenceAll` сразу за данными
+ * страницы (индексы ведущих фраз не сдвигаются) и правило ключей в системном сообщении после
+ * правил качества и перед правилом ограды. Ключей нет - сообщения байт в байт прежние.
+ */
 function messages(
   system: string,
   items: Array<readonly [string, string]>,
   lead: (names: string[]) => string,
   redo: WorldRedo | null,
+  seo: SeoPromptKeywords | null = null,
 ): LlmChatMessage[] {
+  const own = seo ? [...items, keywordBlock(seo)] : items;
   const all = redo
     ? [
-        ...items,
+        ...own,
         ['PREVIOUS_ANSWER', JSON.stringify(redo.previous)] as const,
         ['REMARKS', remarksText(redo.remarks)] as const,
       ]
-    : items;
+    : own;
   const fences = fenceAll(all, []);
   const names = fences.map((f) => f.name);
-  const body = fences.slice(0, items.length).map((f) => f.block);
-  const [previous, remarks] = fences.slice(items.length);
+  const body = fences.slice(0, own.length).map((f) => f.block);
+  const [previous, remarks] = fences.slice(own.length);
+  // Правило называет фактическое имя ограды: поддельная граница в тексте даёт `SEO_KEYWORDS_2`.
+  const withSeo = withSeoRule(
+    system,
+    seo ? { name: names[items.length], keys: seo, ownName: true } : null,
+  );
   const redoText = redo
     ? `\n\n${previous.block}\n\n` +
       remarksPart(
@@ -511,7 +524,7 @@ function messages(
       )
     : '';
   return [
-    { role: 'system', content: `${system}\n\n${FENCE_RULE}` },
+    { role: 'system', content: `${withSeo}\n\n${FENCE_RULE}` },
     { role: 'user', content: `${lead(names)}\n\n${body.join('\n\n')}${redoText}` },
   ];
 }
@@ -632,6 +645,8 @@ export interface PagePromptInput {
   bookIsPartial: boolean;
   regen: WorldRegenSpec | null;
   redo: WorldRedo | null;
+  /** Ключи SEO сущности (`F09-5`, `world_entity` по её ключу); нет - промпт байт в байт прежний. */
+  seo?: SeoPromptKeywords | null;
   /**
    * «Внешность» сохранённой сущности — вход перегенерации одного блока `imageBrief`: облик ТЗ берётся
    * только из неё (решение `F08 | F08-11d-2`); в остальных случаях не передаётся.
@@ -694,6 +709,7 @@ export function pageWriteRequest(input: PagePromptInput): ShapedRequest {
       items,
       leadOf(labels, 'The sample shows the form and the level only: never take its content.'),
       input.redo,
+      input.seo,
     ),
   );
 }
@@ -793,6 +809,8 @@ export interface PlacePromptInput {
   bookIsPartial: boolean;
   regen: WorldRegenSpec | null;
   redo: WorldRedo | null;
+  /** Ключи SEO сущности (`F09-5`, `world_entity` по её ключу); нет - промпт байт в байт прежний. */
+  seo?: SeoPromptKeywords | null;
   /**
    * «Описание» сохранённого места — вход перегенерации одного блока `imageBrief`: вид ТЗ берётся
    * только из него (решение `F08 | F08-12b` Q2); в остальных случаях не передаётся.
@@ -860,6 +878,7 @@ export function placeWriteRequest(input: PlacePromptInput): ShapedRequest {
       items,
       leadOf(labels, 'The sample shows the form and the level only: never take its content.'),
       input.redo,
+      input.seo,
     ),
   );
 }
@@ -975,6 +994,8 @@ export interface ObjectPromptInput {
   bookIsPartial: boolean;
   regen: WorldRegenSpec | null;
   redo: WorldRedo | null;
+  /** Ключи SEO сущности (`F09-5`, `world_entity` по её ключу); нет - промпт байт в байт прежний. */
+  seo?: SeoPromptKeywords | null;
 }
 
 /** Связь страницы типа на входе модели (Q5): поле входа, метка и подпись во вступлении. */
@@ -1073,6 +1094,7 @@ export function objectWriteRequest(input: ObjectPromptInput): ShapedRequest {
       items,
       leadOf(labels, 'The sample shows the form and the level only: never take its content.'),
       input.redo,
+      input.seo,
     ),
   );
 }

@@ -174,6 +174,8 @@ import {
   WorldPairMembers,
   WorldStepInput,
 } from './world-write.steps';
+import { worldStepKeywords } from './world-write.seo';
+import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { ChosenCandidates, choosePairs } from './world-write.pairs';
 import { placesToChoose } from './world-write.places';
 import { objectsToChoose, organizationsSkipped } from './world-write.objects';
@@ -512,6 +514,7 @@ interface RunPageStepSpec<T> {
     entry: WorldDossierCandidate,
     index: ChapterIndex,
     top: number | null,
+    seo: SeoPromptKeywords | null,
   ) => WorldStepInput<T>;
   record: (
     entry: WorldDossierCandidate,
@@ -822,8 +825,15 @@ export class WorldWriteHandler {
         kind,
         entry: runListOf(data, kind)?.[at ?? -1],
         refusals: PAGE_REFUSALS[kind],
-        input: (entry, index, top) =>
-          placeInput(context, entry, index, pageBook(context, entry, top), regen?.spec ?? null),
+        input: (entry, index, top, seo) =>
+          placeInput(
+            context,
+            entry,
+            index,
+            pageBook(context, entry, top),
+            regen?.spec ?? null,
+            seo,
+          ),
         record: (entry, result, source) => placeRecord(step, entry, result, source, regen !== null),
       });
     }
@@ -833,7 +843,7 @@ export class WorldWriteHandler {
         kind,
         entry: runListOf(data, kind)?.[at ?? -1],
         refusals: PAGE_REFUSALS[kind],
-        input: (entry, index, top) =>
+        input: (entry, index, top, seo) =>
           objectInput(
             context,
             kind,
@@ -841,6 +851,7 @@ export class WorldWriteHandler {
             index,
             pageBook(context, entry, top),
             regen?.spec ?? null,
+            seo,
           ),
         record: (entry, result, source) =>
           objectRecord(step, kind, entry, result, source, regen !== null),
@@ -860,6 +871,13 @@ export class WorldWriteHandler {
         };
       }
       const index = quotes();
+      // Ключи SEO героя (`F09-5`): раздел `world_entity` по ключу кандидата; ТЗ картинки - без них.
+      const seo = await worldStepKeywords(
+        this.prisma,
+        row.bookVersionId,
+        candidate.key,
+        regen?.spec ?? null,
+      );
       const make = (top: number | null) =>
         pageInput(
           context,
@@ -867,6 +885,7 @@ export class WorldWriteHandler {
           index,
           pageBook(context, candidate, top),
           regen?.spec ?? null,
+          seo,
         );
       const input = await fittingInput(candidate.mentions.chapters.length, make, fits);
       if (input === null) {
@@ -1120,10 +1139,17 @@ export class WorldWriteHandler {
     }
     if (entry.mentions.chapters.length === 0) return fail(spec.refusals.notFound);
     const index = chapterIndexOf(context);
+    // Ключи SEO сущности (`F09-5`): раздел `world_entity` по ключу кандидата; ТЗ картинки - без них.
+    const seo = await worldStepKeywords(
+      this.prisma,
+      row.bookVersionId,
+      entry.key,
+      regen?.spec ?? null,
+    );
     const fits = <I>(input: WorldStepInput<I>) => worldInputFits(this.llm, input);
     const input = await fittingInput(
       entry.mentions.chapters.length,
-      (top) => spec.input(entry, index, top),
+      (top) => spec.input(entry, index, top, seo),
       fits,
     );
     if (input === null) return fail(DRAFT_TOO_LONG);

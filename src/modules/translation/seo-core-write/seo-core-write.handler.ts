@@ -27,7 +27,7 @@ import { draftRowOf, runTaskInput } from '../draft-quality/run-regen';
 import { failRun, finishRun, stepGone } from '../draft-quality/run-steps';
 import { callShaped } from '../llm-shaped-call';
 import { pauseOnFailure } from '../pause-by-failure';
-import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.service';
+import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.limits';
 import {
   SEO_CORE_CLASSIFY_STAGE,
   SEO_CORE_EXPAND_STAGE,

@@ -15,6 +15,9 @@ import { sourceKey } from '../analysis-write/analysis-write.data';
 import { DRAFT_TX_OPTIONS } from '../content-draft/content-draft.constants';
 import { WorldGeoPass } from '../../book-world/world-geo.service';
 import { RunGone } from '../draft-quality/run-steps';
+import { SeoUsageService } from '../../seo-core/seo-usage.service';
+import { entityPage } from '../../seo-core/seo-pages';
+import { withEntityCoverage } from '../../seo-core/seo-coverage';
 import {
   WORLD_BLOCK_CHANGED,
   WORLD_ITEM_NOT_PROPOSED,
@@ -109,6 +112,7 @@ export class WorldWriteFields {
   constructor(
     private readonly prisma: PrismaService,
     private readonly world: BookWorldService,
+    private readonly usage: SeoUsageService,
   ) {}
 
   async read(row: Pick<ContentDraft, 'id'>, gate: WorldGate): Promise<WorldWriteData | null> {
@@ -177,21 +181,96 @@ export class WorldWriteFields {
           item.outcome === 'waiting' && item.step === step && (only === null || index === only),
       );
     let outcome: SettleOutcome = 'settled';
-    for (const key of new Set(waiting.map((w) => w.item.key))) {
-      const own = waiting.filter((w) => w.item.key === key);
-      const settled = await this.settleEntity(
-        row,
-        gate,
-        key,
-        entityKindOf(data, key),
-        own,
-        only !== null,
-        geoPass,
-      );
-      if (settled === 'gone') return 'gone';
-      if (settled === 'refused') outcome = 'refused';
+    // Сущности шага, чьи записи уже закоммичены: ход ушёл или запись следующей упала посреди
+    // шага - их отметка `usage` всё равно пересчитывается (ревью `F09-5` круги 5 и 7, code-review):
+    // повтор задачи их уже не увидит среди ждущих. `noteSeo` сбой глушит, исходную ошибку не прячет.
+    const done: string[] = [];
+    let finished = false;
+    try {
+      for (const key of new Set(waiting.map((w) => w.item.key))) {
+        const own = waiting.filter((w) => w.item.key === key);
+        const settled = await this.settleEntity(
+          row,
+          gate,
+          key,
+          entityKindOf(data, key),
+          own,
+          only !== null,
+          geoPass,
+        );
+        if (settled === 'gone') return 'gone';
+        // Пара ключей не получает (Q1): без строки хода её не отсеет `noteDraftCoverage`.
+        if (entityKindOf(data, key).type !== 'pair') done.push(key);
+        if (settled === 'refused') outcome = 'refused';
+      }
+      finished = true;
+    } finally {
+      if (!finished) await this.noteSeo(row, gate, done);
     }
+    await this.noteSeo(row, gate, [...new Set(waiting.map((w) => w.item.key))]);
     return outcome;
+  }
+
+  /**
+   * SEO после записи хода (`F09-5`, `tech.md` §6): сводка покрытия ключей сущности черновиком её
+   * страницы (`seoCoverage` по ключу сущности) в данные хода - только при ключах; затем отметка
+   * `usage` у строк ядра сущности по принятому тексту - после коммита записи, своей транзакцией.
+   * Пара ключей не получает (решение `F09 | F09-5` Q1) - и сводки у неё нет. Сбой учёта не отменяет
+   * записанный шаг или «Accept»: отметка пересчитается следующей записью. Отметка всех сущностей -
+   * одним `refreshQuietly` (одна транзакция замка ядра на все ключи, а не по одной на сущность).
+   */
+  private async noteSeo(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
+    gate: WorldGate,
+    keys: readonly string[],
+  ): Promise<void> {
+    if (keys.length === 0) return;
+    const entityKeys = await this.noteDraftCoverage(row, gate, keys);
+    if (entityKeys.length === 0) return;
+    await this.usage.refreshQuietly(row.bookVersionId, 'world_entity', entityKeys);
+  }
+
+  /**
+   * «Accept all» (`WorldWriteService.acceptAll`): учёт SEO принятых пунктов - один раз после
+   * прохода, со всеми ключами сразу, а не на каждый «Accept».
+   */
+  async noteAccepted(row: ContentDraft, keys: readonly string[]): Promise<void> {
+    await this.noteSeo(row, worldReadyGate, [...new Set(keys)]);
+  }
+
+  /**
+   * Сводки черновика сущностей `keys` в данные хода под замком его строки; итог - ключи без пар.
+   * Ключи ядра всех сущностей читаются одним запросом тем же `tx` (B09, `draftEntityCoverage`):
+   * второе соединение пула внутри замка не берётся. Сущность без ключей теряет прежнюю сводку
+   * (`withEntityCoverage`). Сбой оборачивает `quietly` вокруг всей транзакции: упавший запрос
+   * обрывает её, а записанный шаг он отменять не должен.
+   */
+  private async noteDraftCoverage(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
+    gate: WorldGate,
+    keys: readonly string[],
+  ): Promise<string[]> {
+    let entityKeys = [...keys];
+    await this.usage.quietly(`world run ${row.id}`, () =>
+      this.mutate(row, gate, async (current, tx) => {
+        entityKeys = keys.filter((key) => entityKindOf(current, key).type !== 'pair');
+        if (entityKeys.length === 0) return null;
+        const pages = new Map(
+          entityKeys.map((key) => [
+            key,
+            { page: draftPage(current, key), name: draftName(current, key) },
+          ]),
+        );
+        const coverage = await this.usage.draftEntityCoverage(
+          row.bookVersionId,
+          row.language,
+          pages,
+          tx,
+        );
+        return withEntityCoverage(current, coverage);
+      }),
+    );
+    return entityKeys;
   }
 
   private async settleEntity(
@@ -344,7 +423,22 @@ export class WorldWriteFields {
     index: number,
     expectedPrint?: string,
     geoPass: WorldGeoPass = new WorldGeoPass(),
-  ): Promise<void> {
+    noteSeo = true,
+  ): Promise<string> {
+    const key = await this.acceptWrite(row, index, expectedPrint, geoPass);
+    // После коммита записи блока и отметки `accepted` - своей транзакцией (`noteSeo`). «Accept all»
+    // ведёт учёт сам - один раз после прохода (`noteAccepted`).
+    if (noteSeo) await this.noteSeo(row, worldReadyGate, [key]);
+    return key;
+  }
+
+  /** Тело «Accept»: запись блока и отметка; итог - ключ сущности пункта. */
+  private async acceptWrite(
+    row: ContentDraft,
+    index: number,
+    expectedPrint: string | undefined,
+    geoPass: WorldGeoPass,
+  ): Promise<string> {
     const data = await this.read(row, worldReadyGate);
     if (!data) throw notReady();
     const item = data.items[index];
@@ -370,7 +464,7 @@ export class WorldWriteFields {
       const current = state ? entityBlock(state.entity, item.block) : null;
       if (state && alreadyIn(state, item)) {
         await this.prisma.$transaction(markAccepted, DRAFT_TX_OPTIONS);
-        return;
+        return item.key;
       }
       if (valuePrint(current) !== item.base) {
         throw llmTaskConflict(WORLD_BLOCK_CHANGED, 'The block changed after the proposal', {
@@ -388,7 +482,7 @@ export class WorldWriteFields {
           markAccepted,
           geoPass,
         );
-        return;
+        return item.key;
       } catch (error) {
         if (isRecordChanged(error) && attempt < WRITE_ATTEMPTS) continue;
         if (error instanceof BadRequestException) {
@@ -407,17 +501,20 @@ export class WorldWriteFields {
 
   /**
    * «Discard» предложения: сущность не трогается. Пункт на перегенерации - 409: её итог вернул бы
-   * отброшенное предложение (как у хода анализа).
+   * отброшенное предложение (как у хода анализа). Сводка покрытия сущности пересчитывается:
+   * отброшенный текст на её странице не стоит (`draftPage`, ревью `F09-5` круг 3).
    */
   async discardItem(row: ContentDraft, index: number): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
+    const key = await this.prisma.$transaction(async (tx) => {
       const current = await lockedData(tx, row, worldReadyGate);
       if (!current) throw notReady();
       const item = current.items[index];
       if (item?.outcome !== 'proposed') throw notProposed();
       if (item.regen) throw regenInProgress();
       await saveData(tx, row, withItem(current, index, { outcome: 'discarded' }));
+      return item.key;
     }, DRAFT_TX_OPTIONS);
+    await this.noteDraftCoverage(row, worldReadyGate, [key]);
   }
 }
 
@@ -457,6 +554,37 @@ function alreadyIn(state: EntityState, item: WorldItem): boolean {
   }
   const stored = new Set((state.entity.sources ?? []).map((s) => sourceKey(s.url)));
   return (item.sources ?? []).every((s) => stored.has(sourceKey(s.url)));
+}
+
+/** Пункты сущности, текст которых стоит на её странице: не отказ записи (`none`) и не «Discard». */
+function pageItems(data: WorldWriteData, key: string): WorldItem[] {
+  return data.items.filter(
+    (i) => i.key === key && i.outcome !== 'none' && i.outcome !== 'discarded',
+  );
+}
+
+/** Имя сущности на странице черновика (пункт страницы с `name`), иначе пусто. */
+function draftName(data: WorldWriteData, key: string): string {
+  return pageItems(data, key).find((i) => i.name)?.name ?? '';
+}
+
+/**
+ * Страница сущности в черновике хода для сводки покрытия - та же раскладка, что у принятого текста
+ * (`entityPage`, `SeoUsageService.refresh`): имя, «Коротко» и тексты остальных блоков всех пунктов
+ * хода с её ключом, кроме не записанных отказом (`none`) и отклонённых редактором (`discarded`):
+ * их текста на странице нет. Роль героя - код, не текст (`entityPage`). Формы имени (`aliases`) -
+ * отдельная колонка сущности, не блок страницы: принятая страница их не берёт (ревью `F09-5` круг 4).
+ */
+export function draftPage(data: WorldWriteData, key: string): string {
+  const own = pageItems(data, key).filter((i) => i.block !== 'aliases');
+  // «Коротко» у сущности - колонкой, а не в `blocks` (как его хранит импорт мира).
+  const isShort = (i: WorldItem) => i.block === 'short' && typeof i.value === 'string';
+  const short = own.find(isShort)?.value;
+  return entityPage({
+    name: draftName(data, key),
+    short: typeof short === 'string' ? short : null,
+    blocks: Object.fromEntries(own.filter((i) => !isShort(i)).map((i) => [i.block, i.value])),
+  });
 }
 
 /** Решения по пунктам - только тем, что всё ещё ждут (другой проход мог их уже решить). */

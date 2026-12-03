@@ -1,5 +1,6 @@
 import { Language, Prisma } from '@prisma/client';
 import { StageCallEstimator } from '../../llm/llm.service';
+import { asSecondary } from '../../seo-core/prompt-keywords';
 import { SUMMARY_SECTION_LIMITS } from '../../book-summary/dto/create-book-summary-section.dto';
 import { ShapedRequest } from '../dossier/dossier.prompts';
 import {
@@ -259,6 +260,8 @@ export function fullPart(
         sectionsWords: words,
         redo,
         editorNote,
+        // Полный - первый вызов главной страницы пересказа: ключи с главными (S5, S6).
+        seo: context.seo ?? null,
       }),
     review: (draft) =>
       summaryReviewRequest({
@@ -302,6 +305,8 @@ export function briefPart(
         fullWords: words,
         redo,
         editorNote,
+        // Краткий - второй вызов главной страницы: ключи без главных (S6).
+        seo: context.seo ? asSecondary(context.seo) : null,
       }),
     review: (draft) =>
       summaryReviewRequest({

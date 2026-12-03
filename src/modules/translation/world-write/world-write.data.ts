@@ -14,6 +14,7 @@ import {
 } from '../../book-world/book-world-data';
 import { intOf, oneOf, remarksReader, reviewReader, stringOf } from '../draft-quality/draft-record';
 import type { QualityLoopResume, ReviewState } from '../draft-quality/quality-loop';
+import { seoCoverageOf, type SeoCoverage } from '../../seo-core/seo-coverage';
 import { DRAFT_REMARK_CODES, DraftRemark } from '../draft-quality/text-checks';
 
 /**
@@ -464,6 +465,12 @@ export interface WorldWriteData {
   droppedQuotes: DroppedWorldQuote[];
   droppedSources: DroppedWorldSource[];
   pending: PendingWorldStep | null;
+  /**
+   * Покрытие ключей SEO черновиком страницы сущности по её ключу (`F09-5`, `tech.md` §6): только у
+   * сущностей с ключами в ядре; пишет только код (`SeoUsageService.draftCoverage`). Нет поля - ключей
+   * ни у одной сущности хода не было или ход начат до `F09-5`.
+   */
+  seoCoverage?: Record<string, SeoCoverage>;
   /** Записи шагов не той формы или не по порядку: следующий шаг не вывести (в данные не пишется). */
   stepsBroken: boolean;
 }
@@ -895,8 +902,23 @@ export function readWorldData(data: unknown): WorldWriteData {
     droppedQuotes: droppedQuotesOf(d.droppedQuotes),
     droppedSources: droppedSourcesOf(d.droppedSources),
     pending: pendingOf(d.pending),
+    ...seoCoveragesOf(d.seoCoverage),
     stepsBroken,
   };
+}
+
+/**
+ * Сводки покрытия из данных хода: пишет их только код, форма сверяется по верху каждой сводки;
+ * сводка не той формы выпадает - следующая запись шага сущности поставит её заново.
+ */
+function seoCoveragesOf(v: unknown): { seoCoverage?: Record<string, SeoCoverage> } {
+  if (!isRecord(v)) return {};
+  const out: Record<string, SeoCoverage> = {};
+  for (const [key, c] of Object.entries(v)) {
+    const coverage = seoCoverageOf(c);
+    if (coverage) out[key] = coverage;
+  }
+  return Object.keys(out).length > 0 ? { seoCoverage: out } : {};
 }
 
 export const worldDataJson = (data: WorldWriteData): Prisma.InputJsonValue =>
@@ -919,6 +941,7 @@ export const worldDataJson = (data: WorldWriteData): Prisma.InputJsonValue =>
     droppedQuotes: data.droppedQuotes,
     droppedSources: data.droppedSources,
     pending: data.pending,
+    ...(data.seoCoverage ? { seoCoverage: data.seoCoverage } : {}),
   }) as unknown as Prisma.InputJsonValue;
 
 /** Ключ оплаченного текста шага хода. */

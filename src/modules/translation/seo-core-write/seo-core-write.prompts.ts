@@ -144,6 +144,16 @@ const GSC_HINT_RULE =
   'Queries marked [gsc: <target>] already get search impressions on that page of the site: ' +
   'take it as a hint, not an order - choose the target by the meaning of the query. ';
 
+/**
+ * Второстепенный герой без своей сущности — без ключа (F09-5, product.md §3 п.5): ключ главного героя,
+ * с которым он связан, ведёт запрос на чужую страницу. Экспорт — для теста текста промпта.
+ */
+export const MINOR_CHARACTER_RULE =
+  'A key belongs only to the character or thing it names. A query about a minor character who has ' +
+  'no key of their own - a relative, bride, servant or subordinate of a main character, or someone ' +
+  'named only by a post or title - gets entity "", never the key of the main character they are ' +
+  'linked to. ';
+
 /** Стадия `seo_core_classify`: группа частоты, исключение, раздел и намерение каждого запроса. */
 export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
   const language = `${LANGUAGE_NAMES[input.language]} (language code "${input.language}")`;
@@ -180,6 +190,9 @@ export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
     '(one character, place, object or term of the book). ' +
     'entity: for "world_entity" - the key from the ENTITIES block, or "" when the one character ' +
     'or thing has no key there; "" for every other target. ' +
+    // Хвост живой проверки F09-3: модель привязывала второстепенного героя без своей сущности
+    // к главному (тётя Марлоу, невеста Курца); "" код кладёт в world с «нет страницы».
+    MINOR_CHARACTER_RULE +
     'intent: "read", "plot", "meaning", "character", "quote", "question" or "find" (find the ' +
     'book itself). ' +
     'Answer every number of the list exactly once. ' +

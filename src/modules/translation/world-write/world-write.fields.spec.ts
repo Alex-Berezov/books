@@ -3,6 +3,8 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { ContentDraft } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { BookWorldService } from '../../book-world/book-world.service';
+import type { SeoUsageService } from '../../seo-core/seo-usage.service';
+import type { SeoCoverage } from '../../seo-core/seo-coverage';
 import { recordChanged } from '../../../shared/dto/expected-row.util';
 import {
   emptyWorldData,
@@ -13,6 +15,7 @@ import {
   worldDataJson,
 } from './world-write.data';
 import {
+  draftPage,
   worldReadyGate,
   worldRunGate,
   WorldWriteFields,
@@ -126,14 +129,35 @@ function setup(
       },
     ),
   };
+  // Учёт SEO (`F09-5`): по умолчанию ключей нет - сводок нет (`null` на каждую сущность), пересчёт
+  // `usage` без записи; `quietly` - как у сервиса: сбой глушится.
+  const usage = {
+    draftEntityCoverage: jest.fn<
+      Promise<Map<string, SeoCoverage | null>>,
+      [string, string, ReadonlyMap<string, { page: string; name: string }>, unknown?]
+    >((_v, _l, pages) =>
+      Promise.resolve(new Map<string, SeoCoverage | null>([...pages.keys()].map((k) => [k, null]))),
+    ),
+    quietly: jest.fn(async (_what: string, run: () => Promise<unknown>) => {
+      try {
+        await run();
+      } catch {
+        // сбой учёта - в лог сервиса
+      }
+    }),
+    refreshQuietly: jest
+      .fn<Promise<void>, [string, string, string[]?]>()
+      .mockResolvedValue(undefined),
+  };
   const fields = new WorldWriteFields(
     prisma as unknown as PrismaService,
     world as unknown as BookWorldService,
+    usage as unknown as SeoUsageService,
   );
   const setStatus = (next: string) => {
     status = next;
   };
-  return { fields, world, prisma, tx, row, data: () => data, setStatus };
+  return { fields, world, prisma, tx, row, data: () => data, setStatus, usage };
 }
 
 describe('WorldWriteFields.settleStep', () => {
@@ -420,6 +444,64 @@ describe('WorldWriteFields: one transaction for the entity and the run', () => {
     expect(data().items[0].outcome).toBe('waiting');
   });
 
+  // /qa F09-5 круг 5 (code-review): сущность, записанная до ухода хода, получает пересчёт `usage`.
+  it('the run goes away after the first entity is written - gone, usage refreshed for the written one only', async () => {
+    const { fields, world, row, setStatus, usage, tx } = setup(
+      [item('character', 'Text.'), item('character', 'Ivan text.', { key: 'ivan', name: 'Ivan' })],
+      {},
+    );
+    world.saveEntity.mockImplementationOnce(async (...args) => {
+      await args[5]?.(tx);
+      setStatus('discarded');
+      return {};
+    });
+    await expect(fields.settleStep(row(), worldRunGate('op1'), 1)).resolves.toBe('gone');
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna']);
+  });
+
+  // /qa F09-5 круг 6 (code-review): пара, записанная до ухода хода, ключей не получает (Q1).
+  it('the run goes away after a pair is written - gone, no usage refresh for the pair', async () => {
+    const pair = { key: 'anna--ivan', a: 'anna', b: 'ivan', linked: true, chapters: [] };
+    const { fields, world, row, setStatus, usage, tx } = setup(
+      [
+        item('short', 'Two of them.', { key: 'anna--ivan', name: 'Anna and Ivan' }),
+        item('character', 'Ivan text.', { key: 'ivan', name: 'Ivan' }),
+      ],
+      null,
+      'building',
+      'main',
+      [pair],
+    );
+    world.saveEntity.mockImplementationOnce(async (...args) => {
+      await args[5]?.(tx);
+      setStatus('discarded');
+      return {};
+    });
+    await expect(fields.settleStep(row(), worldRunGate('op1'), 1)).resolves.toBe('gone');
+    expect(world.saveEntity).toHaveBeenCalledTimes(1);
+    expect(usage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  // /qa F09-5 круг 7 (code-review): запись следующей сущности упала - задача уйдёт на повтор, а
+  // записанные раньше сущности повтор уже не увидит: их `usage` пересчитывается до выхода с ошибкой.
+  it('a later entity fails mid-step - the error goes out, usage refreshed for the written one', async () => {
+    const { fields, world, row, usage, tx } = setup(
+      [item('character', 'Text.'), item('character', 'Ivan text.', { key: 'ivan', name: 'Ivan' })],
+      {},
+    );
+    world.saveEntity.mockImplementationOnce(async (...args) => {
+      await args[5]?.(tx);
+      return {};
+    });
+    world.saveEntity.mockRejectedValueOnce(new Error('database is down'));
+    await expect(fields.settleStep(row(), worldRunGate('op1'), 1)).rejects.toThrow(
+      'database is down',
+    );
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna']);
+  });
+
   it('RECORD_CHANGED on every attempt - the task fails and is repeated, the items stay waiting (not refused)', async () => {
     const { fields, world, row, data } = setup([item('character', 'Text.')], {});
     world.saveEntity.mockRejectedValue(recordChanged('changed'));
@@ -568,5 +650,237 @@ describe('WorldWriteFields: the sources list is full', () => {
     });
     expect(world.saveEntity).not.toHaveBeenCalled();
     expect(data().items[0].outcome).toBe('proposed');
+  });
+});
+
+// F09-5 (`tech.md` §6, решение `F09 | F09-5` Q7): сводка покрытия черновиком страницы сущности -
+// в данные хода по её ключу, только при ключах; отметка `usage` - после коммита записи.
+describe('WorldWriteFields: SEO coverage of the run (F09-5)', () => {
+  const coverage: SeoCoverage = {
+    primaryUsed: 1,
+    primaryTotal: 1,
+    keywords: [{ id: 'k1', phrase: 'anna heroine', primary: true, found: true, exact: 1 }],
+    warnings: [],
+  };
+
+  /** Ответ ключей ядра: сводка `coverage` у ключей `withKeys`, у остальных сущностей `null`. */
+  const coverageFor =
+    (...withKeys: string[]) =>
+    (_v: string, _l: string, pages: ReadonlyMap<string, { page: string; name: string }>) =>
+      Promise.resolve(
+        new Map<string, SeoCoverage | null>(
+          [...pages.keys()].map((k) => [k, withKeys.includes(k) ? coverage : null]),
+        ),
+      );
+
+  it('settle with keys: the coverage of the draft page goes into the run data by the entity key; usage refreshed after the write', async () => {
+    const { fields, row, usage, data, world, tx } = setup(
+      [item('short', 'Anna is a heroine.'), item('significance', 'She matters.')],
+      null,
+    );
+    usage.draftEntityCoverage.mockImplementation(coverageFor('anna'));
+    await expect(fields.settleStep(row(), worldRunGate('op1'), 1)).resolves.toBe('settled');
+    // Страница - раскладкой принятого текста (`entityPage`): имя, «Коротко», блоки; роль - код, не
+    // текст; ключи ядра - тем же `tx`, что замок строки хода (B09).
+    expect(usage.draftEntityCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      new Map([['anna', { page: 'Anna\nAnna is a heroine.\nShe matters.', name: 'Anna' }]]),
+      tx,
+    );
+    expect(usage.draftEntityCoverage).toHaveBeenCalledTimes(1);
+    expect(data().seoCoverage).toEqual({ anna: coverage });
+    expect(readWorldData(worldDataJson(data())).seoCoverage).toEqual({ anna: coverage });
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna']);
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(world.saveEntity.mock.invocationCallOrder[0]).toBeLessThan(
+      usage.refreshQuietly.mock.invocationCallOrder[0],
+    );
+  });
+
+  // Круг 3 (code-review): отброшенный текст на странице не стоит - сводка пересчитывается сразу.
+  it('«Discard» recounts the coverage of the entity without the discarded text', async () => {
+    const { fields, row, usage, data, tx } = setup(
+      [
+        item('short', 'Anna is a heroine.', { outcome: 'accepted' }),
+        item('significance', 'Discard me.', { outcome: 'proposed' }),
+      ],
+      null,
+      'ready',
+    );
+    usage.draftEntityCoverage.mockImplementation(coverageFor('anna'));
+    await fields.discardItem(row(), 1);
+    expect(data().items[1].outcome).toBe('discarded');
+    expect(usage.draftEntityCoverage).toHaveBeenCalledTimes(1);
+    expect(usage.draftEntityCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      new Map([['anna', { page: 'Anna\nAnna is a heroine.', name: 'Anna' }]]),
+      tx,
+    );
+    expect(data().seoCoverage).toEqual({ anna: coverage });
+    expect(usage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  it('settle without keys: no coverage field in the run data', async () => {
+    const { fields, row, usage, data } = setup([item('short', 'Anna is a heroine.')], null);
+    await fields.settleStep(row(), worldRunGate('op1'), 1);
+    expect(usage.draftEntityCoverage).toHaveBeenCalledTimes(1);
+    expect(data().seoCoverage).toBeUndefined();
+    expect('seoCoverage' in (worldDataJson(data()) as object)).toBe(false);
+  });
+
+  it('a pair gets no keys: no coverage asked, no usage refresh', async () => {
+    const pair = { key: 'anna--ivan', a: 'anna', b: 'ivan', linked: true, chapters: [] };
+    const { fields, row, usage } = setup(
+      [item('short', 'Two of them.', { key: 'anna--ivan', name: 'Anna and Ivan' })],
+      null,
+      'building',
+      'main',
+      [pair],
+    );
+    await fields.settleStep(row(), worldRunGate('op1'), 1);
+    expect(usage.draftEntityCoverage).not.toHaveBeenCalled();
+    expect(usage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  it('accept: usage of the entity refreshed after the committed write, coverage noted', async () => {
+    const { fields, row, usage, world, data } = setup(
+      [item('short', 'New.', { outcome: 'proposed', base: valuePrint('Old.') })],
+      { short: 'Old.' },
+      'ready',
+    );
+    usage.draftEntityCoverage.mockImplementation(coverageFor('anna'));
+    await fields.accept(row(), 0);
+    expect(world.saveEntity).toHaveBeenCalledTimes(1);
+    expect(data().items[0].outcome).toBe('accepted');
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna']);
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(data().seoCoverage).toEqual({ anna: coverage });
+    expect(world.saveEntity.mock.invocationCallOrder[0]).toBeLessThan(
+      usage.refreshQuietly.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('a failed accept refreshes nothing', async () => {
+    const { fields, row, usage } = setup(
+      [item('short', 'New.', { outcome: 'proposed', base: valuePrint('Other.') })],
+      { short: 'Old.' },
+      'ready',
+    );
+    await expect(fields.accept(row(), 0)).rejects.toBeInstanceOf(ConflictException);
+    expect(usage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  it('a failure of the draft coverage does not undo the written step: wrapped by quietly; usage still refreshed', async () => {
+    const { fields, row, usage } = setup([item('short', 'Anna is a heroine.')], null);
+    usage.draftEntityCoverage.mockRejectedValue(new Error('db down'));
+    await expect(fields.settleStep(row(), worldRunGate('op1'), 1)).resolves.toBe('settled');
+    expect(usage.quietly).toHaveBeenCalledWith('world run d1', expect.any(Function));
+    expect(usage.quietly).toHaveBeenCalledTimes(1);
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna']);
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+  });
+
+  it('several entities of one step: one keyword query for all of them, one refresh with every key, coverage of each by its key', async () => {
+    const { fields, row, usage, data, tx } = setup(
+      [item('short', 'Anna.'), item('short', 'Ivan.', { key: 'ivan', name: 'Ivan' })],
+      null,
+    );
+    usage.draftEntityCoverage.mockImplementation(coverageFor('anna', 'ivan'));
+    await fields.settleStep(row(), worldRunGate('op1'), 1);
+    // Обе сущности - одним запросом ключей (страница `ivan` пуста: он не кандидат хода, пункт не
+    // записан - `none`, его текста на странице нет).
+    expect(data().items[1].outcome).toBe('none');
+    expect(usage.draftEntityCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      new Map([
+        ['anna', { page: 'Anna\nAnna.', name: 'Anna' }],
+        ['ivan', { page: '', name: '' }],
+      ]),
+      tx,
+    );
+    expect(usage.draftEntityCoverage).toHaveBeenCalledTimes(1);
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna', 'ivan']);
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(Object.keys(data().seoCoverage ?? {})).toEqual(['anna', 'ivan']);
+  });
+
+  it('keys of an entity are gone: its stale coverage is dropped, the coverage of other entities stays', async () => {
+    const stale: SeoCoverage = { ...coverage, primaryUsed: 0 };
+    const { fields, row, usage, data } = setup([item('short', 'Anna.')], null);
+    const before = { ...data(), seoCoverage: { anna: stale, ivan: stale } };
+    await fields.mutate(row(), worldRunGate('op1'), () => before);
+    await fields.settleStep(row(), worldRunGate('op1'), 1);
+    expect(usage.draftEntityCoverage).toHaveBeenCalledTimes(1);
+    expect(data().seoCoverage).toEqual({ ivan: stale });
+  });
+
+  it('keys of the only covered entity are gone: the coverage field leaves the run data', async () => {
+    const { fields, row, data } = setup([item('short', 'Anna.')], null);
+    const before = { ...data(), seoCoverage: { anna: coverage } };
+    await fields.mutate(row(), worldRunGate('op1'), () => before);
+    await fields.settleStep(row(), worldRunGate('op1'), 1);
+    expect(data().seoCoverage).toBeUndefined();
+    expect('seoCoverage' in (worldDataJson(data()) as object)).toBe(false);
+  });
+
+  it('accept without SEO (accept all): the key back, no bookkeeping; noteAccepted - once for all', async () => {
+    const { fields, row, usage } = setup(
+      [item('short', 'New.', { outcome: 'proposed', base: valuePrint('Old.') })],
+      { short: 'Old.' },
+      'ready',
+    );
+    await expect(fields.accept(row(), 0, undefined, undefined, false)).resolves.toBe('anna');
+    expect(usage.refreshQuietly).not.toHaveBeenCalled();
+    expect(usage.draftEntityCoverage).not.toHaveBeenCalled();
+    await fields.noteAccepted(row(), ['anna', 'anna']);
+    expect(usage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['anna']);
+    expect(usage.refreshQuietly).toHaveBeenCalledTimes(1);
+  });
+});
+
+// F09-5 круг 2: страница черновика - только текст, который может стоять на странице сущности.
+describe('draftPage (F09-5)', () => {
+  it('drops items not written (none) and discarded by the editor; the role is a code, not text', () => {
+    const data: WorldWriteData = {
+      ...emptyWorldData(),
+      candidates: [
+        {
+          key: 'anna',
+          role: 'main',
+          name: 'Anna',
+          aliases: [],
+          mentions: { chapters: [], perChapter: {} },
+        },
+      ],
+      items: [
+        item('short', 'Kept short.', { outcome: 'accepted' }),
+        item('significance', 'Discarded text.', { outcome: 'discarded' }),
+        item('character', 'Refused text.', { outcome: 'none' }),
+        item('appearance', 'Proposed text.', { outcome: 'proposed' }),
+      ],
+    };
+    expect(draftPage(data, 'anna')).toBe('Anna\nKept short.\nProposed text.');
+  });
+
+  // Круг 4 (code-review): формы имени - колонка сущности, не блок страницы; имя - только из
+  // пунктов, стоящих на странице.
+  it('aliases are not page text; the name comes from page items only', () => {
+    const data: WorldWriteData = {
+      ...emptyWorldData(),
+      items: [
+        item('aliases', ['Anya', 'Anechka'], { outcome: 'accepted', name: 'Anna K' }),
+        item('short', 'Kept short.', { outcome: 'accepted', name: 'Anna' }),
+        item('character', 'Gone.', { outcome: 'discarded', name: 'Old name' }),
+      ],
+    };
+    expect(draftPage(data, 'anna')).toBe('Anna K\nKept short.');
+    const onlyDiscarded: WorldWriteData = {
+      ...emptyWorldData(),
+      items: [item('character', 'Gone.', { outcome: 'discarded', name: 'Old name' })],
+    };
+    expect(draftPage(onlyDiscarded, 'anna')).toBe('');
   });
 });

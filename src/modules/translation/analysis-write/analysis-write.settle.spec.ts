@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { EMPTY_BOOK_ANALYSIS, StoredBookAnalysis } from '../../book-analysis/book-analysis-data';
 import type {
   BookAnalysisService,
@@ -17,6 +17,9 @@ import {
 } from './analysis-write.data';
 import { analysisRunGate, AnalysisWriteFields, PLAN_ATTEMPTS } from './analysis-write.fields';
 import { StepRecord, withoutInvalid, withStep } from './analysis-write.handler';
+import type { SeoCoverage } from '../../seo-core/seo-coverage';
+import { analysisPage } from '../../seo-core/seo-pages';
+import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { quotePrint } from './analysis-write.steps';
 
 /**
@@ -141,14 +144,28 @@ function harness(
       return true;
     },
   );
+  // SEO-учёт хода (`F09-5`): настоящий сервис (его тихие обёртки), чтение и пересчёт подменены -
+  // ключей нет, сводки нет.
+  const seo = new SeoUsageService({} as PrismaService);
+  const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  // Шпион на прототипе один на файл: счёт - с этого стенда, а не с прошлых тестов.
+  warn.mockClear();
+  const usage = {
+    draftCoverage: jest.spyOn(seo, 'draftCoverage').mockResolvedValue(null),
+    refresh: jest.spyOn(seo, 'refresh').mockResolvedValue(undefined),
+    refreshQuietly: jest.spyOn(seo, 'refreshQuietly'),
+    quietly: jest.spyOn(seo, 'quietly'),
+    warn,
+  };
   const fields = new AnalysisWriteFields(
     prisma as unknown as PrismaService,
     { saveGuarded } as unknown as BookAnalysisService,
+    seo,
   );
   const settle = (step: 1 | 2 | 3) =>
     fields.settleStep({ id: 'd1', bookVersionId: 'v1', language: 'en' }, analysisRunGate(OP), step);
   const run = () => readAnalysisData(db.row.data);
-  return { db, fields, settle, run, saveGuarded, tx, prisma };
+  return { db, fields, settle, run, saveGuarded, tx, prisma, usage };
 }
 
 const outcomes = (data: AnalysisWriteData) => data.items.map((i) => [i.target, i.outcome]);
@@ -508,5 +525,84 @@ describe('themeKeys limit', () => {
     expect(run.steps[0].dropped).toEqual([
       expect.objectContaining({ code: 'LIMIT_OUT', path: 'characters.anna.themeKeys' }),
     ]);
+  });
+});
+
+describe('SEO after a step is written (F09-5)', () => {
+  const COVERAGE: SeoCoverage = {
+    primaryUsed: 1,
+    primaryTotal: 1,
+    keywords: [{ id: 'k1', phrase: 'anna', primary: true, found: true, exact: 1 }],
+    warnings: [],
+  };
+
+  it('with keywords: the coverage of the run draft goes into the run data, usage is refreshed after the write', async () => {
+    const h = harness(withStep(startData(EMPTY_BOOK_ANALYSIS), record(1, { characters: [ANNA] })));
+    h.usage.draftCoverage.mockResolvedValue(COVERAGE);
+    // Отметка пересчитывается по записанному: к её вызову блок уже в анализе, итог - в данных хода.
+    h.usage.refresh.mockImplementation(() => {
+      expect(h.db.stored.characters).toEqual([ANNA]);
+      expect(readAnalysisData(h.db.row.data).seoCoverage).toEqual(COVERAGE);
+      return Promise.resolve();
+    });
+    await expect(h.settle(1)).resolves.toBe('settled');
+    expect(h.run().seoCoverage).toEqual(COVERAGE);
+    expect(h.usage.draftCoverage).toHaveBeenCalledTimes(1);
+    // Под замком хода тем же соединением `tx`, а не вторым из пула (B09).
+    expect(h.usage.draftCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      'analysis',
+      [analysisPage(h.run().merged)],
+      { db: h.tx },
+    );
+    expect(analysisPage(h.run().merged)).toContain('Anna');
+    expect(h.usage.refresh).toHaveBeenCalledTimes(1);
+    expect(h.usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(h.usage.refreshQuietly).toHaveBeenCalledWith('v1', 'analysis');
+  });
+
+  it('without keywords: no coverage field in the run data, the step write is the only write', async () => {
+    const h = harness(withStep(startData(EMPTY_BOOK_ANALYSIS), record(1, { characters: [ANNA] })));
+    await h.settle(1);
+    expect(h.db.row.data).not.toHaveProperty('seoCoverage');
+    expect(h.tx.contentDraft.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keywords are gone: the stale coverage is dropped from the run data and written (F09-5 round 2, B)', async () => {
+    const h = harness({
+      ...withStep(startData(EMPTY_BOOK_ANALYSIS), record(1, { characters: [ANNA] })),
+      seoCoverage: COVERAGE,
+    });
+    await expect(h.settle(1)).resolves.toBe('settled');
+    expect(h.usage.draftCoverage).toHaveBeenCalledTimes(1);
+    expect(h.db.row.data).not.toHaveProperty('seoCoverage');
+    // Запись шага и запись данных без прежней сводки.
+    expect(h.tx.contentDraft.updateMany).toHaveBeenCalledTimes(2);
+    expect(h.db.stored.characters).toEqual([ANNA]);
+  });
+
+  it('a failed SEO bookkeeping does not undo the written step', async () => {
+    const h = harness(withStep(startData(EMPTY_BOOK_ANALYSIS), record(1, { characters: [ANNA] })));
+    h.usage.refresh.mockRejectedValue(new Error('lock timeout'));
+    await expect(h.settle(1)).resolves.toBe('settled');
+    expect(h.db.stored.characters).toEqual([ANNA]);
+  });
+
+  it('a failed coverage in the run transaction does not undo the written step; usage is still refreshed', async () => {
+    const h = harness(withStep(startData(EMPTY_BOOK_ANALYSIS), record(1, { characters: [ANNA] })));
+    h.usage.draftCoverage.mockRejectedValue(new Error('current transaction is aborted'));
+    await expect(h.settle(1)).resolves.toBe('settled');
+    expect(h.db.stored.characters).toEqual([ANNA]);
+    expect(h.run().steps.find((s) => s.step === 1)?.outcome).not.toBe('failed');
+    expect(h.db.row.data).not.toHaveProperty('seoCoverage');
+    expect(h.usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    // Сбой ловит общая обёртка вокруг всей транзакции хода (первый вызов), второй - пересчёт ядра.
+    expect(h.usage.quietly).toHaveBeenCalledTimes(2);
+    expect(h.usage.quietly).toHaveBeenNthCalledWith(1, 'analysis run d1', expect.any(Function));
+    expect(h.usage.warn).toHaveBeenCalledTimes(1);
+    expect(h.usage.warn).toHaveBeenCalledWith(
+      'SEO usage of analysis run d1 not updated: Error: current transaction is aborted',
+    );
   });
 });

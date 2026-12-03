@@ -84,6 +84,7 @@ import {
   WorldRedo,
   WorldRegenSpec,
 } from './world-write.prompts';
+import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 
 /** Всё, из чего строятся шаги хода мира: общее у обработчика и оценки. */
 export interface WorldContext extends PartContext {
@@ -483,6 +484,7 @@ export function pageInput(
   quotes: ChapterIndex,
   book: WorldBook,
   regen: WorldRegenSpec | null = null,
+  seo: SeoPromptKeywords | null = null,
 ): WorldStepInput<WorldPageDraft> {
   const analysis = analysisText(context.analysis);
   const check = {
@@ -521,6 +523,7 @@ export function pageInput(
         bookIsPartial: book.partial,
         regen,
         redo,
+        seo,
         storedAppearance: check.storedAppearance,
       }),
     review: (draft) =>
@@ -586,6 +589,7 @@ export function placeInput(
   quotes: ChapterIndex,
   book: WorldBook,
   regen: WorldRegenSpec | null = null,
+  seo: SeoPromptKeywords | null = null,
 ): WorldStepInput<WorldPlaceDraft> {
   const analysis = analysisText(context.analysis);
   const briefRegen = regen?.block === 'imageBrief';
@@ -624,6 +628,7 @@ export function placeInput(
         bookIsPartial: book.partial,
         regen,
         redo,
+        seo,
         storedDescription: check.storedDescription,
       }),
     review: (draft) =>
@@ -681,6 +686,7 @@ export function objectInput(
   quotes: ChapterIndex,
   book: WorldBook,
   regen: WorldRegenSpec | null = null,
+  seo: SeoPromptKeywords | null = null,
 ): WorldStepInput<WorldObjectDraft> {
   const analysis = analysisText(context.analysis);
   const check = {
@@ -718,6 +724,7 @@ export function objectInput(
         bookIsPartial: book.partial,
         regen,
         redo,
+        seo,
       }),
     review: (draft) =>
       worldReviewRequest({
@@ -976,6 +983,11 @@ export interface WorldStepBounds {
   objects?: number;
   terms?: number;
   events?: number;
+  /**
+   * Ключи SEO сверху (`F09-5`): самый длинный блок ключей сущности версии - на входе каждой страницы
+   * героя, места, предмета, понятия и события; оценка не ниже вызова. Нет - ключей в ядре нет.
+   */
+  seo?: SeoPromptKeywords | null;
 }
 
 /**
@@ -1041,6 +1053,7 @@ export function worldPipelineUsd(
 ): Prisma.Decimal {
   const pairs = bounds.pairs ?? 0;
   const places = bounds.places ?? 0;
+  const seo = bounds.seo ?? null;
   // Кандидаты — тем же правилом, что у выбора шага и старта (`runCharacters`); `run` — анализ и
   // сущности на ключах его героев, когда в контексте оценки сохранённого мира нет (старт хода).
   const candidates = runCharacters(run);
@@ -1073,7 +1086,7 @@ export function worldPipelineUsd(
         worldStepUsd(
           calls.page,
           calls.review,
-          pageInput(context, candidate, quotes, whole),
+          pageInput(context, candidate, quotes, whole, null, seo),
           extraInputTokens,
         ),
       )
@@ -1119,7 +1132,7 @@ export function worldPipelineUsd(
     const step = worldStepUsd(
       calls.page,
       calls.review,
-      placeInput(context, place, quotes, whole),
+      placeInput(context, place, quotes, whole, null, seo),
       extraInputTokens,
     );
     usd = usd.add(step.mul(places));
@@ -1151,7 +1164,7 @@ export function worldPipelineUsd(
     const step = worldStepUsd(
       calls.page,
       calls.review,
-      objectInput(objectContext, type, entry, quotes, whole),
+      objectInput(objectContext, type, entry, quotes, whole, null, seo),
       extraInputTokens,
     );
     usd = usd.add(step.mul(count));

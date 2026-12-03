@@ -4,6 +4,7 @@ import {
   BookSummarySectionsService,
   SectionWriteGuard,
 } from '../../book-summary/book-summary-sections.service';
+import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { runGate, SummaryWriteFields } from './summary-write.fields';
 
@@ -93,6 +94,14 @@ describe('SummaryWriteFields.settle', () => {
       prisma as unknown as PrismaService,
       {} as BookSummaryService,
       sections as unknown as BookSummarySectionsService,
+      // Ключей у версии нет: сводки нет, пересчёт ядра - пустой (`F09-5`).
+      {
+        draftCoverage: jest.fn().mockResolvedValue(null),
+        refreshQuietly: jest.fn().mockResolvedValue(undefined),
+        quietly: jest.fn(async (_what: string, run: () => Promise<unknown>) => {
+          await run();
+        }),
+      } as unknown as SeoUsageService,
     );
     return { fields, sections, calls, tx, decided: () => decided };
   }

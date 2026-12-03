@@ -41,6 +41,7 @@ export const SEO_LEXICON_EN: SeoLexicon = {
     'quote',
     'quotes',
   ],
+  analysisIntent: ['analysis', 'essay*'],
   quote: ['quote', 'quotes'],
   question: [
     'why',

@@ -6,7 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { WorldMentionsSchedulerService } from '../src/modules/book-world/world-mentions-scheduler.service';
-import { SEO_CORE_MAX_KEYWORDS, SeoCoreService } from '../src/modules/seo-core/seo-core.service';
+import { SEO_CORE_MAX_KEYWORDS } from '../src/modules/seo-core/seo-core.limits';
+import { SeoCoreService } from '../src/modules/seo-core/seo-core.service';
+import { SeoUsageService } from '../src/modules/seo-core/seo-usage.service';
+import { LLM_BUDGET_ID } from '../src/modules/llm/llm-budget.service';
 import {
   addSeoRunProviderCost,
   persistSeoRun,
@@ -207,6 +210,85 @@ describe('SEO core e2e (F09-1)', () => {
     }
     const state = await auth(http().get(drafts)).expect(200);
     expect(state.body).toEqual({ draft: null });
+  });
+
+  // F09-5 (хвост ревью F09-3, books-tests): успешный старт хода на поддельном ключе OpenRouter —
+  // 202, ход `building` с шагами по порядку, своя операция и задача в очереди. Сеть подменена:
+  // оценке нужен только список моделей, модель на старте не зовётся (исполнитель здесь не крутится).
+  it('the SEO core run starts on a fake OpenRouter key: 202, a building run with its operation and task', async () => {
+    const versionId = await version();
+    const drafts = `/admin/versions/${versionId}/drafts/seo_core_write`;
+    const priced = (id: string) => ({
+      id,
+      name: id,
+      pricing: { prompt: '0.000001', completion: '0.000002' },
+      supported_parameters: ['structured_outputs'],
+      context_length: 400_000,
+    });
+    const models = {
+      data: ['z-ai/glm-5.3', 'qwen/qwen3.7-plus', 'openai/gpt-5.6-terra'].map(priced),
+    };
+    const chatCalls: string[] = [];
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url) => {
+      const href = url instanceof Request ? url.url : String(url);
+      if (href.endsWith('/models')) return Promise.resolve(Response.json(models));
+      chatCalls.push(href);
+      return Promise.reject(new Error(`unexpected fetch ${href}`));
+    });
+    const budget = await db.llmBudget.findUnique({ where: { id: LLM_BUDGET_ID } });
+    const previousKey = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = 'sk-or-e2e-fake-key';
+    try {
+      await db.llmBudget.upsert({
+        where: { id: LLM_BUDGET_ID },
+        create: { id: LLM_BUDGET_ID, ceilingUsd: 100, reservedUsd: 0, spentUsd: 0 },
+        update: { ceilingUsd: 100, reservedUsd: 0, spentUsd: 0 },
+      });
+      const res = await auth(http().post(drafts)).send({}).expect(202);
+      const run = res.body as {
+        id: string;
+        bookVersionId: string;
+        status: string;
+        steps: Array<{ name: string; status: string; count: number | null }>;
+        operation: { id: string };
+      };
+      expect(run).toMatchObject({ bookVersionId: versionId, status: 'building' });
+      expect(run.steps.map((s) => [s.name, s.status, s.count])).toEqual(
+        ['seed', 'expand', 'clean', 'volume', 'classify', 'write'].map((n) => [n, 'pending', null]),
+      );
+      // Ход создан в базе под своей операцией, задача исполнителя поставлена в очередь.
+      const row = await db.contentDraft.findUniqueOrThrow({ where: { id: run.id } });
+      expect(row).toMatchObject({ kind: 'seo_core_write', status: 'building' });
+      expect(row.operationId).toBe(run.operation.id);
+      const tasks = await db.llmTask.findMany({ where: { operationId: run.operation.id } });
+      expect(tasks.map((t) => t.status)).toEqual(['pending']);
+      // Чтение хода отдаёт тот же ход; модель на старте не вызывалась.
+      const state = await auth(http().get(drafts)).expect(200);
+      expect((state.body as { draft: { id: string } | null }).draft?.id).toBe(run.id);
+      expect(chatCalls).toEqual([]);
+      await db.llmTask.updateMany({
+        where: { operationId: run.operation.id, status: { in: ['pending', 'running'] } },
+        data: { status: 'cancelled' },
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      // Окружение и бюджет — как до теста: ключа не было — его нет (а не пустая строка),
+      // строки бюджета не было — созданная тестом удаляется.
+      if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = previousKey;
+      if (!budget) {
+        await db.llmBudget.deleteMany({ where: { id: LLM_BUDGET_ID } });
+      } else {
+        await db.llmBudget.update({
+          where: { id: LLM_BUDGET_ID },
+          data: {
+            ceilingUsd: budget.ceilingUsd,
+            reservedUsd: budget.reservedUsd,
+            spentUsd: budget.spentUsd,
+          },
+        });
+      }
+    }
   });
 
   // L-019 (решение `F09 | F09-3` Q10): потолок ядра читается под замком. Пока другая транзакция
@@ -861,6 +943,100 @@ describe('SEO core e2e (F09-1)', () => {
       select: { target: true, worldEntityId: true },
     });
     expect(rows.map((r) => r.worldEntityId)).toEqual([null, null]);
+  });
+
+  // F09-5 круг 2 (S8): отметка покрытия на настоящей базе. Строка вне разделов с текстом (`main_meta`,
+  // перенесённая PATCH в `main_faq`) и строка удалённой сущности (`worldEntityId` снят `SetNull`)
+  // получают SQL NULL, а не JSON `null`; строка пересказа — отметку по принятому тексту.
+  it('usage on the real base: SQL NULL outside text sections and for a deleted entity, the accepted summary marks its keys', async () => {
+    const versionId = await version();
+    const usage = app.get(SeoUsageService);
+    const core = await db.seoCore.create({ data: { bookVersionId: versionId } });
+    const stolz = await db.bookWorldEntity.findUniqueOrThrow({
+      where: { bookVersionId_key: { bookVersionId: versionId, key: 'stolz' } },
+      select: { id: true },
+    });
+    const stale = { found: true, exact: 1, primary: true, checkedAt: '2026-01-01T00:00:00.000Z' };
+    const row = (
+      phrase: string,
+      target: 'main_meta' | 'summary' | 'world_entity',
+      extra: Partial<Prisma.SeoKeywordUncheckedCreateInput> = {},
+    ) =>
+      db.seoKeyword.create({
+        data: {
+          coreId: core.id,
+          phrase,
+          normalized: phrase,
+          target,
+          intent: 'plot',
+          origin: 'manual',
+          usage: stale,
+          ...extra,
+        },
+        select: { id: true },
+      });
+    const meta = await row('oblomov', 'main_meta');
+    const moved = await row('oblomov dressing gown', 'summary');
+    const sofa = await row('oblomov sofa', 'summary', { usage: Prisma.DbNull });
+    const absent = await row('stolz', 'summary', { usage: Prisma.DbNull });
+    const orphan = await row('andrei stolz', 'world_entity', { worldEntityId: stolz.id });
+    await db.bookWorldEntity.delete({ where: { id: stolz.id } });
+    await db.bookSummary.create({
+      data: { bookVersionId: versionId, summary: '<p>Oblomov lies on his sofa all day.</p>' },
+    });
+    const cleared = [meta.id, moved.id, orphan.id];
+
+    /** id строк, у которых `usage` — SQL NULL (а не JSON `null`). */
+    const sqlNull = async (ids: string[]) =>
+      (
+        await db.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "SeoKeyword" WHERE "id" IN (${Prisma.join(ids)}) AND "usage" IS NULL`
+      )
+        .map((r) => r.id)
+        .sort();
+    const usageOf = async (id: string) =>
+      (await db.seoKeyword.findUniqueOrThrow({ where: { id }, select: { usage: true } })).usage;
+    const expectMarks = async () => {
+      expect(await sqlNull(cleared)).toEqual([...cleared].sort());
+      expect(
+        await db.seoKeyword.count({
+          where: { id: { in: cleared }, usage: { equals: Prisma.DbNull } },
+        }),
+      ).toBe(3);
+      expect(
+        await db.seoKeyword.count({
+          where: { id: { in: cleared }, usage: { equals: Prisma.JsonNull } },
+        }),
+      ).toBe(0);
+      expect(await usageOf(sofa.id)).toEqual({
+        found: true,
+        exact: 0,
+        primary: true,
+        checkedAt: expect.any(String) as unknown,
+      });
+      expect(await usageOf(absent.id)).toMatchObject({ found: false, exact: 0, primary: true });
+      expect(await db.seoKeyword.findUniqueOrThrow({ where: { id: orphan.id } })).toMatchObject({
+        target: 'world_entity',
+        worldEntityId: null,
+      });
+    };
+
+    // путь ручки: PATCH переносит строку в `main_faq`, пересчёт всех разделов идёт после записи
+    await auth(http().patch(`/admin/seo-keywords/${moved.id}`))
+      .send({ target: 'main_faq' })
+      .expect(200);
+    await expectMarks();
+
+    // тот же пересчёт без обёртки сбоя: ошибка базы здесь не глушится в лог
+    await db.seoKeyword.updateMany({ where: { id: { in: cleared } }, data: { usage: stale } });
+    expect(await sqlNull(cleared)).toEqual([]);
+    await usage.refreshAll(versionId);
+    await expectMarks();
+
+    // пересчёт одного раздела мира без ключей у живых сущностей тоже снимает отметку удалённой
+    await db.seoKeyword.update({ where: { id: orphan.id }, data: { usage: stale } });
+    await usage.refresh(versionId, 'world_entity');
+    expect(await sqlNull([orphan.id])).toEqual([orphan.id]);
   });
 
   it('public answers of the version carry no SEO core field', async () => {

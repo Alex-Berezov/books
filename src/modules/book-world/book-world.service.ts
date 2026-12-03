@@ -92,6 +92,7 @@ import { worldObjectCards } from './world-object-cards';
 import { WorldGeoPass, WorldGeoService } from './world-geo.service';
 import { acceptedWorldImage } from './world-image-public';
 import { WorldMapService } from './world-map.service';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { bookMapPoints, placeMapPoint } from './world-map';
 import {
   checkWorldPair,
@@ -174,6 +175,7 @@ export class BookWorldService {
     private readonly moderatorRoles: ModeratorRolesService,
     private readonly geo: WorldGeoService,
     private readonly worldMap: WorldMapService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /**
@@ -326,6 +328,12 @@ export class BookWorldService {
     // Точки мест — после транзакции (решение арбитра `F08 | F08-12` Q2): запрос к Wikidata не держит
     // замок мира, отказ Wikidata запись не валит.
     await this.geo.refresh(bookVersionId, language, placeKeys(planned));
+    // Импорт меняет тексты своих сущностей: отметка `usage` - ключей только записанных импортом
+    // (одной транзакцией на все), а не всех сущностей версии.
+    const importedKeys = planned.map((p) => p.merged.key);
+    if (importedKeys.length > 0) {
+      await this.seoUsage.refreshQuietly(bookVersionId, 'world_entity', importedKeys);
+    }
     // Три независимых чтения - вместе (`F08-13b-3`), а не по очереди.
     const [alternates, places, objectCards] = await Promise.all([
       worldAlternates(this.prisma, bookVersionId),
@@ -429,6 +437,9 @@ export class BookWorldService {
       fresh && fresh.updatedAt.getTime() === saved.row.updatedAt.getTime()
         ? { ...saved.row, geo: fresh.geo }
         : saved.row;
+    // Ручное сохранение: отметка `usage` ключей сущности. Запись хода мира (`within`) ведёт учёт
+    // сама (`WorldWriteFields`) - вместе со сводкой черновика, второй пересчёт не нужен.
+    if (!within) await this.seoUsage.refreshQuietly(bookVersionId, 'world_entity', [key]);
     return {
       entity: { ...toEntityDto(row), editor: entityEditorOf(row, saved.pending) },
       hasCore: saved.planned.core.hasCore,
@@ -485,6 +496,9 @@ export class BookWorldService {
       // Совместное присутствие соседей ссылается на удалённую (Q3).
       await markWorldMentionsDirty(tx, bookVersionId);
     });
+    // Строки ключей удалённой сущности остались без страницы (`worldEntityId` снят `SetNull`):
+    // пересчёт раздела без ключей снимает их отметку `usage` (решение `F09 | F09-5 круг 1` S8).
+    await this.seoUsage.refreshQuietly(bookVersionId, 'world_entity');
   }
 
   /**

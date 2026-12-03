@@ -11,6 +11,7 @@ import { BOOK_ANALYSIS_TX_OPTIONS, lockBookAnalysis } from '../../book-analysis/
 import { moneyUsd } from '../../llm/dto/llm-money';
 import { LlmBudgetService } from '../../llm/llm-budget.service';
 import { LlmService } from '../../llm/llm.service';
+import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { toOperationDto } from '../../llm-worker/llm-operation.mapper';
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { httpCode, llmTaskConflict } from '../../llm-worker/llm-worker.errors';
@@ -375,6 +376,24 @@ export class AnalysisWriteService {
     }
     const skipped = new Set<number>();
     const reasons: AnalysisAcceptAllSkippedDto[] = [];
+    let wrote = false;
+    try {
+      await this.acceptEach(id, row, skipped, reasons, () => (wrote = true));
+    } finally {
+      // Сводка хода и пересчёт ядра - один раз на проход, и при обрыве - по уже записанному.
+      if (wrote) await this.fields.noteSeo(row, analysisReadyGate);
+    }
+    return { ...(await this.get(id)), skipped: reasons };
+  }
+
+  /** Проход «Accept all» по одному; `onWrite` - пункт записан в анализ. */
+  private async acceptEach(
+    id: string,
+    row: ContentDraft,
+    skipped: Set<number>,
+    reasons: AnalysisAcceptAllSkippedDto[],
+    onWrite: () => void,
+  ): Promise<void> {
     await acceptInTurn(
       async (accepted) => {
         const next = readAnalysisData((await this.row(id)).data)
@@ -391,7 +410,8 @@ export class AnalysisWriteService {
       },
       async (index) => {
         try {
-          await this.fields.accept(row, index);
+          await this.fields.accept(row, index, undefined, false);
+          onWrite();
           return true;
         } catch (error) {
           if (!(error instanceof ConflictException)) throw error;
@@ -417,7 +437,6 @@ export class AnalysisWriteService {
       },
       { anyHttp: true },
     );
-    return { ...(await this.get(id)), skipped: reasons };
   }
 
   private async row(id: string): Promise<ContentDraft> {
@@ -483,6 +502,8 @@ export class AnalysisWriteService {
     const calls = await analysisEstimators(this.llm);
     const context = await this.drafts.draftContext(versionId, version);
     const state = await this.fields.state(this.prisma, versionId);
+    // SEO-ключи раздела входят в запросы шагов 1-4 - и в оценку (`F09-5`).
+    const seo = await keywordsForTarget(this.prisma, versionId, 'analysis');
     const upperBound = context.dossier === null || context.glossaryLine !== null;
     const extra = upperBound ? await contextUpperChars(this.llm) : 0;
     const usd = analysisPipelineUsd(
@@ -497,6 +518,7 @@ export class AnalysisWriteService {
         merged: {},
         chapters,
         otherKeys: '',
+        seo,
       },
       extra,
     );

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ContentDraft, LlmOperation, LlmTask, Prisma } from '@prisma/client';
 import { PartContext } from '../draft-quality/draft-context';
+import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RICH_HTML_MAX_LENGTH } from '../../../shared/validators/rich-html.decorator';
 import { lockSummary } from '../../book-summary/book-summary-lock';
@@ -527,7 +528,9 @@ export class SummaryWriteHandler {
           select: { data: true },
         })
       : null;
-    return { language: row.language, dossier, glossary: glossary?.data ?? null };
+    // Ключи SEO пересказа - один раз на шаг, а не на каждый запрос части (`F09-5`, `tech.md` §6).
+    const seo = await keywordsForTarget(this.prisma, row.bookVersionId, 'summary');
+    return { language: row.language, dossier, glossary: glossary?.data ?? null, seo };
   }
 
   /**

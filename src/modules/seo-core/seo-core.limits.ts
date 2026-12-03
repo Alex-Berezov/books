@@ -9,3 +9,6 @@ export const SEO_CORE_LIMITS = {
   entityKey: 120,
   bulkIds: 500,
 } as const;
+
+/** Потолок строк ядра одной версии: выборки собираются в память целиком. */
+export const SEO_CORE_MAX_KEYWORDS = 5000;

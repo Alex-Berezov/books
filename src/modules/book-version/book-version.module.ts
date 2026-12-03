@@ -12,6 +12,7 @@ import { RightsLawyerModule } from '../rights-lawyer/rights-lawyer.module';
 import { TaxonomyIndexabilityModule } from '../seo/indexability/taxonomy-indexability.module';
 import { AdminAuditModule } from '../../shared/admin-audit/admin-audit.module';
 import { AuthorModule } from '../author/author.module';
+import { SeoCoreModule } from '../seo-core/seo-core.module';
 
 @Module({
   imports: [
@@ -27,6 +28,9 @@ import { AuthorModule } from '../author/author.module';
     // LEGACY-006: резолвинг authorId по имени живёт в AuthorService — модуль-лист,
     // поэтому кольца с RightsIntakeModule не возникает.
     AuthorModule,
+    // F09-5 (S9): пересчёт покрытия ключей описания. Модуль-лист: сам ничего не импортирует,
+    // кольца нет.
+    SeoCoreModule,
   ],
   controllers: [BookVersionController],
   providers: [BookVersionService, PublicationGateService],

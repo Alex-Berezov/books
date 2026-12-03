@@ -12,6 +12,7 @@ import type { BookAnalysisService } from '../../book-analysis/book-analysis.serv
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { AnalysisWriteFields, afterOwnWrite, applyPlan, planStep } from './analysis-write.fields';
 import { remarksOfTarget, StepRecord, withStep } from './analysis-write.handler';
+import type { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { quotePrint } from './analysis-write.steps';
 
 /**
@@ -81,6 +82,7 @@ describe('AnalysisWriteFields.ownership', () => {
     const fields = new AnalysisWriteFields(
       tx as unknown as PrismaService,
       {} as unknown as BookAnalysisService,
+      {} as unknown as SeoUsageService,
     );
     return (await fields.ownership(tx as never, 'v1')).owns;
   };

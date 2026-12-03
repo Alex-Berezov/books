@@ -18,6 +18,7 @@ import { RightsLawyerReviewService } from '../rights-lawyer/rights-lawyer-review
 import { SlugRedirectService } from '../slug-redirect/slug-redirect.service';
 import { TaxonomyIndexabilityService } from '../seo/indexability/taxonomy-indexability.service';
 import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service';
+import type { SeoUsageService } from '../seo-core/seo-usage.service';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import {
   Language,
@@ -258,6 +259,8 @@ describe('BookVersionService', () => {
   // LEGACY-412: дашборд зовёт ту же проекцию, что и ручка профиля (`RightsProfileService.getById`),
   // а не собирает профиль сам — сырых `prisma.rightsProfile.findUnique` в дашборде больше нет.
   let rightsProfileService: { getById: jest.Mock };
+  // F09-5 (S9): пересчёт покрытия ключей описания после сохранения версии.
+  let seoUsage: { refreshQuietly: jest.Mock; refreshAllQuietly: jest.Mock };
 
   beforeEach(() => {
     prisma = createPrismaStub();
@@ -379,6 +382,10 @@ describe('BookVersionService', () => {
       releaseBookSlug: jest.fn().mockResolvedValue(undefined),
     };
     rightsProfileService = { getById: jest.fn().mockResolvedValue(null) };
+    seoUsage = {
+      refreshQuietly: jest.fn().mockResolvedValue(undefined),
+      refreshAllQuietly: jest.fn().mockResolvedValue(undefined),
+    };
     service = new BookVersionService(
       prisma as unknown as PrismaService,
       gateService as unknown as PublicationGateService,
@@ -396,6 +403,7 @@ describe('BookVersionService', () => {
       clearanceLock.service,
       authorService as unknown as AuthorService,
       rightsProfileService as unknown as RightsProfileService,
+      seoUsage as unknown as SeoUsageService,
       new TerritoryRegionAggregationService(),
     );
   });
@@ -1277,6 +1285,85 @@ describe('BookVersionService', () => {
     expect(updateArgs.where).toEqual({ id: 'v1', status: 'draft' });
   });
 
+  /**
+   * F09-5 (решение `F09 | F09-5 круг 1` S9): отметка `usage` ключей `main_description` считается по
+   * принятому описанию — после коммита правки и только когда описание сменилось.
+   */
+  describe('SEO usage of the description (S9)', () => {
+    const stored = {
+      id: 'v1',
+      status: 'published',
+      description: '<p>Роман</p>',
+      coverImageUrl: 'https://cdn.example.com/cover.jpg',
+      seoId: null,
+      title: 'Роман',
+      author: 'Автор',
+      alternativeTitles: ['Другое'],
+    } as unknown as BookVersion;
+
+    beforeEach(() => {
+      (prisma.bookVersion.findUnique as jest.Mock).mockResolvedValue(stored);
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1' } as BookVersion);
+    });
+
+    it('a changed description refreshes once, after the transaction committed', async () => {
+      const events: string[] = [];
+      const run = clearanceLock.service.runInLockedClearance.bind(clearanceLock.service);
+      jest.spyOn(clearanceLock.service, 'runInLockedClearance').mockImplementationOnce((async (
+        id: string,
+        fn: (tx: unknown) => Promise<unknown>,
+      ) => {
+        const result: unknown = await run(id, fn as never);
+        events.push('commit');
+        return result;
+      }) as never);
+      seoUsage.refreshQuietly.mockImplementation(() => {
+        events.push('refresh');
+        return Promise.resolve();
+      });
+
+      await service.update('v1', { description: '<p>Другой текст</p>' });
+
+      expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(1);
+      expect(seoUsage.refreshQuietly).toHaveBeenCalledWith('v1', 'main_description');
+      expect(events).toEqual(['commit', 'refresh']);
+    });
+
+    it.each([
+      ['the same description', { description: '<p>Роман</p>' }],
+      ['the same names', { title: 'Роман', author: 'Автор', alternativeTitles: ['Другое'] }],
+      ['no description and no names in the edit', { isFree: true }],
+    ])('%s - no refresh', async (_, dto) => {
+      await service.update('v1', dto);
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
+      expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(0);
+      expect(seoUsage.refreshAllQuietly).toHaveBeenCalledTimes(0);
+    });
+
+    // Решение `F09 | F09-5 круг 7`: слова названия и автора в «найден» — пересчёт всех разделов.
+    it.each([
+      ['title', { title: 'Новое название' }],
+      ['author', { author: 'Другой автор' }],
+      ['alternative titles', { alternativeTitles: ['Третье'] }],
+      ['title and description', { title: 'Новое', description: '<p>Другой текст</p>' }],
+    ])('a changed %s refreshes every section once', async (_, dto) => {
+      await service.update('v1', dto);
+      expect(seoUsage.refreshAllQuietly).toHaveBeenCalledTimes(1);
+      expect(seoUsage.refreshAllQuietly).toHaveBeenCalledWith('v1');
+      expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(0);
+    });
+
+    it('a write that failed refreshes nothing', async () => {
+      (prisma.bookVersion.update as jest.Mock).mockRejectedValue(
+        Object.assign(new Error('Record to update not found'), { code: 'P2025' }),
+      );
+      await expect(
+        service.update('v1', { description: '<p>Другой текст</p>' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(0);
+    });
+  });
+
   it('answers 400, not 500, when the version was published mid-edit', async () => {
     (prisma.bookVersion.findUnique as jest.Mock).mockResolvedValue({
       id: 'v1',
@@ -1834,6 +1921,7 @@ describe('BookVersionService', () => {
         clearanceLock.service,
         authorService as unknown as AuthorService,
         rightsProfileService as unknown as RightsProfileService,
+        seoUsage as unknown as SeoUsageService,
         new TerritoryRegionAggregationService(),
         {
           // Отказ **однократный**: иначе тест проходил бы и при широком обработчике —

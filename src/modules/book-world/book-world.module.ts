@@ -13,6 +13,7 @@ import { WorldGeoService } from './world-geo.service';
 import { WorldMapService } from './world-map.service';
 import { OsmTileClient } from './osm-tile.client';
 import { StorageModule } from '../../shared/storage/storage.module';
+import { SeoCoreModule } from '../seo-core/seo-core.module';
 
 /**
  * Мир книги (F08). `BookWorldService` экспортируется для хода «Write World» (`F08-4`);
@@ -26,8 +27,9 @@ import { StorageModule } from '../../shared/storage/storage.module';
  */
 @Module({
   // Реестр глобальный; его импорт — для изолированной сборки модуля в тестах, как у остальных
-  // таймеров. Хранилище — тайлы литературной карты (`WorldMapService`).
-  imports: [BackgroundJobsRegistryModule, RateLimitModule, StorageModule],
+  // таймеров. Хранилище — тайлы литературной карты (`WorldMapService`). SEO-ядро — отметка
+  // покрытия ключей после ручного сохранения (`SeoUsageService`, `F09-5`).
+  imports: [BackgroundJobsRegistryModule, RateLimitModule, StorageModule, SeoCoreModule],
   controllers: [BookWorldController, WorldStatsController],
   providers: [
     BookWorldService,

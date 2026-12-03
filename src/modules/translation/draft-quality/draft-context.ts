@@ -1,4 +1,5 @@
 import { Language } from '@prisma/client';
+import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { nameEntriesOf, NameEntry } from '../check/mechanical-check';
 
 /** Досье и глоссарий хода пересказа и анализа - общее для обоих (`T178`). */
@@ -8,6 +9,11 @@ export interface PartContext {
   language: Language;
   dossier: unknown;
   glossary: unknown;
+  /**
+   * Ключи SEO раздела хода (`F09-5`, `tech.md` §6): читаются один раз на шаг; нет ядра или поле не
+   * задано - `null`/нет поля, промпт прежний.
+   */
+  seo?: SeoPromptKeywords | null;
 }
 
 interface DossierLike {

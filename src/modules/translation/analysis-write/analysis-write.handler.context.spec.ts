@@ -27,6 +27,8 @@ describe('AnalysisWriteHandler.contextOf - original titles (T182)', () => {
         findMany: jest.fn().mockResolvedValue(versions),
       },
       bookGlossary: { findUnique: jest.fn() },
+      // SEO-ядро версии (`F09-5`): по умолчанию строк нет - ключей нет.
+      seoKeyword: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const fields = { state: jest.fn().mockResolvedValue({ stored: {} }) };
     const handler = new AnalysisWriteHandler(
@@ -86,5 +88,22 @@ describe('AnalysisWriteHandler.contextOf - original titles (T182)', () => {
     );
     const context = await handler.contextOf(row, {}, emptyAnalysisData({}, {}));
     expect(context.originalTitles).toEqual(['The Sound and the Fury']);
+  });
+
+  it('SEO keywords of the analysis section: read once per step context, none - null (F09-5)', async () => {
+    const none = handlerWith({ title: 'T', author: 'A', originalTitle: null }, []);
+    expect((await none.handler.contextOf(row, {}, emptyAnalysisData({}, {}))).seo).toBeNull();
+
+    const { handler, db } = handlerWith({ title: 'T', author: 'A', originalTitle: null }, []);
+    db.seoKeyword.findMany.mockResolvedValue([
+      { id: 'b', phrase: 'second', volume: 10, tier: null },
+      { id: 'a', phrase: 'first', volume: 50, tier: null },
+    ]);
+    const context = await handler.contextOf(row, {}, emptyAnalysisData({}, {}));
+    expect(context.seo).toEqual({ primary: ['first', 'second'], secondary: [] });
+    expect(db.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+    expect(db.seoKeyword.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { core: { bookVersionId: 'v1' }, target: 'analysis' } }),
+    );
   });
 });

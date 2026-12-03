@@ -76,6 +76,7 @@ import {
   CreateFromRunRejectedError,
 } from './create-from-run';
 import { stampWorldFirstPublished } from '../book-world/world-public';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 
 interface BookWithRights {
   id: string;
@@ -216,6 +217,10 @@ export class BookVersionService {
     // (`RightsProfileService.getById` → `mapToDetail`), а не собирает её заново сырой
     // выборкой Prisma — два независимых пути молча расходились составом полей.
     private rightsProfileService: RightsProfileService,
+    // F09-5 (решение `F09 | F09-5 круг 1` S9): отметка покрытия ключей `main_description` после
+    // сохранения описания. Обязателен по той же причине, что журнал и история слагов: необязательный
+    // означал бы «отметка иногда не пересчитывается» молча.
+    private seoUsage: SeoUsageService,
     private regionAggregationService?: TerritoryRegionAggregationService,
     // Optional so existing direct instantiations in unit tests keep working; a
     // missing counter only means the taxonomy state is refreshed by the admin
@@ -1135,6 +1140,12 @@ export class BookVersionService {
       (k) => k !== 'seoMetaTitle' && k !== 'seoMetaDescription' && k !== 'language',
     );
 
+    // Описание сменилось — ставится в транзакции по прочитанной под замком строке, пересчёт идёт
+    // после коммита: до него отдельная транзакция пересчёта видела бы прежнее описание.
+    let descriptionChanged = false;
+    // Название, альтернативные названия или автор сменились — «найден» у всех разделов ядра считается
+    // иначе (слова названия маркером не считаются, решение `F09 | F09-5 круг 7`): пересчёт всех.
+    let namesChanged = false;
     try {
       const updated = await this.clearanceLock.runInLockedClearance(id, async (tx) => {
         // Одно чтение строки на всю правку, и оно внутри транзакции: снаружи между проверкой
@@ -1167,6 +1178,8 @@ export class BookVersionService {
             seoId: true,
             description: true,
             coverImageUrl: true,
+            title: true,
+            alternativeTitles: true,
           },
         });
         if (!current) throw new NotFoundException('BookVersion not found');
@@ -1288,6 +1301,14 @@ export class BookVersionService {
           include: { seo: true },
         });
 
+        descriptionChanged =
+          dto.description !== undefined && dto.description !== current.description;
+        namesChanged =
+          (dto.title !== undefined && dto.title !== current.title) ||
+          (dto.author !== undefined && dto.author !== current.author) ||
+          (dto.alternativeTitles !== undefined &&
+            JSON.stringify(dto.alternativeTitles) !== JSON.stringify(current.alternativeTitles));
+
         // Phase 8: Stale detection - skip if only SEO fields changed
         if (hasNonSeoFields) {
           await this.rightsContentHashService.checkVersionStaleness(
@@ -1302,6 +1323,9 @@ export class BookVersionService {
         return updated;
       });
 
+      // Сбой пересчёта сохранённое описание не отменяет: `refreshQuietly` пишет его в лог.
+      if (namesChanged) await this.seoUsage.refreshAllQuietly(id);
+      else if (descriptionChanged) await this.seoUsage.refreshQuietly(id, 'main_description');
       return updated;
     } catch (e: unknown) {
       const unique = bookVersionUniqueViolation(e);

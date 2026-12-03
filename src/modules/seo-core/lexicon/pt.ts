@@ -50,6 +50,7 @@ export const SEO_LEXICON_PT: SeoLexicon = {
     'citaç*',
     'citac*',
   ],
+  analysisIntent: ['análise*', 'analise*', 'redação', 'redacao'],
   quote: ['frases', 'citaç*', 'citac*'],
   question: [
     'por que',

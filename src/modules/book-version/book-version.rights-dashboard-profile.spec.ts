@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { NotFoundException } from '@nestjs/common';
+import type { SeoUsageService } from '../seo-core/seo-usage.service';
 import { BookVersionService } from './book-version.service';
 import { PublicationGateService } from './publication-gate.service';
 import { RightsContentHashService } from '../rights-intake/rights-content-hash.service';
@@ -101,6 +102,7 @@ const buildRightsDashboardService = (
     {} as unknown as RightsClearanceLockService,
     {} as unknown as AuthorService,
     { getById } as unknown as RightsProfileService,
+    {} as unknown as SeoUsageService,
     new TerritoryRegionAggregationService(),
   );
 

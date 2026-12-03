@@ -950,6 +950,8 @@ export function stepInput(
         redo,
         regen,
         originalLanguage: context.originalLanguage ?? '',
+        // Внешний шаг пишет без ключей (решение арбитра `F09 | F09-5`).
+        seo: step === EXTERNAL_STEP ? null : (context.seo ?? null),
       }),
     review: (draft) =>
       stepReviewRequest({

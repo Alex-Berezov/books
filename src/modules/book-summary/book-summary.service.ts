@@ -11,6 +11,7 @@ import { UpdateBookSummaryDto } from './dto/update-book-summary.dto';
 import { UpdateBookSummaryBriefDto } from './dto/update-book-summary-brief.dto';
 import { richHtmlText } from '../../shared/sanitize/rich-html-text';
 import { isVersionGoneError, withSummaryLock, writeUnderSummaryLock } from './book-summary-lock';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 // Одна строка на версию и для чтения, и для записи, пока старые дубли `LEGACY-420` не вычищены.
 const CURRENT_SUMMARY_ORDER: Prisma.BookSummaryOrderByWithRelationInput[] = [
   { updatedAt: 'desc' },
@@ -36,6 +37,7 @@ export class BookSummaryService {
   constructor(
     private prisma: PrismaService,
     private readonly moderatorRoles: ModeratorRolesService,
+    private readonly seo: SeoUsageService,
   ) {}
 
   /**
@@ -79,14 +81,17 @@ export class BookSummaryService {
     const version = await this.prisma.bookVersion.findUnique({ where: { id: bookVersionId } });
     if (!version) throw new NotFoundException('BookVersion not found');
 
+    let saved: Awaited<ReturnType<typeof writeFull>>;
     try {
-      return await withSummaryLock(this.prisma, bookVersionId, (tx) =>
+      saved = await withSummaryLock(this.prisma, bookVersionId, (tx) =>
         writeFull(tx, bookVersionId, dto, expected),
       );
     } catch (e: unknown) {
       if (isVersionGoneError(e)) throw new NotFoundException('BookVersion not found');
       throw e;
     }
+    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    return saved;
   }
 
   /**
@@ -131,11 +136,13 @@ export class BookSummaryService {
     });
     if (!version) throw new NotFoundException('BookVersion not found');
 
-    return writeUnderSummaryLock(this.prisma, bookVersionId, async (tx) => {
+    const saved = await writeUnderSummaryLock(this.prisma, bookVersionId, async (tx) => {
       const row = await writeBrief(tx, bookVersionId, dto.brief, expectedUpdatedAt);
       if (row === null) throw new ConflictException('Save the full summary first');
       return row;
     });
+    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    return saved;
   }
 }
 

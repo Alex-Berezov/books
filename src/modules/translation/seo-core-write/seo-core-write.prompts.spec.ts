@@ -1,5 +1,5 @@
 import {
-  F09_3_CLASSIFY_MESSAGES,
+  SEO_CLASSIFY_MESSAGES,
   GOLDEN_CLASSIFY_INPUT,
 } from './seo-core-write.prompts.spec-fixtures';
 import { SeoTarget } from '@prisma/client';
@@ -14,7 +14,12 @@ import {
   SEO_CORE_WRITE_TASK_KIND,
   SEO_EXPAND_MAX,
 } from './seo-core-write.constants';
-import { SEO_MODEL_TARGETS, seoClassifyRequest, seoExpandRequest } from './seo-core-write.prompts';
+import {
+  MINOR_CHARACTER_RULE,
+  SEO_MODEL_TARGETS,
+  seoClassifyRequest,
+  seoExpandRequest,
+} from './seo-core-write.prompts';
 
 /**
  * Этапы и промпты хода «Build SEO core» (хвост `F09-3`, решение `F09 | F09-4 круг 1` R2): предел
@@ -110,9 +115,21 @@ describe('seo-core-write stages and prompts (F09-3)', () => {
     expect(user).toContain('other titles: NONE');
   });
 
-  // Решение `F09 | F09-4 круг 5 X1 уточнение`: без подсказок GSC запрос разметки — байт-в-байт F09-3.
-  it('without GSC hints the classification request is exactly the F09-3 one (golden from main)', () => {
-    expect(seoClassifyRequest(GOLDEN_CLASSIFY_INPUT).messages).toEqual(F09_3_CLASSIFY_MESSAGES);
+  // F09-5, хвост живой проверки F09-3: второстепенный герой без своего ключа не привязывается
+  // к главному (тётя Марлоу, невеста Курца, племянник управляющего, «генеральный директор»).
+  it('classification prompt: a minor character without a key gets no key of a main character', () => {
+    const [system] = seoClassifyRequest(GOLDEN_CLASSIFY_INPUT).messages.map((m) => m.content);
+    expect(system).toContain(MINOR_CHARACTER_RULE);
+    expect(MINOR_CHARACTER_RULE).toContain('gets entity "", never the key of the main character');
+    expect(MINOR_CHARACTER_RULE).toContain('a relative, bride, servant or subordinate');
+    expect(MINOR_CHARACTER_RULE).toContain('named only by a post or title');
+    // Правило стоит в описании поля entity, сразу после него — модель читает их вместе.
+    expect(system).toContain(`"" for every other target. ${MINOR_CHARACTER_RULE}intent:`);
+  });
+
+  // Решение `F09 | F09-4 круг 5 X1 уточнение`: без подсказок GSC запрос разметки — байт-в-байт эталон (F09-3 + правило второстепенного героя F09-5).
+  it('without GSC hints the classification request is exactly the golden one (F09-3 + minor character rule)', () => {
+    expect(seoClassifyRequest(GOLDEN_CLASSIFY_INPUT).messages).toEqual(SEO_CLASSIFY_MESSAGES);
   });
 
   it('a GSC hint marks only its query and adds the hint rule once', () => {

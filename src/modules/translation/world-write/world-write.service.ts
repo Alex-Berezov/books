@@ -94,6 +94,7 @@ import {
   worldPipelineUsd,
   worldStepUsd,
 } from './world-write.steps';
+import { worldSeoUpper, worldStepKeywords } from './world-write.seo';
 import { placeStepsUpperBound } from './world-write.places';
 import { dossierStepsUpperBound } from './world-write.dossier-entities';
 
@@ -348,41 +349,47 @@ export class WorldWriteService {
     const reasons: WorldAcceptAllSkippedDto[] = [];
     // Один проход (`F08 | F08-12b` Q3): Wikidata не ответила на одном месте - без запросов до конца.
     const geoPass = new WorldGeoPass();
-    await acceptInTurn(
-      async (accepted) => {
-        const items = readWorldData((await this.row(id)).data).items;
-        const next = items.findIndex(
-          (item, index) =>
-            item.outcome === 'proposed' &&
-            !item.regen &&
-            !accepted.includes(index) &&
-            !skipped.has(index),
-        );
-        return next < 0 ? null : next;
-      },
-      async (index) => {
-        try {
-          await this.fields.accept(row, index, undefined, geoPass);
-          return true;
-        } catch (error) {
-          if (!(error instanceof ConflictException)) throw error;
-          if ((await this.row(id)).status !== 'ready') {
-            throw llmTaskConflict(WORLD_WRITE_NOT_READY, 'The world run is not ready', {
-              skipped: reasons,
-            });
+    // Ключи принятых сущностей: учёт SEO - один раз после прохода (`noteAccepted`), и при обрыве тоже.
+    const acceptedKeys: string[] = [];
+    try {
+      await acceptInTurn(
+        async (accepted) => {
+          const items = readWorldData((await this.row(id)).data).items;
+          const next = items.findIndex(
+            (item, index) =>
+              item.outcome === 'proposed' &&
+              !item.regen &&
+              !accepted.includes(index) &&
+              !skipped.has(index),
+          );
+          return next < 0 ? null : next;
+        },
+        async (index) => {
+          try {
+            acceptedKeys.push(await this.fields.accept(row, index, undefined, geoPass, false));
+            return true;
+          } catch (error) {
+            if (!(error instanceof ConflictException)) throw error;
+            if ((await this.row(id)).status !== 'ready') {
+              throw llmTaskConflict(WORLD_WRITE_NOT_READY, 'The world run is not ready', {
+                skipped: reasons,
+              });
+            }
+            skipped.add(index);
+            const code = httpCode(error);
+            const known = WORLD_ACCEPT_ALL_SKIP_CODES.find((c) => c === code);
+            if (known) reasons.push({ index, code: known });
+            else if (code !== WORLD_ITEM_NOT_PROPOSED) {
+              this.logger.warn(`Accept all of run ${id}: item ${index} skipped with ${code}`);
+            }
+            return false;
           }
-          skipped.add(index);
-          const code = httpCode(error);
-          const known = WORLD_ACCEPT_ALL_SKIP_CODES.find((c) => c === code);
-          if (known) reasons.push({ index, code: known });
-          else if (code !== WORLD_ITEM_NOT_PROPOSED) {
-            this.logger.warn(`Accept all of run ${id}: item ${index} skipped with ${code}`);
-          }
-          return false;
-        }
-      },
-      { anyHttp: true },
-    );
+        },
+        { anyHttp: true },
+      );
+    } finally {
+      if (acceptedKeys.length > 0) await this.fields.noteAccepted(row, acceptedKeys);
+    }
     return { ...(await this.get(id)), skipped: reasons };
   }
 
@@ -448,17 +455,19 @@ export class WorldWriteService {
       if (!entry) continue;
       const context = await this.handler.contextOf(row, dossier.data);
       const book = pageBook(context, entry, null);
+      // Ключи SEO сущности (`F09-5`) - как у шага перегенерации: ТЗ картинки без блока ключей.
+      const seo = await worldStepKeywords(this.prisma, row.bookVersionId, entry.key, spec);
       return type === 'place'
         ? worldStepUsd(
             calls.page,
             calls.review,
-            placeInput(context, entry, new Map(), book, spec),
+            placeInput(context, entry, new Map(), book, spec, seo),
             0,
           )
         : worldStepUsd(
             calls.page,
             calls.review,
-            objectInput(context, type, entry, new Map(), book, spec),
+            objectInput(context, type, entry, new Map(), book, spec, seo),
             0,
           );
     }
@@ -473,10 +482,11 @@ export class WorldWriteService {
         calls.page.maxTokens,
       );
     }
+    const seo = await worldStepKeywords(this.prisma, row.bookVersionId, candidate.key, spec);
     return worldStepUsd(
       calls.page,
       calls.review,
-      pageInput(context, candidate, new Map(), pageBook(context, candidate, null), spec),
+      pageInput(context, candidate, new Map(), pageBook(context, candidate, null), spec, seo),
       0,
     );
   }
@@ -547,6 +557,8 @@ export class WorldWriteService {
     const terms = dossierStepsUpperBound(context.dossier?.data ?? null, version.language, 'term');
     // События (`F08-13b-2`, Q9): кандидатов выбор ещё не назвал - потолок на языке с эталоном события.
     const events = eventStepsUpperBound(version.language);
+    // Ключи SEO сущностей (`F09-5`): самый длинный блок - на входе каждой страницы, оценка сверху.
+    const seo = await worldSeoUpper(this.prisma, versionId);
     const usd = worldPipelineUsd(
       calls,
       {
@@ -565,7 +577,7 @@ export class WorldWriteService {
         knownEvents: events > 0 ? upperKnownEvents() : [],
       },
       extra,
-      { pairs, places, objects, terms, events },
+      { pairs, places, objects, terms, events, seo },
       { analysis, entities: onKeys },
     );
     const lines = contextLimits(context, usd);

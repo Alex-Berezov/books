@@ -344,3 +344,24 @@ describe('the reasons of a regeneration in the run (F07-2b, decision F07 | F07-2
     expect(twice.droppedSources).toEqual(dropped);
   });
 });
+
+describe('the SEO coverage in the run data (F09-5, /fix 1 p.5)', () => {
+  const coverage = {
+    primaryUsed: 1,
+    primaryTotal: 1,
+    keywords: [{ id: 'k1', phrase: 'bells', primary: true, found: true, exact: 1 }],
+    warnings: [],
+  };
+
+  it('a coverage of the right form is read as written and goes back into the json', () => {
+    const data = readAnalysisData({ ...emptyAnalysisData({}, {}), seoCoverage: coverage });
+    expect(data.seoCoverage).toEqual(coverage);
+    expect(analysisDataJson(data)).toMatchObject({ seoCoverage: coverage });
+  });
+
+  it('a record of another form is no coverage: the field is dropped', () => {
+    const data = readAnalysisData({ ...emptyAnalysisData({}, {}), seoCoverage: { keywords: 'x' } });
+    expect(data).not.toHaveProperty('seoCoverage');
+    expect(analysisDataJson(data)).not.toHaveProperty('seoCoverage');
+  });
+});

@@ -436,3 +436,88 @@ describe('regenCurrent: the stored block, an empty one - the proposal (F08-12b, 
     expect(regenCurrent({ type: 'character', short: '' } as never, item)).toBe('Proposed.');
   });
 });
+
+// F09-5 (решение `F09 | F09-5` Q1): шаг страницы берёт ключи SEO своей сущности по её ключу.
+describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)', () => {
+  const garret = {
+    key: 'garret',
+    name: 'Garret',
+    aliases: ['garret'],
+    mentions: { chapters: [1, 2], perChapter: {} },
+  };
+  const data = { ...emptyWorldData(), candidates: [anna], pairs: [], places: [garret] };
+  const run = async (step: number, rows: unknown[], regen: unknown = null) => {
+    const llm = {
+      stageFit: jest.fn().mockResolvedValue({ fits: true }),
+      stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      getStageSetting: jest.fn().mockResolvedValue({}),
+    };
+    const findMany = jest.fn().mockResolvedValue(rows);
+    const handler = worldWriteHandler({ llm, prisma: { seoKeyword: { findMany } } });
+    const inner = handler as unknown as {
+      loop: jest.Mock;
+      produceStep: (...a: unknown[]) => Promise<unknown>;
+    };
+    inner.loop = jest.fn().mockResolvedValue(null);
+    await inner.produceStep(
+      { id: 'd1', bookVersionId: 'v1' },
+      { kind: 'run', operationId: 'op1' },
+      step,
+      context(),
+      data,
+      null,
+      {},
+      regen,
+    );
+    const input = inner.loop.mock.calls[0][2] as {
+      author: (redo: null) => { messages: unknown };
+    };
+    return { findMany, sent: JSON.stringify(input.author(null).messages) };
+  };
+  const keyword = { id: 'k1', phrase: 'garret room meaning', volume: 10, tier: null };
+
+  it.each([
+    [1, 'anna'],
+    [3, 'garret'],
+  ])('step %i asks the keys of %s; with keys the block is in the prompt', async (step, key) => {
+    const { findMany, sent } = await run(step, [keyword]);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          target: 'world_entity',
+          worldEntity: { bookVersionId: 'v1', key },
+        }) as unknown,
+      }),
+    );
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(sent).toContain('<<<SEO_KEYWORDS');
+    expect(sent).toContain('- garret room meaning');
+  });
+
+  it('no keys - no block', async () => {
+    const { sent } = await run(3, []);
+    expect(sent).not.toContain('SEO_KEYWORDS');
+  });
+
+  // F09-5 круг 2: ТЗ картинки - служебное поле, не текст страницы: ключам в нём не место.
+  it.each([
+    [1, 'a hero'],
+    [3, 'a place'],
+  ])(
+    'step %i (%s): regenerating imageBrief - no keys asked, no block, though the entity has keys',
+    async (step) => {
+      const regen = { spec: { block: 'imageBrief', current: null, remark: null }, index: 0 };
+      const { findMany, sent } = await run(step, [keyword], regen);
+      expect(findMany).not.toHaveBeenCalled();
+      expect(sent).not.toContain('SEO_KEYWORDS');
+      expect(sent).not.toContain('garret room meaning');
+    },
+  );
+
+  it('regenerating a text block - the keys of the entity are in the prompt', async () => {
+    const regen = { spec: { block: 'short', current: null, remark: null }, index: 0 };
+    const { findMany, sent } = await run(3, [keyword], regen);
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(sent).toContain('<<<SEO_KEYWORDS');
+  });
+});

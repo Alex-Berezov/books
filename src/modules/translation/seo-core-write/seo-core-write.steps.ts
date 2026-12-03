@@ -6,7 +6,12 @@ import {
   seoRuleOf,
   type SeoModelVerdict,
 } from '../../seo-core/seo-distribute';
-import { cleanSeoPhrase, normalizeSeoPhrase, seoWords } from '../../seo-core/seo-normalize';
+import {
+  cleanSeoPhrase,
+  isSignificantSeoWord,
+  normalizeSeoPhrase,
+  seoWords,
+} from '../../seo-core/seo-normalize';
 import { SEO_CORE_LIMITS } from '../../seo-core/seo-core.limits';
 import {
   SEO_CLASSIFY_BATCH,
@@ -56,7 +61,7 @@ function mentionsBook(normalized: string, input: Pick<SeoBuildInput, 'ctx' | 'en
   const { ctx } = input;
   // Служебные слова языка (словарь `functionWords`) и слова короче трёх букв книгу не называют.
   const functionWords = new Set(ctx.lexicon.functionWords);
-  const nameWord = (word: string): boolean => word.length >= 3 && !functionWords.has(word);
+  const nameWord = (word: string): boolean => isSignificantSeoWord(word, functionWords);
   const names = [
     ctx.title,
     ...(ctx.altTitles ?? []),

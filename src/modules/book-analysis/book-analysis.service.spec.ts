@@ -2,6 +2,7 @@ import { CHAPTER_NUMBERS_LIMIT } from '../../shared/chapters/chapter-numbers';
 import {
   BadRequestException,
   ConflictException,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -17,6 +18,7 @@ import {
 import { settledClaimBlockWhere } from '../rights-claims/settled-claim-block';
 import { getSupportedLanguages } from '../../shared/language/language.util';
 import type { UpdateBookAnalysisDto } from './dto/update-book-analysis.dto';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 
 /**
  * F03-1: ветки сервиса анализа без базы. Гонку замка и живой SQL держит
@@ -74,6 +76,8 @@ describe('BookAnalysisService', () => {
     rightsClaimAccessBlock: { findMany: jest.Mock };
   };
   let isModerator: jest.Mock;
+  let seoRefresh: jest.SpyInstance;
+  let seoQuietly: jest.SpyInstance;
   let service: BookAnalysisService;
 
   beforeEach(() => {
@@ -96,9 +100,15 @@ describe('BookAnalysisService', () => {
       rightsClaimAccessBlock: { findMany: jest.fn().mockResolvedValue([]) },
     };
     isModerator = jest.fn().mockResolvedValue(false);
+    // Настоящий сервис SEO (его тихая обёртка), пересчёт подменён.
+    const seo = new SeoUsageService({} as PrismaService);
+    seoRefresh = jest.spyOn(seo, 'refresh').mockResolvedValue(undefined);
+    seoQuietly = jest.spyOn(seo, 'refreshQuietly');
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     service = new BookAnalysisService(
       prisma as unknown as PrismaService,
       { isModerator } as unknown as ModeratorRolesService,
+      seo,
     );
   });
 
@@ -496,6 +506,35 @@ describe('BookAnalysisService', () => {
         'pool exhausted',
       );
       expect(tx.bookAnalysis.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('после ручного сохранения — пересчёт отметок SEO-ядра раздела, после коммита (F09-5)', async () => {
+      tx.bookAnalysis.create.mockResolvedValue(row({ hasCore: false }));
+      seoRefresh.mockImplementation(() => {
+        // Своей транзакцией, после записи: транзакция сохранения уже отработала.
+        expect(tx.bookAnalysis.create).toHaveBeenCalledTimes(1);
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        return Promise.resolve();
+      });
+      await service.saveForVersion('v1', dto({ mainIdea: 'Idea' }), false);
+      expect(seoRefresh).toHaveBeenCalledTimes(1);
+      expect(seoQuietly).toHaveBeenCalledTimes(1);
+      expect(seoQuietly).toHaveBeenCalledWith('v1', 'analysis');
+    });
+
+    it('dryRun и отказ записи отметки SEO не трогают; сбой отметки не отменяет сохранение', async () => {
+      await service.saveForVersion('v1', dto({ mainIdea: 'Idea' }), true);
+      expect(seoRefresh).not.toHaveBeenCalled();
+      tx.bookAnalysis.create.mockRejectedValueOnce(new Error('pool exhausted'));
+      await expect(service.saveForVersion('v1', dto({ mainIdea: 'Idea' }), false)).rejects.toThrow(
+        'pool exhausted',
+      );
+      expect(seoRefresh).not.toHaveBeenCalled();
+      tx.bookAnalysis.create.mockResolvedValue(row({ hasCore: false }));
+      seoRefresh.mockRejectedValue(new Error('lock timeout'));
+      await expect(
+        service.saveForVersion('v1', dto({ mainIdea: 'Idea' }), false),
+      ).resolves.toHaveProperty('analysis');
     });
 
     it('запись — в транзакции с явными границами, под замком, ядро пересчитано', async () => {

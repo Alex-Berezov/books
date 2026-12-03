@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ConflictException } from '@nestjs/common';
-import { worldHero, worldPairContext } from './world-write.spec-fixtures';
+import { noSeoKeywords, worldHero, worldPairContext } from './world-write.spec-fixtures';
 import { WorldGeoPass } from '../../book-world/world-geo.service';
 import { emptyWorldData, worldDataJson } from './world-write.data';
 import * as examples from './examples';
@@ -18,7 +18,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
       stageCallEstimator: jest.fn().mockResolvedValue({ enabled: true, maxTokens: 0, estimate }),
     };
     const service = new WorldWriteService(
-      { bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) } } as never,
+      {
+        bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
+        seoKeyword: noSeoKeywords(),
+      } as never,
       llm as never,
       {} as never,
       {} as never,
@@ -51,7 +54,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
     const est = { enabled: true, maxTokens: 0, contextLength: null, estimate };
     const llm = { stageCallEstimator: jest.fn().mockResolvedValue(est) };
     const service = new WorldWriteService(
-      { bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) } } as never,
+      {
+        bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
+        seoKeyword: noSeoKeywords(),
+      } as never,
       llm as never,
       {} as never,
       {} as never,
@@ -94,6 +100,68 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
     expect(sent).not.toContain('Anna maps the road.');
   });
 
+  // F09-5 круг 2: ТЗ картинки - служебное поле, не текст страницы; оценка его перегенерации - без
+  // блока ключей и без запроса ключей, хотя у сущности они есть; текстовый блок - с ними.
+  it.each([
+    ['a hero', 'anna', 'imageBrief', false],
+    ['a place', 'bell', 'imageBrief', false],
+    ['a hero', 'anna', 'short', true],
+    ['a place', 'bell', 'short', true],
+  ])(
+    'the regeneration estimate of %s (%s), block %s: keyword block in the prompt - %s',
+    async (_label, key, block, withKeys) => {
+      const estimate = jest.fn().mockReturnValue(new Prisma.Decimal(0));
+      const llm = {
+        stageCallEstimator: jest.fn().mockResolvedValue({ enabled: true, maxTokens: 0, estimate }),
+      };
+      const findMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 'k1', phrase: 'bell tower meaning', volume: 10, tier: null }]);
+      const service = new WorldWriteService(
+        {
+          bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
+          seoKeyword: { findMany },
+        } as never,
+        llm as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        { contextOf: jest.fn().mockResolvedValue(context) } as never,
+      );
+      const data = {
+        ...emptyWorldData(),
+        candidates: [worldHero('anna', [1])],
+        pairs: [],
+        places: [
+          {
+            key: 'bell',
+            name: 'The bell',
+            aliases: [],
+            mentions: { chapters: [2], perChapter: {} },
+          },
+        ],
+      };
+      await (service as unknown as { regenUsd: (...a: unknown[]) => Promise<unknown> }).regenUsd(
+        { id: 'd1', bookVersionId: 'v1', dossierId: 'dos1' },
+        data,
+        { key, block, value: null, step: key === 'anna' ? 1 : 3 },
+        null,
+      );
+      const sent = JSON.stringify(estimate.mock.calls as unknown[]);
+      expect(estimate).toHaveBeenCalled();
+      if (withKeys) {
+        expect(findMany).toHaveBeenCalledTimes(1);
+        expect(sent).toContain('SEO_KEYWORDS');
+        expect(sent).toContain('bell tower meaning');
+      } else {
+        expect(findMany).not.toHaveBeenCalled();
+        expect(sent).not.toContain('SEO_KEYWORDS');
+        expect(sent).not.toContain('bell tower meaning');
+      }
+    },
+  );
+
   // /qa круг 1 F08-13b (books-tests): перегенерация пункта предмета - шаг предмета своей формой.
   it('an object item: the estimate is the object step on the chapters of the object', async () => {
     const estimate = jest.fn(
@@ -101,7 +169,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
     );
     const est = { enabled: true, maxTokens: 0, contextLength: null, estimate };
     const service = new WorldWriteService(
-      { bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) } } as never,
+      {
+        bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
+        seoKeyword: noSeoKeywords(),
+      } as never,
       { stageCallEstimator: jest.fn().mockResolvedValue(est) } as never,
       {} as never,
       {} as never,
@@ -162,7 +233,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
     );
     const est = { enabled: true, maxTokens: 0, contextLength: null, estimate };
     const service = new WorldWriteService(
-      { bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) } } as never,
+      {
+        bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
+        seoKeyword: noSeoKeywords(),
+      } as never,
       { stageCallEstimator: jest.fn().mockResolvedValue(est) } as never,
       {} as never,
       {} as never,
@@ -271,6 +345,7 @@ describe('WorldWriteService: a hero on a key taken by a place (F08-12a, review r
         bookAnalysis: { findUnique: jest.fn().mockResolvedValue({ characters }) },
         bookWorldEntity: { findMany, groupBy },
         chapter: { findMany: chapters },
+        seoKeyword: noSeoKeywords(),
       } as never,
       {
         assertEnabled: jest.fn(),
@@ -394,7 +469,7 @@ describe('WorldWriteService: a hero on a key taken by a place (F08-12a, review r
  * все пункты прохода получают один и тот же `WorldGeoPass`.
  */
 describe('WorldWriteService.acceptAll: one geo pass for the whole pass (F08-12b, Q3/R2)', () => {
-  it('every accepted item of the pass gets the same WorldGeoPass', async () => {
+  const setupAll = () => {
     const proposed = (key: string) => ({
       key,
       block: 'short',
@@ -423,20 +498,27 @@ describe('WorldWriteService.acceptAll: one geo pass for the whole pass (F08-12b,
         ),
       },
     });
+    const keys = ['square', 'garret'];
     const accept = jest.fn((_row: unknown, index: number) => {
       accepted.add(index);
-      return Promise.resolve();
+      return Promise.resolve(keys[index]);
     });
+    const noteAccepted = jest.fn().mockResolvedValue(undefined);
     const service = new WorldWriteService(
       { contentDraft: { findUnique: jest.fn(() => Promise.resolve(row())) } } as never,
       {} as never,
       {} as never,
       {} as never,
       {} as never,
-      { accept } as never,
+      { accept, noteAccepted } as never,
       {} as never,
     );
     (service as unknown as { get: jest.Mock }).get = jest.fn().mockResolvedValue({ id: 'd1' });
+    return { service, accept, noteAccepted, accepted };
+  };
+
+  it('every accepted item of the pass gets the same WorldGeoPass', async () => {
+    const { service, accept } = setupAll();
     await service.acceptAll('d1');
     expect(accept).toHaveBeenCalledTimes(2);
     const [first, second] = accept.mock.calls as unknown as Array<
@@ -444,5 +526,33 @@ describe('WorldWriteService.acceptAll: one geo pass for the whole pass (F08-12b,
     >;
     expect(first[3]).toBeInstanceOf(WorldGeoPass);
     expect(second[3]).toBe(first[3]);
+  });
+
+  // F09-5 (ревью круг 1): учёт SEO принятых - один раз после прохода со всеми ключами, не на пункт.
+  it('SEO bookkeeping once after the pass, with the keys of every accepted item', async () => {
+    const { service, accept, noteAccepted } = setupAll();
+    await service.acceptAll('d1');
+    for (const call of accept.mock.calls as unknown as Array<unknown[]>) {
+      expect(call[4]).toBe(false);
+    }
+    expect(noteAccepted).toHaveBeenCalledTimes(1);
+    expect(noteAccepted).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1' }), [
+      'square',
+      'garret',
+    ]);
+    expect(accept.mock.invocationCallOrder[1]).toBeLessThan(
+      noteAccepted.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('a pass broken by an error still notes the items accepted before it', async () => {
+    const { service, accept, noteAccepted } = setupAll();
+    // Первый пункт принят, второй рвёт проход не своим 409, а ошибкой.
+    accept.mockImplementation((_row: unknown, index: number) =>
+      index === 0 ? Promise.resolve('square') : Promise.reject(new Error('boom')),
+    );
+    await expect(service.acceptAll('d1')).rejects.toThrow('boom');
+    expect(noteAccepted).toHaveBeenCalledTimes(1);
+    expect(noteAccepted).toHaveBeenCalledWith(expect.anything(), ['square']);
   });
 });

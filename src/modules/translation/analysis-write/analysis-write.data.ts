@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { oneOf, remarksReader, reviewReader, stringOf } from '../draft-quality/draft-record';
 import { stableJson } from '../../../shared/json/stable-json';
 import { isRecord } from '../../../shared/prisma/json-record.util';
+import { type SeoCoverage, seoCoverageField } from '../../seo-core/seo-coverage';
 import {
   BOOK_ANALYSIS_BLOCK_KEYS,
   type StoredBookAnalysis,
@@ -326,6 +327,11 @@ export interface AnalysisWriteData {
   /** Отпечаток блока после последней записи хода (на старте - блока на старте). */
   written: Partial<Record<AnalysisTarget, string>>;
   pending: PendingStep | null;
+  /**
+   * Покрытие SEO-ключей раздела «analysis» черновиком хода (`F09-5`, `product.md` §7): только при
+   * ключах версии; нет ключей - поля нет, данные хода прежние.
+   */
+  seoCoverage?: SeoCoverage;
   /**
    * Запись шага не той формы или шаги не по порядку: номер следующего шага не вывести - ход
    * отказывает `DRAFT_DATA_INVALID`, а не повторяет оплаченный шаг. В данные не пишется.
@@ -943,6 +949,7 @@ export function readAnalysisData(data: unknown): AnalysisWriteData {
     owns: flagsOf(d.owns, (v) => (v === true ? true : v === false ? false : null)),
     written: flagsOf(d.written, stringOf),
     pending: pendingOf(d.pending),
+    ...seoCoverageField(d.seoCoverage),
   };
 }
 
@@ -959,6 +966,7 @@ export const analysisDataJson = (data: AnalysisWriteData): Prisma.InputJsonValue
     owns: data.owns,
     written: data.written,
     pending: data.pending,
+    ...(data.seoCoverage ? { seoCoverage: data.seoCoverage } : {}),
   }) as unknown as Prisma.InputJsonValue;
 
 /** Ключ шага для сохранённого текста. */

@@ -29,12 +29,17 @@ function decodeEntity(whole: string, name: string): string {
   return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
 }
 
+/**
+ * Тег HTML: открывающий, закрывающий или одиночный; имя - первая группа. Одна форма на снятие тегов
+ * здесь и на границы абзацев покрытия SEO (`seo-core/seo-pages.ts`). Флаг `g`: только для `replace`
+ * (`test`/`exec` зависели бы от `lastIndex` прошлого вызова).
+ */
+export const HTML_TAG = /<\/?([a-z][a-z0-9-]*)?[^>]*>/gi;
+
 /** Видимый текст HTML; `tagText` - чем заменить тег (имя без `/` и атрибутов, в нижнем регистре). */
 function visibleText(html: string, tagText: (name: string) => string): string {
   return html
-    .replace(/<\/?([a-z][a-z0-9-]*)?[^>]*>/gi, (_whole, name?: string) =>
-      tagText((name ?? '').toLowerCase()),
-    )
+    .replace(HTML_TAG, (_whole, name?: string) => tagText((name ?? '').toLowerCase()))
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, decodeEntity)
     .replace(INVISIBLE_CHARS, '')
     .replace(/\s+/g, ' ')

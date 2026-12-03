@@ -28,32 +28,27 @@ import type {
   SeoKeywordDto,
 } from './dto/seo-core-response.dto';
 import { SEO_LEXICONS } from './lexicon';
+import { SeoUsageService } from './seo-usage.service';
 import { SeoProvidersConfig, type SeoVolumeSource } from './providers/seo-providers.config';
-import { SEO_CORE_LIMITS } from './seo-core.limits';
+import { SEO_CORE_LIMITS, SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
+import { lockSeoCore, SEO_CORE_TX } from './seo-core.lock';
 import { toSeoCsv, type SeoCsvRow } from './seo-csv';
 import {
-  compareSeoVolume,
   distributeSeoCore,
   intentForTarget,
   SEO_EXCLUDE_EDITOR,
   type SeoDistributeContext,
   type SeoModelVerdict,
   type SeoPlacement,
+  compareSeoRank,
 } from './seo-distribute';
 import { seoBookPath, type SeoGscHit } from './seo-gsc';
-import { cleanSeoPhrase, normalizeSeoPhrase } from './seo-normalize';
+import { cleanSeoPhrase, normalizeSeoPhrase, seoBookNames } from './seo-normalize';
 import { seedSeoCandidates, type SeoSeedCandidate } from './seo-seed';
 import { measuredTiers } from './seo-volume';
 
-/** Потолок строк ядра одной версии: выборки собираются в память целиком. */
-export const SEO_CORE_MAX_KEYWORDS = 5000;
 /** Потолок сущностей мира версии в затравке и правиле 2. */
 const SEO_CORE_MAX_ENTITIES = 500;
-/**
- * Транзакции записи сборки и группового действия: запись тысяч строк не укладывается в 5 с
- * по умолчанию, а групповое действие ждёт замка ядра (L-020).
- */
-const SEO_CORE_TX = { timeout: 30_000, maxWait: 10_000 };
 
 /** Разделы в порядке таблицы `product.md` §1 — порядок enum в схеме; новый раздел не потеряется. */
 export const SEO_TARGET_ORDER: readonly SeoTarget[] = Object.values(SeoTarget);
@@ -220,26 +215,6 @@ async function writeMeasures(
 }
 
 /**
- * Замок ядра версии (`L-019`, решение `F09 | F09-3` Q10): ядро создаётся при первой записи, его строка
- * берётся `FOR UPDATE` первым шагом каждого писателя — ручное добавление, правка, групповое действие
- * и запись сборки. Потолок строк и закреплённые строки `main_meta` читаются уже под замком: два
- * параллельных писателя встают в очередь, а не считают по одному снимку.
- */
-async function lockSeoCore(
-  tx: Prisma.TransactionClient,
-  versionId: string,
-): Promise<{ id: string }> {
-  const core = await tx.seoCore.upsert({
-    where: { bookVersionId: versionId },
-    create: { bookVersionId: versionId },
-    update: {},
-    select: { id: true },
-  });
-  await tx.$queryRaw`SELECT "id" FROM "SeoCore" WHERE "id" = ${core.id} FOR UPDATE`;
-  return core;
-}
-
-/**
  * SEO-ядро версии (F09): чтение для вкладки «SEO», запись сборки (ход `F09-3` — затравка шаблонами,
  * модель, раскладка правилами кода), ручные правки редактора и выгрузка CSV. Провайдеров здесь нет
  * (`F09-4`). Публичных ручек нет (U3): ядро читают только админские ручки этого модуля.
@@ -249,6 +224,7 @@ export class SeoCoreService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly providers: SeoProvidersConfig,
+    private readonly usage: SeoUsageService,
   ) {}
 
   async get(versionId: string): Promise<SeoCoreResponseDto> {
@@ -300,7 +276,7 @@ export class SeoCoreService {
     const { ctx } = await this.context(versionId);
     const built = new Map(rows.map((row) => [row.normalized, row] as const));
     const gscBy = new Map((measure.gsc ?? []).map((hit) => [hit.normalized, hit] as const));
-    return this.prisma.$transaction(async (tx) => {
+    const written = await this.prisma.$transaction(async (tx) => {
       if (run.owns && !(await run.owns(tx))) return null;
       const core = await lockSeoCore(tx, versionId);
       const existing = await tx.seoKeyword.findMany({
@@ -458,6 +434,9 @@ export class SeoCoreService {
       if (run.onWritten) await run.onWritten(tx, written);
       return written;
     }, SEO_CORE_TX);
+    // После коммита, своей транзакцией: строки сменили разделы и ранг (решение `F09 | F09-5 круг 1` S8).
+    if (written !== null) await this.usage.refreshAllQuietly(versionId);
+    return written;
   }
 
   /** Ручное добавление: `origin: manual`, закреплено; намерение — по разделу (`intentForTarget`). */
@@ -466,8 +445,9 @@ export class SeoCoreService {
     if (normalized === '') throw new BadRequestException('phrase is empty after normalization');
     const { ctx } = await this.context(versionId);
     const placement = await this.placement(versionId, dto);
+    let added: SeoKeywordDto;
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      added = await this.prisma.$transaction(async (tx) => {
         const core = await lockSeoCore(tx, versionId);
         const size = await tx.seoKeyword.count({ where: { coreId: core.id } });
         if (size >= SEO_CORE_MAX_KEYWORDS) {
@@ -495,6 +475,8 @@ export class SeoCoreService {
       }
       throw entityGoneOr(e);
     }
+    await this.usage.refreshAllQuietly(versionId);
+    return added;
   }
 
   /** Перенос, исключение, возврат из исключённых: строка закрепляется, намерение — по разделу. */
@@ -507,7 +489,7 @@ export class SeoCoreService {
     const versionId = row.core.bookVersionId;
     const { ctx } = await this.context(versionId);
     const placement = await this.placement(versionId, dto);
-    return this.prisma
+    const saved = await this.prisma
       .$transaction(async (tx) => {
         // Под замком ядра: сборка, пишущая ядро, не перекладывает строку между чтением и записью.
         await lockSeoCore(tx, versionId);
@@ -533,6 +515,8 @@ export class SeoCoreService {
       .catch((e: unknown) => {
         throw entityGoneOr(e);
       });
+    await this.usage.refreshAllQuietly(versionId);
+    return saved;
   }
 
   /** Групповой перенос или исключение: все `ids` обязаны быть запросами этой версии. */
@@ -543,7 +527,7 @@ export class SeoCoreService {
     const wanted = [...new Set(dto.ids.map((id) => id.toLowerCase()))];
     const where = { id: { in: wanted }, core: { bookVersionId: versionId } };
     // P2003 — сущность удалили между `placement` и записью: 404, как у add/update (ревью F09-4 круг 2).
-    return this.prisma
+    const result = await this.prisma
       .$transaction(async (tx) => {
         await lockSeoCore(tx, versionId);
         const rows = await tx.seoKeyword.findMany({
@@ -579,6 +563,8 @@ export class SeoCoreService {
       .catch((e: unknown) => {
         throw entityGoneOr(e);
       });
+    await this.usage.refreshAllQuietly(versionId);
+    return result;
   }
 
   async exportCsv(versionId: string): Promise<{ fileName: string; csv: string }> {
@@ -640,6 +626,7 @@ export class SeoCoreService {
     const altTitles = (parseJsonStringArray(version.alternativeTitles) ?? [])
       .map((alt) => alt.trim())
       .filter((alt) => normalizeSeoPhrase(alt) !== '');
+    const names = seoBookNames(version);
     const entities = version.worldEntities.map((e) => ({
       id: e.id,
       key: e.key,
@@ -651,9 +638,10 @@ export class SeoCoreService {
     const visible = entities.filter((e) => e.visible);
     const ctx: SeoDistributeContext = {
       lexicon: SEO_LEXICONS[version.language],
-      title: normalizeSeoPhrase(version.title),
-      altTitles: altTitles.map(normalizeSeoPhrase),
-      author: normalizeSeoPhrase(version.author),
+      // Один разбор названий с покрытием (`seoBookNames`, решение `F09 | F09-5 круг 6`).
+      title: names.title,
+      altTitles: names.altTitles,
+      author: names.author,
       hasReader: version.type === 'text' && version.chapters.length > 0,
       entities: visible.map(({ id, forms }) => ({ id, forms })),
       // Скрытая сущность — страницы нет: правило 2 к ней не привязывает (Q5).
@@ -731,7 +719,7 @@ export class SeoCoreService {
         },
       },
     });
-    const keywords = (core?.keywords ?? []).map(toKeywordDto).sort(compareKeywords);
+    const keywords = (core?.keywords ?? []).map(toKeywordDto).sort(compareSeoRank);
     const sections: SeoCoreSectionDto[] = SEO_TARGET_ORDER.map((target) => ({
       target,
       keywords: keywords.filter((k) => k.target === target),
@@ -799,9 +787,4 @@ function toKeywordDto(row: KeywordRow): SeoKeywordDto {
     editorLocked: row.editorLocked,
     noPage: row.noPage || orphan,
   };
-}
-
-/** `product.md` §5: порядок по частоте (`compareSeoVolume`, тот же, что у пятёрки meta), затем фраза. */
-function compareKeywords(a: SeoKeywordDto, b: SeoKeywordDto): number {
-  return compareSeoVolume(a, b) || a.phrase.localeCompare(b.phrase);
 }

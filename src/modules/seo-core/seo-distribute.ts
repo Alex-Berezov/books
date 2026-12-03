@@ -144,6 +144,21 @@ function hasMarker(words: readonly string[], markers: readonly string[]): boolea
 }
 
 /** Слова фразы без первого вхождения последовательности `remove`. */
+/**
+ * Название, по которому запрос найден (основное или альтернативное); не найдено — `null`. Из
+ * найденных — самое длинное: основное «Гамлет» внутри альтернативного «Гамлет, принц датский» не
+ * должно оставлять «принц датский» лишними словами. При равной длине — первое (основное). Одно
+ * правило на раскладку (`placeByRules`) и покрытие (`restIndices`, решение `F09 | F09-5 круг 6`).
+ */
+function matchedTitleWords(
+  words: readonly string[],
+  allTitles: readonly (readonly string[])[],
+): readonly string[] | null {
+  const matched = allTitles.filter((t) => indexOfSequence(words, t) !== -1);
+  if (matched.length === 0) return null;
+  return matched.reduce((best, t) => (t.length > best.length ? t : best), matched[0]);
+}
+
 function without(words: readonly string[], remove: readonly string[]): string[] {
   const at = indexOfSequence(words, remove);
   if (at === -1) return [...words];
@@ -206,14 +221,7 @@ function placeByRules(
   const words = seoWords(normalized);
   const authorWords = seoWords(ctx.author);
   const allTitles = [ctx.title, ...(ctx.altTitles ?? [])].map(seoWords);
-  // Название, по которому запрос найден (основное или альтернативное), иначе основное. Из найденных -
-  // самое длинное: основное «Гамлет» внутри альтернативного «Гамлет, принц датский» не должно
-  // оставлять «принц датский» лишними словами. При равной длине - первое (основное).
-  const matched = allTitles.filter((t) => indexOfSequence(words, t) !== -1);
-  const titleWords = matched.reduce(
-    (best, t) => (t.length > best.length ? t : best),
-    matched[0] ?? allTitles[0],
-  );
+  const titleWords = matchedTitleWords(words, allTitles) ?? allTitles[0];
   const rest = without(without(words, titleWords), authorWords);
 
   if (hasMarker(rest, lexicon.piracy)) {
@@ -412,4 +420,59 @@ export function distributeSeoCore(
   const free = Math.max(0, SEO_META_LIMIT - lockedMeta);
   for (const { place } of candidates.slice(free)) place.target = 'main_description';
   return placed.map(stripRank);
+}
+
+/**
+ * Позиции слов фразы, покрытые маркерами словаря (`markers`, правила `product.md` §4): для покрытия
+ * (`seo-coverage.ts`) слова маркера вопроса («чем все кончилось», «how does … end») не обязательны
+ * для «найден» (решение `F09 | F09-5 круг 3` E).
+ */
+export function markerPositions(words: readonly string[], markers: readonly string[]): Set<number> {
+  const covered = new Set<number>();
+  for (const marker of markers) {
+    const needle = seoWords(marker);
+    const at = indexOfSequence(words, needle);
+    if (at !== -1) for (let i = at; i < at + needle.length; i++) covered.add(i);
+  }
+  return covered;
+}
+
+/**
+ * Порядок строк раздела — один на вкладку «SEO», промпт и отметку «главный» (решение
+ * `F09 | F09-5 круг 3` E): частота (`compareSeoVolume`), фраза, id. Только в коде: порядок фраз
+ * в базе зависит от collation и с `localeCompare` может расходиться.
+ */
+export function compareSeoRank(
+  a: Pick<SeoDistributeInput, 'volume' | 'tier'> & { phrase: string; id?: string },
+  b: Pick<SeoDistributeInput, 'volume' | 'tier'> & { phrase: string; id?: string },
+): number {
+  return (
+    compareSeoVolume(a, b) ||
+    a.phrase.localeCompare(b.phrase, 'en') ||
+    ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0)
+  );
+}
+
+/**
+ * Номера слов фразы, которые остаются после вырезания названия и затем автора — `rest` правил
+ * раскладки (`placeByRules`) в позициях исходной фразы. Покрытие ищет маркеры только в них: слово
+ * названия или автора маркером не считается (решение `F09 | F09-5 круг 6`).
+ */
+export function restIndices(
+  words: readonly string[],
+  book: { title: string; altTitles?: readonly string[]; author: string },
+): number[] {
+  const allTitles = [book.title, ...(book.altTitles ?? [])].map(seoWords);
+  let indices = words.map((_, i) => i);
+  const cut = (remove: readonly string[] | null) => {
+    if (!remove) return;
+    const at = indexOfSequence(
+      indices.map((i) => words[i]),
+      remove,
+    );
+    if (at !== -1) indices = [...indices.slice(0, at), ...indices.slice(at + remove.length)];
+  };
+  cut(matchedTitleWords(words, allTitles) ?? allTitles[0]);
+  cut(seoWords(book.author));
+  return indices;
 }

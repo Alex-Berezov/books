@@ -20,7 +20,7 @@ import {
   analysisDataJson,
   emptyAnalysisData,
 } from './analysis-write.data';
-import type { AnalysisWriteFields } from './analysis-write.fields';
+import { analysisReadyGate, type AnalysisWriteFields } from './analysis-write.fields';
 import type { AnalysisWriteHandler } from './analysis-write.handler';
 import { AnalysisWriteService } from './analysis-write.service';
 
@@ -121,6 +121,7 @@ function setup(row: ReturnType<typeof rowOf> | null = null) {
     accept: jest.fn().mockResolvedValue(undefined),
     discardItem: jest.fn().mockResolvedValue(undefined),
     mutate: jest.fn(),
+    noteSeo: jest.fn().mockResolvedValue(undefined),
   };
   const handler = { clearRegenMark: jest.fn().mockResolvedValue(undefined) };
   const service = new AnalysisWriteService(
@@ -308,6 +309,36 @@ describe('AnalysisWriteService.start: the write of the start (F07-1a)', () => {
 });
 
 describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
+  it('SEO once per pass (F09-5, /fix 1 p.7): items accepted without it, then one coverage and one refresh', async () => {
+    const { service, fields } = setup(rowOf([item('themes'), item('characters')]));
+    await service.acceptAll('d1');
+    expect(fields.accept).toHaveBeenCalledTimes(2);
+    expect(fields.accept).toHaveBeenNthCalledWith(1, expect.anything(), 0, undefined, false);
+    expect(fields.accept).toHaveBeenNthCalledWith(2, expect.anything(), 1, undefined, false);
+    expect(fields.noteSeo).toHaveBeenCalledTimes(1);
+    expect(fields.noteSeo).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1' }),
+      analysisReadyGate,
+    );
+    expect(fields.noteSeo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      fields.accept.mock.invocationCallOrder[1],
+    );
+  });
+
+  it('SEO after a broken pass - by what is written; nothing written - no SEO', async () => {
+    const ready = rowOf([item('themes'), item('characters')]);
+    const s = setup(ready);
+    s.fields.accept
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new BadRequestException({ code: 'X', message: 'bad' }));
+    await s.service.acceptAll('d1').catch(() => undefined);
+    expect(s.fields.noteSeo).toHaveBeenCalledTimes(1);
+    const t = setup(ready);
+    t.fields.accept.mockRejectedValue(new Error('db down'));
+    await t.service.acceptAll('d1').catch(() => undefined);
+    expect(t.fields.noteSeo).not.toHaveBeenCalled();
+  });
+
   it('interpretations first, then characters, then quotations, the links last; each one by one', async () => {
     const { service, fields } = setup(
       rowOf([

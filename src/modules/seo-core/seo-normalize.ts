@@ -1,3 +1,6 @@
+import type { Prisma } from '@prisma/client';
+import { parseJsonStringArray } from '../../shared/prisma/json-string-array.util';
+
 /**
  * Ключ уникальности запроса в ядре (F09-1, `tech.md` §2 `normalized`): одна фраза, набранная
  * по-разному, — одна строка ядра.
@@ -40,4 +43,37 @@ export function cleanSeoPhrase(phrase: string): string {
 /** Слова нормализованной фразы. */
 export function seoWords(normalized: string): string[] {
   return normalized === '' ? [] : normalized.split(' ');
+}
+
+/**
+ * Значимое слово фразы: не служебное слово языка (`functionWords` словаря) и не короче трёх букв —
+ * один признак на сборку ядра (называет ли фраза книгу) и покрытие (какие слова ключа требуются).
+ */
+export function isSignificantSeoWord(word: string, functionWords: ReadonlySet<string>): boolean {
+  return word.length >= 3 && !functionWords.has(word);
+}
+
+/** Название, альтернативные названия и автор версии — нормализованные (`normalizeSeoPhrase`). */
+export interface SeoBookNames {
+  title: string;
+  altTitles: readonly string[];
+  author: string;
+}
+
+/**
+ * Названия и автор версии в форме правил ядра — один разбор на контекст сборки
+ * (`SeoCoreService.context`) и покрытие (`SeoUsageService`, решение `F09 | F09-5 круг 6`).
+ */
+export function seoBookNames(version: {
+  title: string;
+  alternativeTitles: Prisma.JsonValue;
+  author: string;
+}): SeoBookNames {
+  return {
+    title: normalizeSeoPhrase(version.title),
+    altTitles: (parseJsonStringArray(version.alternativeTitles) ?? [])
+      .map(normalizeSeoPhrase)
+      .filter((alt) => alt !== ''),
+    author: normalizeSeoPhrase(version.author),
+  };
 }

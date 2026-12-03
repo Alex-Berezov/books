@@ -1,5 +1,6 @@
 import { Language } from '@prisma/client';
 import { LlmChatMessage } from '../../llm/openrouter.client';
+import { keywordBlock, SeoPromptKeywords, withSeoRule } from '../../seo-core/prompt-keywords';
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
@@ -76,24 +77,31 @@ export type RedoInput = Redo<string>;
 const remarksText = (remarks: readonly DraftRemark[]): string =>
   remarks.map((r) => `- ${r.code} (${r.where}): ${r.note}`).join('\n');
 
+/**
+ * Сообщения автора и проверяющей. Ключи SEO (`F09-5`, `product.md` §6) - последним блоком того же
+ * `fenceAll`: имя их ограды свободно во всех текстах вызова, правило ключей в системном сообщении
+ * называет это имя. Ключей нет - запрос байт в байт прежний.
+ */
 function messages(
   system: string,
   items: Array<readonly [string, string]>,
   lead: (names: string[]) => string,
   redo: RedoInput | null,
+  seo: SeoPromptKeywords | null = null,
 ): LlmChatMessage[] {
-  const all = redo
-    ? [
-        ...items,
-        ['PREVIOUS_TEXT', redo.previous] as const,
-        ['REMARKS', remarksText(redo.remarks)] as const,
-      ]
-    : items;
+  const all: Array<readonly [string, string]> = [
+    ...items,
+    ...(redo
+      ? [['PREVIOUS_TEXT', redo.previous] as const, ['REMARKS', remarksText(redo.remarks)] as const]
+      : []),
+    ...(seo ? [keywordBlock(seo)] : []),
+  ];
   const fences = fenceAll(all);
   const names = fences.map((f) => f.name);
   const body = fences.slice(0, items.length).map((f) => f.block);
   // Замечания - найденные дефекты, а не указания: одна подача на все промпты повтора (`F05-14`).
   const [previous, remarks] = fences.slice(items.length);
+  const keys = seo ? fences[fences.length - 1] : null;
   const redoText = redo
     ? `\n\n${previous.block}\n\n` +
       remarksPart(
@@ -102,9 +110,12 @@ function messages(
         remarks,
       )
     : '';
+  // Правило ключей - после правил качества и перед правилом ограды (`tech.md` §6).
+  const rules = withSeoRule(system, keys && seo ? { name: keys.name, keys: seo } : null);
+  const keysText = keys ? `\n\n${keys.block}` : '';
   return [
-    { role: 'system', content: `${system}\n\n${FENCE_RULE}` },
-    { role: 'user', content: `${lead(names)}\n\n${body.join('\n\n')}${redoText}` },
+    { role: 'system', content: `${rules}\n\n${FENCE_RULE}` },
+    { role: 'user', content: `${lead(names)}\n\n${body.join('\n\n')}${keysText}${redoText}` },
   ];
 }
 
@@ -124,6 +135,10 @@ export interface SectionWriteInput {
   editorNote: string | null;
 }
 
+/**
+ * Раздел `/summary/[n]` ключей SEO не получает: ключи `summary` продвигают только главную
+ * страницу пересказа (решение `F09 | F09-5 круг 1` S5), промпт раздела байт в байт прежний.
+ */
 export function sectionWriteRequest(input: SectionWriteInput): ShapedRequest {
   const system =
     'You write one section of the retelling of a book for its page on the site. A reader often ' +
@@ -192,6 +207,8 @@ export interface FullWriteInput {
   redo: RedoInput | null;
   /** Замечание редактора к «Regenerate» (`product.md` §5); нет - `null`. */
   editorNote: string | null;
+  /** Ключи SEO раздела «summary» (`F09-5`); нет ядра - `null`, промпт прежний. */
+  seo?: SeoPromptKeywords | null;
 }
 
 export function fullWriteRequest(input: FullWriteInput): ShapedRequest {
@@ -229,6 +246,7 @@ export function fullWriteRequest(input: FullWriteInput): ShapedRequest {
         `The dossier is in ${n[0]}, the glossary in ${n[1]} and the sections in ${n[2]}.` +
         editorNoteLead(n, items.length, input.editorNote),
       input.redo,
+      input.seo ?? null,
     ),
   );
 }
@@ -242,6 +260,8 @@ export interface BriefWriteInput {
   redo: RedoInput | null;
   /** Замечание редактора к «Regenerate» (`product.md` §5); нет - `null`. */
   editorNote: string | null;
+  /** Ключи SEO раздела «summary» (`F09-5`); нет ядра - `null`, промпт прежний. */
+  seo?: SeoPromptKeywords | null;
 }
 
 export function briefWriteRequest(input: BriefWriteInput): ShapedRequest {
@@ -273,6 +293,7 @@ export function briefWriteRequest(input: BriefWriteInput): ShapedRequest {
         `The glossary is in ${n[0]} and the full retelling in ${n[1]}.` +
         editorNoteLead(n, items.length, input.editorNote),
       input.redo,
+      input.seo ?? null,
     ),
   );
 }

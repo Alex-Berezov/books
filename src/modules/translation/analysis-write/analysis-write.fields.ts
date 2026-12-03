@@ -15,6 +15,9 @@ import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-bloc
 import type { UpdateBookAnalysisDto } from '../../book-analysis/dto/update-book-analysis.dto';
 import { compactBlock } from '../../../shared/prisma/compact-block.util';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
+import { analysisPage } from '../../seo-core/seo-pages';
+import { withSeoCoverage } from '../../seo-core/seo-coverage';
+import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { analysisImportErrors } from './analysis-import';
 import { saveNotingAutoText } from '../content-draft/auto-text-landing';
 import { codeRemark } from '../draft-quality/text-checks';
@@ -49,6 +52,8 @@ import {
   withRegenTaken,
   withSources,
   withStepFixes,
+  withoutTarget,
+  type StepBlocks,
 } from './analysis-write.data';
 import { quotePrint } from './analysis-write.steps';
 
@@ -746,6 +751,7 @@ export class AnalysisWriteFields {
   constructor(
     private readonly prisma: PrismaService,
     private readonly analyses: BookAnalysisService,
+    private readonly usage: SeoUsageService,
   ) {}
 
   /** Блоки версии; `lock` - строка версии `FOR NO KEY UPDATE`: публикация не проскочит до записи. */
@@ -854,6 +860,7 @@ export class AnalysisWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
     index: number,
     expectedPrint?: string,
+    seo = true,
   ): Promise<void> {
     const gate = analysisReadyGate;
     // Предложение уже не то, что видел редактор (`T174`, п.2): `hash` - про блок, а не про него.
@@ -914,7 +921,11 @@ export class AnalysisWriteFields {
             await this.save(tx, row.id, gate, applyAccept(current, index, plan, saved));
           },
         });
-        if (written) return;
+        if (written) {
+          // «Accept all» зовёт с `seo: false` и отмечает SEO один раз после прохода.
+          if (seo) await this.noteSeo(row, gate);
+          return;
+        }
       } catch (error) {
         if (error instanceof AnalysisRunGone) throw notProposed();
         if (error instanceof BadRequestException) {
@@ -939,8 +950,15 @@ export class AnalysisWriteFields {
     throw blockChanged(target ? targetValue(now.stored, target) : null);
   }
 
-  /** «Discard» предложения хода `ready`: блок анализа не трогается. */
-  async discardItem(row: Pick<ContentDraft, 'id' | 'bookVersionId'>, index: number): Promise<void> {
+  /**
+   * «Discard» предложения хода `ready`: блок анализа не трогается, сводка покрытия черновика
+   * пересчитывается - отброшенного блока на странице нет (`draftBlocks`, решение
+   * `F09 | F09-5 круг 4` F).
+   */
+  async discardItem(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
+    index: number,
+  ): Promise<void> {
     const saved = await this.mutate(row, analysisReadyGate, (data) => {
       const item = data.items[index];
       // Идёт перегенерация - её итог вернул бы предложение после «Discard» (как у «Accept»).
@@ -950,6 +968,7 @@ export class AnalysisWriteFields {
     });
     // `written: false` - блок уже не предложение (в том числе уже отброшен): повтор - 409, не успех.
     if (!saved?.written) throw notProposed();
+    await this.noteDraftCoverage(row, analysisReadyGate);
   }
 
   /**
@@ -960,6 +979,57 @@ export class AnalysisWriteFields {
    * предложениями. Версию удалили - исключение наружу.
    */
   async settleStep(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
+    gate: AnalysisGate,
+    step: AnalysisStepNumber,
+    only?: number,
+  ): Promise<SettleOutcome> {
+    const outcome = await this.settlePlanned(row, gate, step, only);
+    if (outcome === 'settled') await this.noteSeo(row, gate);
+    return outcome;
+  }
+
+  /**
+   * SEO после записи хода (`F09-5`, `tech.md` §6): сводка покрытия ключей раздела черновиком хода
+   * (`merged` - одной страницей) в данные хода - только при ключах; затем отметка `usage` у строк
+   * ядра по принятому тексту - после коммита записи, своей транзакцией, а не внутри чужой. Сбой
+   * учёта не отменяет записанный шаг или «Accept»: отметка пересчитается следующей записью.
+   */
+  async noteSeo(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
+    gate: AnalysisGate,
+  ): Promise<void> {
+    await this.noteDraftCoverage(row, gate);
+    await this.usage.refreshQuietly(row.bookVersionId, 'analysis');
+  }
+
+  /**
+   * Сводка черновика хода в его данные под замком строки; ключей не стало - прежняя сводка
+   * снимается (`withSeoCoverage`). Ключи ядра читаются тем же `tx` (B09): второе соединение пула
+   * внутри замка не берётся. Сбой запроса в `tx` обрывает транзакцию целиком, поэтому обёртка
+   * сбоя (`SeoUsageService.quietly`) стоит вокруг всей транзакции: текст шага или «Accept» уже
+   * записан своей транзакцией и отменяться не должен.
+   */
+  private async noteDraftCoverage(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
+    gate: AnalysisGate,
+  ): Promise<void> {
+    await this.usage.quietly(`analysis run ${row.id}`, () =>
+      this.mutate(row, gate, async (data, tx) => {
+        const coverage = await this.usage.draftCoverage(
+          row.bookVersionId,
+          row.language,
+          'analysis',
+          [analysisPage(draftBlocks(data))],
+          { db: tx },
+        );
+        return withSeoCoverage(data, coverage);
+      }),
+    );
+  }
+
+  /** Тело `settleStep`: запись ждущих блоков шага или предложения. */
+  private async settlePlanned(
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
     gate: AnalysisGate,
     step: AnalysisStepNumber,
@@ -1193,4 +1263,22 @@ export function applyPlan(
     },
     { ...data, steps, items, written } as AnalysisWriteData,
   );
+}
+
+/**
+ * Блоки страницы черновика анализа для сводки покрытия (`F09-5`): итоги шагов (`merged`) без единиц
+ * записи, все пункты которых отброшены редактором (`discarded`) или не записаны (`none`) - их текста
+ * на странице нет (решение `F09 | F09-5 круг 4` F, как `draftTexts` пересказа и `draftPage` мира).
+ * `merged` - вход следующих шагов, сам он не меняется.
+ */
+export function draftBlocks(data: AnalysisWriteData): StepBlocks {
+  const gone = new Map<AnalysisTarget, boolean>();
+  for (const item of data.items) {
+    if (!('target' in item)) continue;
+    const dead = item.outcome === 'discarded' || item.outcome === 'none';
+    gone.set(item.target, (gone.get(item.target) ?? true) && dead);
+  }
+  let blocks = data.merged;
+  for (const [target, dead] of gone) if (dead) blocks = withoutTarget(blocks, target);
+  return blocks;
 }

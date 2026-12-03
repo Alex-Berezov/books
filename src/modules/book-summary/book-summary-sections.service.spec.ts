@@ -3,6 +3,7 @@ import { ModeratorRolesService } from '../../common/roles/moderator-roles.servic
 import { PrismaService } from '../../prisma/prisma.service';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
 import { SITEMAP_NOINDEX_SEO_LIMIT } from '../../shared/seo/noindex-seo';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { BookSummarySectionsService } from './book-summary-sections.service';
 
 /**
@@ -27,6 +28,7 @@ describe('BookSummarySectionsService.sitemap — предел noindex', () => {
       prisma as unknown as PrismaService,
       {} as ModeratorRolesService,
       {} as GeoBlockRuleService,
+      {} as SeoUsageService,
     );
     return { service, prisma };
   };
@@ -71,6 +73,7 @@ describe('BookSummarySectionsService.getByNumber — претензия без �
       db as unknown as PrismaService,
       { isModerator: jest.fn().mockResolvedValue(false) } as unknown as ModeratorRolesService,
       { assertSettledClaimAccess } as unknown as GeoBlockRuleService,
+      {} as SeoUsageService,
     );
 
     await expect(service.getByNumber('v1', '1', undefined)).rejects.toBe(stop);
@@ -81,5 +84,104 @@ describe('BookSummarySectionsService.getByNumber — претензия без �
       countryCode: null,
       scope: 'TEXT_READER',
     });
+  });
+});
+
+/**
+ * `F09-5` (`tech.md` §6): ручное сохранение текста раздела (добавление, правка, удаление)
+ * пересчитывает `usage` ключей раздела «summary» - после коммита записи под замком пересказа.
+ */
+describe('BookSummarySectionsService - SEO usage refresh after a manual save (F09-5)', () => {
+  const row = {
+    id: 's1',
+    number: 1,
+    title: 'T',
+    text: '<p>X</p>',
+    readerChapter: null,
+    createdAt: new Date(),
+    updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+    movedAt: null,
+  };
+
+  const makeService = () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(0),
+      bookSummarySection: {
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockResolvedValue(row),
+        update: jest.fn().mockResolvedValue(row),
+        delete: jest.fn().mockResolvedValue(row),
+        findUnique: jest.fn().mockResolvedValue({ updatedAt: row.updatedAt }),
+        findFirst: jest.fn().mockResolvedValue({ number: 1 }),
+        findMany: jest.fn().mockResolvedValue([{ id: 's1' }]),
+      },
+      chapter: { findUnique: jest.fn().mockResolvedValue(null) },
+    };
+    const committed = jest.fn();
+    const prisma = {
+      $transaction: jest.fn(async (cb: (client: typeof tx) => Promise<unknown>) => {
+        const result = await cb(tx);
+        committed();
+        return result;
+      }),
+      bookVersion: { findUnique: jest.fn().mockResolvedValue({ id: 'v1' }) },
+      bookSummarySection: {
+        findUnique: jest.fn().mockResolvedValue({ bookVersionId: 'v1' }),
+      },
+    };
+    const seo = { refreshQuietly: jest.fn().mockResolvedValue(undefined) };
+    const service = new BookSummarySectionsService(
+      prisma as unknown as PrismaService,
+      {} as ModeratorRolesService,
+      {} as GeoBlockRuleService,
+      seo as unknown as SeoUsageService,
+    );
+    return { service, seo, committed, tx };
+  };
+
+  it('create: refresh once, after the commit', async () => {
+    const { service, seo, committed } = makeService();
+    await service.create('v1', { title: 'T', text: '<p>X</p>' });
+    expect(seo.refreshQuietly).toHaveBeenCalledWith('v1', 'summary');
+    expect(seo.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(committed.mock.invocationCallOrder[0]).toBeLessThan(
+      seo.refreshQuietly.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('update: refresh once with the version of the section, after the commit', async () => {
+    const { service, seo, committed } = makeService();
+    await service.update('s1', {
+      title: 'T',
+      text: '<p>Y</p>',
+      readerChapter: null,
+      expectedUpdatedAt: row.updatedAt.toISOString(),
+    });
+    expect(seo.refreshQuietly).toHaveBeenCalledWith('v1', 'summary');
+    expect(seo.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(committed.mock.invocationCallOrder[0]).toBeLessThan(
+      seo.refreshQuietly.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('update refused with 409 - no refresh', async () => {
+    const { service, seo } = makeService();
+    await expect(
+      service.update('s1', {
+        title: 'T',
+        text: '<p>Y</p>',
+        readerChapter: null,
+        expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      }),
+    ).rejects.toThrow('changed by another editor');
+    expect(seo.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  it('remove: the deleted text leaves the pages - refresh once', async () => {
+    const { service, seo } = makeService();
+    await service.remove('v1', { sectionId: 's1', from: ['s1'] });
+    expect(seo.refreshQuietly).toHaveBeenCalledWith('v1', 'summary');
+    expect(seo.refreshQuietly).toHaveBeenCalledTimes(1);
   });
 });

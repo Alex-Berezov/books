@@ -15,6 +15,9 @@ import {
 } from '../../book-summary/book-summary-sections.service';
 import { SUMMARY_SECTION_LIMITS } from '../../book-summary/dto/create-book-summary-section.dto';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
+import { SeoUsageService } from '../../seo-core/seo-usage.service';
+import { SUMMARY_FOUND_PAGES, summaryPages, SummaryTexts } from '../../seo-core/seo-pages';
+import { withSeoCoverage } from '../../seo-core/seo-coverage';
 import { saveNotingAutoText } from '../content-draft/auto-text-landing';
 import { summaryHtml } from './summary-html';
 import {
@@ -31,6 +34,7 @@ import {
   sectionPrint,
   SummaryWriteData,
   toJson,
+  hasText,
   withItem,
   WriteItem,
 } from './summary-write.data';
@@ -232,6 +236,7 @@ export class SummaryWriteFields {
     private readonly prisma: PrismaService,
     private readonly summaries: BookSummaryService,
     private readonly sections: BookSummarySectionsService,
+    private readonly seo: SeoUsageService,
   ) {}
 
   /**
@@ -305,6 +310,17 @@ export class SummaryWriteFields {
     gate: DraftGate,
     index: number,
   ): Promise<SettleOutcome> {
+    const outcome = await this.settleInOrder(row, gate, index);
+    // SEO (`F09-5`): сводка по текстам хода и, если поле записано, отметка ядра - после коммита.
+    if (outcome !== 'gone') await this.noteSeo(row, gate, outcome === 'written');
+    return outcome;
+  }
+
+  private async settleInOrder(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
+    gate: DraftGate,
+    index: number,
+  ): Promise<SettleOutcome> {
     const { outcome, data } = await this.settleOne(row, gate, index);
     if (outcome !== 'written' || data?.items[index]?.target !== 'section') return outcome;
     for (const [i, next] of data.items.entries()) {
@@ -314,6 +330,49 @@ export class SummaryWriteFields {
       if (woke === 'waiting' || woke === 'gone') break;
     }
     return outcome;
+  }
+
+  /**
+   * Покрытие ключей SEO после записи хода (`F09-5`, `tech.md` §6): сводка `draftCoverage` по
+   * текстам хода - в его данные (ключей нет - поля нет); текст лёг в поле версии (`accepted`) -
+   * пересчёт `usage` ядра по принятому тексту. Сводка считается под замком пересказа по данным,
+   * прочитанным под ним, и тем же `tx` (B09): запись не ложится поверх свежих данных хода. Пересчёт
+   * ядра - после коммита своей транзакцией: замок ядра не берётся внутри замка пересказа. Текст
+   * к этому времени уже записан своей транзакцией: сбой учёта его не отменяет - только в лог.
+   */
+  async noteSeo(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
+    gate: DraftGate,
+    accepted: boolean,
+  ): Promise<void> {
+    await this.noteDraftCoverage(row, gate);
+    if (accepted) await this.seo.refreshQuietly(row.bookVersionId, 'summary');
+  }
+
+  /**
+   * Сводка черновика в данные хода под замком пересказа: ключей не стало - прежняя сводка снимается
+   * (`withSeoCoverage`). Сбой запроса в `tx` обрывает транзакцию целиком, поэтому обёртка сбоя
+   * (`SeoUsageService.quietly`) стоит вокруг всей транзакции, а не внутри неё.
+   */
+  private async noteDraftCoverage(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
+    gate: DraftGate,
+  ): Promise<void> {
+    await this.seo.quietly(`summary run ${row.id}`, () =>
+      withSummaryLock(this.prisma, row.bookVersionId, async (tx) => {
+        const current = await this.locked(tx, row.id, gate);
+        if (!current) return;
+        const coverage = await this.seo.draftCoverage(
+          row.bookVersionId,
+          current.row.language,
+          'summary',
+          summaryPages(draftTexts(current.data)),
+          { foundPages: SUMMARY_FOUND_PAGES, db: tx },
+        );
+        const next = withSeoCoverage(current.data, coverage);
+        if (next) await this.save(tx, row.id, next);
+      }),
+    );
   }
 
   private async settleOne(
@@ -452,6 +511,18 @@ export class SummaryWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
     index: number,
     confirmChapterChange: boolean,
+    seo = true,
+  ): Promise<void> {
+    await this.acceptWrite(row, index, confirmChapterChange);
+    // Принятый текст - в поле версии: сводка хода и отметка ядра (`F09-5`) после коммита записи.
+    // «Accept all» зовёт `noteSeo` один раз после всех пунктов (`seo: false`).
+    if (seo) await this.noteSeo(row, readyGate, true);
+  }
+
+  private async acceptWrite(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
+    index: number,
+    confirmChapterChange: boolean,
   ): Promise<void> {
     const gate = readyGate;
     const before = await this.read(row, gate);
@@ -557,6 +628,27 @@ export class SummaryWriteFields {
       await tx.contentDraft.update({ where: { id }, data: { data: toJson(data) } });
     });
   }
+}
+
+/**
+ * Тексты пересказа в черновике хода для раскладки страниц `summaryPages` (`F09-5`) - та же, что
+ * у принятых текстов (`SeoUsageService.refresh`). Текст без итога, не записанный отказом (`none`)
+ * и отброшенный редактором не в счёт - его на странице нет (как `draftPage` мира); разделы - по
+ * номеру.
+ */
+export function draftTexts(data: SummaryWriteData): SummaryTexts {
+  const live = data.items.filter(
+    (i) => hasText(i) && i.text !== '' && i.outcome !== 'none' && i.outcome !== 'discarded',
+  );
+  const of = (target: 'full' | 'brief') => live.find((i) => i.target === target)?.text ?? null;
+  return {
+    brief: of('brief'),
+    full: of('full'),
+    sections: live
+      .filter((i) => i.target === 'section')
+      .sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
+      .map((i) => ({ title: i.title ?? '', text: i.text })),
+  };
 }
 
 /**

@@ -24,6 +24,14 @@ const unaccented = (marker: string): string =>
 const covers = (other: string, spelling: string): boolean =>
   other === spelling || (other.endsWith('*') && spelling.startsWith(other.slice(0, -1)));
 
+const ANALYSIS_INTENT: Record<Language, string[]> = {
+  en: ['analysis', 'essay*'],
+  es: ['análisis', 'analisis', 'ensayo'],
+  fr: ['analyse*', 'dissertation', 'commentaire'],
+  pt: ['análise*', 'analise*', 'redação', 'redacao'],
+  ru: ['анализ*', 'сочинени*'],
+};
+
 const TARGETED_INTENTS = Object.values(SeoIntent).filter((intent) => intent !== 'offtopic');
 
 describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
@@ -42,6 +50,14 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
     expect([...intents].sort()).toEqual([...TARGETED_INTENTS].sort());
   });
 
+  // Решение `F09 | F09-5 круг 6 PM`: жанр разбора — подмножество маркеров разбора, без слов темы
+  // (список закреплён: слово темы в нём перестало бы требоваться для «найден»).
+  it('has analysisIntent as a non-empty subset of analysis', () => {
+    expect(lexicon.analysisIntent.length).toBeGreaterThan(0);
+    expect(lexicon.analysisIntent.filter((m) => !lexicon.analysis.includes(m))).toEqual([]);
+    expect(lexicon.analysisIntent).toEqual(ANALYSIS_INTENT[language]);
+  });
+
   it('has a non-empty piracy list', () => {
     expect(lexicon.piracy.length).toBeGreaterThan(0);
   });
@@ -53,6 +69,7 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
       lexicon.worldList,
       lexicon.summary,
       lexicon.analysis,
+      lexicon.analysisIntent,
       lexicon.quote,
       lexicon.question,
       lexicon.readOnline,
@@ -114,5 +131,37 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
       });
       expect(placed.target).not.toBe('excluded');
     }
+  });
+});
+
+// Хвост живой проверки F09-3 (ru, круг 3): «кончилось» без приставки — тоже вопрос о концовке,
+// тот же раздел, что «закончилось» (main_faq, намерение question).
+describe('SEO lexicon ru: ending questions without a prefix (F09-5)', () => {
+  const lexicon = SEO_LEXICONS.ru;
+  const ctx: SeoDistributeContext = {
+    lexicon,
+    title: normalizeSeoPhrase('Сердце тьмы'),
+    author: normalizeSeoPhrase('Джозеф Конрад'),
+    hasReader: true,
+    entities: [{ id: 'kurtz', forms: [normalizeSeoPhrase('Курц')] }],
+  };
+
+  it.each([
+    'сердце тьмы чем все кончилось',
+    'как кончилось',
+    'сердце тьмы чем кончилась',
+    'как все кончилось сердце тьмы',
+  ])('«%s» is an ending question: main_faq', (phrase) => {
+    const placed = placeSeoPhrase(normalizeSeoPhrase(phrase), null, ctx);
+    const reference = placeSeoPhrase(
+      normalizeSeoPhrase('сердце тьмы чем все закончилось'),
+      null,
+      ctx,
+    );
+    expect({ target: placed.target, intent: placed.intent }).toEqual({
+      target: reference.target,
+      intent: reference.intent,
+    });
+    expect(placed).toMatchObject({ target: 'main_faq', intent: 'question' });
   });
 });

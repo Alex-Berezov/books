@@ -3,7 +3,10 @@ import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { SeoModelVerdict } from './seo-distribute';
 import type { SeoProvidersConfig } from './providers/seo-providers.config';
-import { SEO_CORE_MAX_KEYWORDS, SeoCoreService } from './seo-core.service';
+import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
+import { SEO_CORE_TX } from './seo-core.lock';
+import { SeoCoreService } from './seo-core.service';
+import type { SeoUsageService } from './seo-usage.service';
 
 /**
  * Ветки сервиса, до которых e2e не дотягивается объёмом (F09-1, круги ревью 1-2; F09-3): потолок
@@ -124,17 +127,32 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       bookWorldEntity: { findUnique: jest.fn().mockResolvedValue(opts.entity ?? null) },
-      $transaction: jest.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      // `commit` — транзакция вернулась: пересчёт `usage` идёт после коммита, не внутри (S8)
+      $transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => {
+        const result = await fn(tx);
+        events.push('commit');
+        return result;
+      }),
+    };
+    const events: string[] = [];
+    const usage = {
+      refreshAllQuietly: jest.fn(() => {
+        events.push('refreshAll');
+        return Promise.resolve();
+      }),
     };
     const providers = { state: () => opts.providers ?? { volume: 'estimate', gsc: false } };
     return {
       svc: new SeoCoreService(
         prisma as unknown as PrismaService,
         providers as unknown as SeoProvidersConfig,
+        usage as unknown as SeoUsageService,
       ),
       tx,
       prisma,
       order,
+      usage,
+      events,
     };
   }
 
@@ -581,11 +599,9 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     const { svc, prisma, tx, order } = service({ keyword });
     await call(svc);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    // второй аргумент мок не объявляет, но jest пишет все переданные
-    expect((prisma.$transaction.mock.calls[0] as unknown[])[1]).toEqual({
-      timeout: 30_000,
-      maxWait: 10_000,
-    });
+    // второй аргумент мок не объявляет, но jest пишет все переданные; общий объект замка ядра
+    expect((prisma.$transaction.mock.calls[0] as unknown[])[1]).toBe(SEO_CORE_TX);
+    expect(SEO_CORE_TX).toEqual({ timeout: 30_000, maxWait: 10_000 });
     expect(tx.seoCore.upsert).toHaveBeenCalledTimes(1);
     expect(order[0]).toBe('lock');
     const sql = (tx.$queryRaw.mock.calls[0] as unknown as [TemplateStringsArray])[0].join('?');
@@ -780,6 +796,38 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     expect(world?.keywords[0]).toMatchObject({ target: 'world', entity: null, noPage: true });
   });
 
+  // Круг 5 (tests): вкладка - тот же порядок, что у промпта и `usage.primary` (`compareSeoRank`,
+  // решение `F09 | F09-5 круг 3` E): частота, группа, фраза, id; порядок чтения базы не в счёт.
+  it('get: rows of a section in rank order, not in the read order', async () => {
+    const { svc, prisma } = service();
+    prisma.bookVersion.findUnique.mockResolvedValue({ ...version, id: 'v1' });
+    const at = (id: string, phrase: string, volume: number | null) => ({
+      ...KEYWORD_ROW,
+      id,
+      phrase,
+      normalized: phrase,
+      volume,
+      tier: null,
+      target: 'summary',
+    });
+    prisma.seoCore.findUnique.mockResolvedValue({
+      builtAt: null,
+      volumeSource: null,
+      lastCostUsd: null,
+      gscSyncedAt: null,
+      keywords: [
+        at('k4', 'oblomov', null),
+        at('k3', 'ёлка обломова', 10),
+        at('k2', 'елка обломова', 10),
+        at('k1', 'stolz', 50),
+        at('k0', 'елка обломова', 10),
+      ],
+    });
+    const core = await svc.get('v1');
+    const summary = core.sections.find((x) => x.target === 'summary');
+    expect(summary?.keywords.map((k) => k.id)).toEqual(['k1', 'k0', 'k2', 'k3', 'k4']);
+  });
+
   it('update: re-excluding an excluded row keeps its machine reason', async () => {
     const keyword = {
       normalized: 'обломов скачать торрент',
@@ -970,5 +1018,103 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     const created = createdRows(tx).map((d) => d.target);
     expect(created).not.toContain('main_meta');
     expect(created).toContain('main_description');
+  });
+
+  // Хвост F09-3 (решение `F09 | F09-5 круг 1` S4): сборка читает все сущности версии — и скрытые:
+  // скрытая нужна правилу 2 как «нет страницы» (Q5), фильтр по `isVisible` в запросе её потерял бы
+  // и строка о скрытом герое ушла бы в раздел по остальным правилам.
+  it('buildInput: reads every entity of the version, hidden too, in key order under the cap', async () => {
+    const { svc, prisma } = service();
+    const input = await svc.buildInput('v1');
+    expect(prisma.bookVersion.findUnique).toHaveBeenCalledTimes(1);
+    const arg = prisma.bookVersion.findUnique.mock.calls[0][0] as {
+      where: unknown;
+      select: { worldEntities: unknown };
+    };
+    expect(arg.where).toEqual({ id: 'v1' });
+    expect(arg.select.worldEntities).toEqual({
+      select: {
+        id: true,
+        type: true,
+        key: true,
+        name: true,
+        aliases: true,
+        aliasExclusions: true,
+        isVisible: true,
+      },
+      orderBy: { key: 'asc' },
+      take: 500,
+    });
+    expect(input.entities.map((e) => [e.key, e.visible])).toEqual([
+      ['stolz', true],
+      ['oblomovka', true],
+      ['iya', true],
+      ['zakhar', false],
+    ]);
+    expect(input.ctx.entities.map((e) => e.id)).toEqual(['stolz', 'oblomovka', 'iya']);
+    expect((input.ctx.hiddenEntities ?? []).map((e) => e.id)).toEqual(['zakhar']);
+  });
+
+  // Решение `F09 | F09-5 круг 1` S8: строки сменили раздел или ранг — `usage` всех разделов
+  // пересчитывается после коммита записи, своей транзакцией и без отказа ответа.
+  describe('usage refresh after a committed write (S8)', () => {
+    const keyword = {
+      normalized: 'обломов',
+      target: 'main_meta',
+      excludeReason: null,
+      core: { bookVersionId: 'v1' },
+    };
+
+    it('writeBuild: once after the commit', async () => {
+      const { svc, usage, events } = service();
+      await build(svc);
+      expect(usage.refreshAllQuietly).toHaveBeenCalledTimes(1);
+      expect(usage.refreshAllQuietly).toHaveBeenCalledWith('v1');
+      expect(events).toEqual(['commit', 'refreshAll']);
+    });
+
+    it('writeBuild: a run that no longer owns the write refreshes nothing', async () => {
+      const { svc, usage } = service();
+      const written = await svc.writeBuild('v1', [], new Prisma.Decimal(0), {
+        owns: () => Promise.resolve(false),
+      });
+      expect(written).toBeNull();
+      expect(usage.refreshAllQuietly).toHaveBeenCalledTimes(0);
+    });
+
+    it('add, update and bulk: once after the commit', async () => {
+      const added = service();
+      await added.svc.add('v1', { phrase: 'обломов диван', target: 'main_faq' });
+      expect(added.usage.refreshAllQuietly).toHaveBeenCalledTimes(1);
+      expect(added.usage.refreshAllQuietly).toHaveBeenCalledWith('v1');
+      expect(added.events).toEqual(['commit', 'refreshAll']);
+
+      const updated = service({ keyword });
+      await updated.svc.update('k1', { target: 'main_faq' });
+      expect(updated.usage.refreshAllQuietly).toHaveBeenCalledTimes(1);
+      expect(updated.usage.refreshAllQuietly).toHaveBeenCalledWith('v1');
+      expect(updated.events).toEqual(['commit', 'refreshAll']);
+
+      const id1 = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+      const grouped = service({ existing: [row(id1, 'обломов', { target: 'main_meta' })] });
+      await grouped.svc.bulk('v1', { ids: [id1], target: 'main_faq' });
+      expect(grouped.usage.refreshAllQuietly).toHaveBeenCalledTimes(1);
+      expect(grouped.usage.refreshAllQuietly).toHaveBeenCalledWith('v1');
+      expect(grouped.events).toEqual(['commit', 'refreshAll']);
+    });
+
+    it('a write that failed refreshes nothing', async () => {
+      const full = service({ coreSize: SEO_CORE_MAX_KEYWORDS });
+      await expect(full.svc.add('v1', { phrase: 'обломов', target: 'main_faq' })).rejects.toThrow(
+        ConflictException,
+      );
+      expect(full.usage.refreshAllQuietly).toHaveBeenCalledTimes(0);
+
+      const gone = service({ keyword, current: null });
+      await expect(gone.svc.update('k1', { target: 'main_faq' })).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(gone.usage.refreshAllQuietly).toHaveBeenCalledTimes(0);
+    });
   });
 });

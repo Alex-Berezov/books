@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ContentDraft, Language, LlmOperation, Prisma } from '@prisma/client';
 import { PartContext } from '../draft-quality/draft-context';
+import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { lockSummary } from '../../book-summary/book-summary-lock';
 import { moneyUsd } from '../../llm/dto/llm-money';
@@ -351,14 +352,27 @@ export class SummaryWriteService {
           (a.item.number ?? 0) - (b.item.number ?? 0),
       );
     // По одному (`tech.md` §5): отказ - с тем, что уже записано (ревью `F06-3`, перенесено в `F06-5`).
-    await acceptInTurn(
-      (accepted) => order[accepted.length]?.index ?? null,
-      (index) => this.fields.accept(row, index, false),
-    );
+    // Сводка хода и отметка ядра (`F09-5`) - один раз после всех пунктов, и после отказа на
+    // середине: принятые до него тексты уже в полях версии.
+    let taken = 0;
+    try {
+      await acceptInTurn(
+        (accepted) => order[accepted.length]?.index ?? null,
+        async (index) => {
+          await this.fields.accept(row, index, false, false);
+          taken++;
+        },
+      );
+    } finally {
+      if (taken > 0) await this.fields.noteSeo(row, readyGate, true);
+    }
     return this.get(id);
   }
 
-  /** «Discard» предложения или ждущего раздела: поле не трогается. */
+  /**
+   * «Discard» предложения или ждущего раздела: поле не трогается, сводка покрытия черновика
+   * пересчитывается - отброшенного текста на странице нет (`draftTexts`, ревью `F09-5` круг 3).
+   */
   async discardItem(id: string, index: number): Promise<SummaryWriteDto> {
     const row = await this.row(id);
     this.itemOf(row, readWriteData(row.data), index);
@@ -374,6 +388,7 @@ export class SummaryWriteService {
     if (changed?.items[index]?.outcome !== 'discarded') {
       throw llmTaskConflict(SUMMARY_ITEM_NOT_PROPOSED, 'The text is not a proposal');
     }
+    await this.fields.noteSeo(row, readyGate, false);
     return this.get(id);
   }
 
@@ -438,6 +453,8 @@ export class SummaryWriteService {
       language: version.language,
       dossier: context.dossier?.data ?? null,
       glossary: context.glossaryData,
+      // Оценка считает те же запросы, что уйдут модели: с блоком и правилом ключей (`F09-5`).
+      seo: await keywordsForTarget(this.prisma, versionId, 'summary'),
     };
     const plan = context.dossier ? runPlanOf(context.dossier.data) : [];
     const upperBound = plan.length === 0;
@@ -495,6 +512,7 @@ export class SummaryWriteService {
       language: row.language,
       dossier: dossier?.data ?? null,
       glossary: glossary?.data ?? null,
+      seo: await keywordsForTarget(this.prisma, row.bookVersionId, 'summary'),
     };
     if (item.target === 'section') {
       const section = plan.find((p) => p.number === item.number);

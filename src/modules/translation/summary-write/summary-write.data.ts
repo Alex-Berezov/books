@@ -5,6 +5,7 @@ import { isRecord } from '../../../shared/prisma/json-record.util';
 import { QualityLoopResume, ReviewState } from '../draft-quality/quality-loop';
 import { DraftRemark, SUMMARY_REMARK_CODES } from '../draft-quality/text-checks';
 import { DRAFT_DATA_INVALID } from '../content-draft/content-draft.constants';
+import { SeoCoverage, seoCoverageField } from '../../seo-core/seo-coverage';
 import { SummaryTarget } from './summary-checks';
 
 /**
@@ -128,6 +129,11 @@ export interface SummaryWriteData {
   plannedSections: number | null;
   /** Оплаченный текст хода до итога части (Р3). */
   pending: PendingText | null;
+  /**
+   * Покрытие ключей SEO раздела «summary» текстами хода (`F09-5`, `tech.md` §6): ставится после
+   * записи хода, только когда у версии есть ключи; нет ключей - поля нет.
+   */
+  seoCoverage?: SeoCoverage;
 }
 
 export const emptyWriteData = (owns: FieldOwnership, written: WrittenPrint): SummaryWriteData => ({
@@ -281,6 +287,7 @@ export function readWriteData(data: unknown): SummaryWriteData {
     },
     plannedSections: intOf(d.plannedSections),
     pending: pendingOf(d.pending),
+    ...seoCoverageField(d.seoCoverage),
   };
 }
 

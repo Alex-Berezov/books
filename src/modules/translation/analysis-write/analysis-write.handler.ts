@@ -3,6 +3,7 @@ import { ContentDraft, LlmOperation, LlmTask, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { lockBookAnalysis } from '../../book-analysis/book-analysis-lock';
 import { LlmService } from '../../llm/llm.service';
+import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { SourceFetcherService } from '../../source-fetch/source-fetcher.service';
 import type { SourceFetchResult } from '../../source-fetch/source-fetch.types';
 import { EnqueueTaskInput, LlmTaskService } from '../../llm-worker/llm-task.service';
@@ -537,13 +538,13 @@ export class AnalysisWriteHandler {
     });
   }
 
-  /** Досье, глоссарий, главы, сохранённый анализ и ключи другого языка - вход шага. */
+  /** Досье, глоссарий, главы, сохранённый анализ, ключи другого языка и SEO-ключи - вход шага. */
   async contextOf(
     row: ContentDraft,
     dossier: unknown,
     data: AnalysisWriteData,
   ): Promise<StepContext> {
-    const [version, glossary, chapters, state, otherKeys, versions] = await Promise.all([
+    const [version, glossary, chapters, state, otherKeys, versions, seo] = await Promise.all([
       this.prisma.bookVersion.findUnique({
         where: { id: row.bookVersionId },
         select: { title: true, author: true, originalLanguage: true, originalTitle: true },
@@ -562,6 +563,7 @@ export class AnalysisWriteHandler {
         select: { title: true, author: true, originalTitle: true },
         take: NAME_VERSIONS_MAX,
       }),
+      keywordsForTarget(this.prisma, row.bookVersionId, 'analysis'),
     ]);
     return {
       language: row.language,
@@ -573,6 +575,7 @@ export class AnalysisWriteHandler {
       merged: data.merged,
       chapters: withChapterText(chapters),
       otherKeys,
+      seo,
       originalLanguage: version?.originalLanguage ?? '',
       originalTitles: [
         ...new Set([version?.originalTitle ?? '', ...versions.map((v) => v.originalTitle ?? '')]),

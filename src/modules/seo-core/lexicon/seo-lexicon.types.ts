@@ -27,6 +27,12 @@ export interface SeoLexicon {
   summary: readonly string[];
   /** Правило 5: разбор. Цитаты — подмножество с намерением `quote`. */
   analysis: readonly string[];
+  /**
+   * Подмножество `analysis`, которое называет жанр страницы («анализ», «essay»), а не тему: в тексте
+   * разбора его нет, поэтому покрытие ключа его не требует (`seo-coverage.ts`). Слова темы («символ»,
+   * «themes») — требует (решение `F09 | F09-5 круг 6 PM`). Раскладка ядра поле не читает.
+   */
+  analysisIntent: readonly string[];
   quote: readonly string[];
   /** Правило 6: вопрос. */
   question: readonly string[];

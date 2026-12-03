@@ -37,6 +37,7 @@ export const SEO_LEXICON_FR: SeoLexicon = {
     'morale',
     'citation*',
   ],
+  analysisIntent: ['analyse*', 'dissertation', 'commentaire'],
   quote: ['citation*'],
   question: [
     'pourquoi',

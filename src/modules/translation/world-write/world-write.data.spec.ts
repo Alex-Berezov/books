@@ -311,6 +311,20 @@ describe('world run data', () => {
     expect(readWorldData({ steps: 'x' }).stepsBroken).toBe(true);
     expect(readWorldData(null).stepsBroken).toBe(false);
   });
+
+  // F09-5 (ревью круг 1): форма сводки сущности сверяется общей `seoCoverageOf`, до строк ключей.
+  it('seoCoverage: a coverage of a wrong form drops out by the shared check, a good one stays', () => {
+    const good = {
+      primaryUsed: 1,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'anna', primary: true, found: true, exact: 1 }],
+      warnings: [],
+    };
+    const brokenKeyword = { ...good, keywords: [{ id: 'k1', phrase: 'anna' }] };
+    const data = readWorldData({ seoCoverage: { anna: good, ivan: brokenKeyword, oleg: 'x' } });
+    expect(data.seoCoverage).toEqual({ anna: good });
+    expect(readWorldData({ seoCoverage: { ivan: brokenKeyword } }).seoCoverage).toBeUndefined();
+  });
 });
 
 describe('block prints', () => {

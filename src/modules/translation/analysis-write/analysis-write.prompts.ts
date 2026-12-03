@@ -1,6 +1,12 @@
 import { Language } from '@prisma/client';
 import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import { LlmChatMessage } from '../../llm/openrouter.client';
+import {
+  asSecondary,
+  keywordBlock,
+  SeoPromptKeywords,
+  withSeoRule,
+} from '../../seo-core/prompt-keywords';
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
@@ -13,6 +19,7 @@ import {
   ANALYSIS_READER_WRITE_STAGE,
   ANALYSIS_QUOTES_WRITE_STAGE,
   ANALYSIS_REVIEW_STAGE,
+  CARD_STEP,
   EXTERNAL_STEP,
   READER_STEP,
 } from './analysis-write.constants';
@@ -419,6 +426,7 @@ function messages(
   redo: StepRedo | null,
   outside: readonly string[],
   previousOf: (draft: StepDraft) => unknown = (draft) => draft.blocks,
+  seo: { at: number; keys: SeoPromptKeywords } | null = null,
 ): LlmChatMessage[] {
   const all = redo
     ? [
@@ -439,8 +447,10 @@ function messages(
         remarks,
       )
     : '';
+  // Правило ключей - после правил качества и перед правилом ограды, с фактическим именем блока.
+  const withKeys = withSeoRule(system, seo && { name: names[seo.at], keys: seo.keys });
   return [
-    { role: 'system', content: `${system}\n\n${FENCE_RULE}` },
+    { role: 'system', content: `${withKeys}\n\n${FENCE_RULE}` },
     { role: 'user', content: `${lead(names)}\n\n${body.join('\n\n')}${redoText}` },
   ];
 }
@@ -495,6 +505,11 @@ interface StepPromptInput {
   regen?: StepRegen | null;
   /** Язык оригинала книги - вход внешнего шага (`tech.md` §2); пусто - неизвестен. */
   originalLanguage?: string;
+  /**
+   * SEO-ключи раздела «analysis» (`F09-5`); `null` - ключей нет, запрос байт в байт прежний.
+   * Внешний шаг их не получает (решение арбитра `F09 | F09-5`).
+   */
+  seo?: SeoPromptKeywords | null;
 }
 
 /**
@@ -614,6 +629,11 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   ];
   const exampleAt = items.length - 2;
   const bookAt = items.length - 1;
+  // PRIMARY - только шагу 1 с его regen и redo: шаги 2-4 пишут ту же страницу, правило «главный
+  // в заголовке или первом абзаце» им не даётся (решение `F09 | F09-5 круг 1` S6).
+  const keys = input.seo && (input.step === CARD_STEP ? input.seo : asSecondary(input.seo));
+  // Блок ключей - последним, после подсчёта позиций: номера `n[]` ведущей фразы не сдвигаются.
+  const seo = keys ? { at: items.push(keywordBlock(keys)) - 1, keys } : null;
   return shapedRequest(
     STEP_STAGES[input.step],
     STEP_SHAPES[input.step],
@@ -633,6 +653,8 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
         `${n[bookAt]}. The sample shows the form and the level only: never take its content.`,
       input.redo,
       [],
+      undefined,
+      seo,
     ),
   );
 }

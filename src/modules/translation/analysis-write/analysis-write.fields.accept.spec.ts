@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { EMPTY_BOOK_ANALYSIS, StoredBookAnalysis } from '../../book-analysis/book-analysis-data';
 import type {
   BookAnalysisService,
@@ -24,9 +24,13 @@ import {
   analysisRegenGate,
   analysisRunGate,
   AnalysisWriteFields,
+  draftBlocks,
   planStep,
   withThemeLinks,
 } from './analysis-write.fields';
+import type { SeoCoverage } from '../../seo-core/seo-coverage';
+import { analysisPage } from '../../seo-core/seo-pages';
+import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { quotePrint } from './analysis-write.steps';
 
 /**
@@ -151,9 +155,23 @@ function harness(
       return true;
     },
   );
+  // SEO-учёт хода (`F09-5`): настоящий сервис (его тихие обёртки), чтение и пересчёт подменены -
+  // ключей нет, сводки нет.
+  const seo = new SeoUsageService({} as PrismaService);
+  const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  // Шпион на прототипе один на файл: счёт - с этого стенда, а не с прошлых тестов.
+  warn.mockClear();
+  const usage = {
+    draftCoverage: jest.spyOn(seo, 'draftCoverage').mockResolvedValue(null),
+    refresh: jest.spyOn(seo, 'refresh').mockResolvedValue(undefined),
+    refreshQuietly: jest.spyOn(seo, 'refreshQuietly'),
+    quietly: jest.spyOn(seo, 'quietly'),
+    warn,
+  };
   const fields = new AnalysisWriteFields(
     prisma as unknown as PrismaService,
     { saveGuarded } as unknown as BookAnalysisService,
+    seo,
   );
   const run = () => readAnalysisData(db.row.data);
   const codeOf = async (promise: Promise<unknown>) => {
@@ -161,7 +179,7 @@ function harness(
     expect(error).toBeInstanceOf(ConflictException);
     return (error as ConflictException).getResponse() as Record<string, unknown>;
   };
-  return { db, fields, run, saveGuarded, written, codeOf, tx };
+  return { db, fields, run, saveGuarded, written, codeOf, tx, usage };
 }
 
 const EDITED = [{ ...ANNA, description: 'edited by the editor' }];
@@ -1391,5 +1409,131 @@ describe('F07-2b, /fix 3: the limit of the sources by the fact and one source of
       { ...ANNA, themeKeys: ['love'] },
       { ...BORIS, themeKeys: ['war'] },
     ]);
+  });
+});
+
+describe('SEO after Accept (F09-5)', () => {
+  const proposal = (stored: StoredBookAnalysis) =>
+    item('characters', {
+      hash: blockPrint(targetValue(stored, 'characters')),
+      value: [ANNA, BORIS],
+    });
+
+  it('usage is refreshed once, after the accepted block is committed', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const h = harness(runData([proposal(stored)]), stored);
+    h.usage.refresh.mockImplementation(() => {
+      expect(h.db.stored.characters).toEqual([ANNA, BORIS]);
+      expect(h.run().items[0].outcome).toBe('accepted');
+      return Promise.resolve();
+    });
+    await h.fields.accept(ROW, 0);
+    expect(h.usage.refresh).toHaveBeenCalledTimes(1);
+    expect(h.usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    expect(h.usage.refreshQuietly).toHaveBeenCalledWith('v1', 'analysis');
+  });
+
+  it('a refused Accept refreshes nothing', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const h = harness(runData([proposal(stored)]), {
+      ...stored,
+      characters: [{ ...ANNA, description: 'edited again' }],
+    });
+    await h.codeOf(h.fields.accept(ROW, 0));
+    expect(h.usage.refresh).not.toHaveBeenCalled();
+  });
+
+  it('with keywords the coverage of the run draft goes into the run data', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const data = { ...runData([proposal(stored)]), merged: { mainIdea: 'A book about bells.' } };
+    const h = harness(data, stored);
+    const coverage: SeoCoverage = {
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'bells', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'bells' }],
+    };
+    h.usage.draftCoverage.mockResolvedValue(coverage);
+    await h.fields.accept(ROW, 0);
+    // Сводка - под замком хода тем же соединением `tx` (B09), страница - `analysisPage`.
+    expect(h.usage.draftCoverage).toHaveBeenCalledTimes(1);
+    expect(h.usage.draftCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      'analysis',
+      [analysisPage({ mainIdea: 'A book about bells.' })],
+      { db: h.tx },
+    );
+    expect(h.run().seoCoverage).toEqual(coverage);
+  });
+
+  it('Accept for «Accept all» (seo: false) leaves the coverage and the refresh to the pass', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const h = harness(runData([proposal(stored)]), stored);
+    await h.fields.accept(ROW, 0, undefined, false);
+    expect(h.db.stored.characters).toEqual([ANNA, BORIS]);
+    expect(h.usage.draftCoverage).not.toHaveBeenCalled();
+    expect(h.usage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  it('a failed refresh does not undo the accepted block', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const h = harness(runData([proposal(stored)]), stored);
+    h.usage.refresh.mockRejectedValue(new Error('lock timeout'));
+    await expect(h.fields.accept(ROW, 0)).resolves.toBeUndefined();
+    expect(h.run().items[0].outcome).toBe('accepted');
+  });
+
+  // Круг 4 (решение `F09 | F09-5 круг 4` F): отброшенный блок на странице не стоит.
+  it('Discard recounts the coverage without the discarded block; no core refresh', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const data = {
+      ...runData([proposal(stored)]),
+      merged: { mainIdea: 'A book about bells.', characters: [ANNA, BORIS] },
+    };
+    const h = harness(data, stored);
+    await h.fields.discardItem(ROW, 0);
+    expect(h.run().items[0].outcome).toBe('discarded');
+    expect(h.usage.draftCoverage).toHaveBeenCalledTimes(1);
+    expect(h.usage.draftCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      'analysis',
+      [analysisPage({ mainIdea: 'A book about bells.' })],
+      { db: h.tx },
+    );
+    expect(h.usage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
+  it('draftBlocks: a target is dropped only when every item of it is discarded or none', () => {
+    const merged = { mainIdea: 'Idea.', characters: [ANNA], themes: [] };
+    const data = {
+      ...runData([
+        item('characters', { outcome: 'discarded' }),
+        item('characters', { outcome: 'accepted' }),
+        item('mainIdea', { outcome: 'none' }),
+      ]),
+      merged,
+    };
+    expect(draftBlocks(data)).toEqual({ characters: [ANNA], themes: [] });
+    expect(data.merged).toBe(merged);
+    expect(draftBlocks({ ...data, items: [] })).toEqual(merged);
+  });
+
+  it('a failed coverage in the run transaction does not undo the accepted block', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const h = harness(runData([proposal(stored)]), stored);
+    h.usage.draftCoverage.mockRejectedValue(new Error('current transaction is aborted'));
+    await expect(h.fields.accept(ROW, 0)).resolves.toBeUndefined();
+    expect(h.db.stored.characters).toEqual([ANNA, BORIS]);
+    expect(h.run().items[0].outcome).toBe('accepted');
+    expect(h.usage.refreshQuietly).toHaveBeenCalledTimes(1);
+    // Сбой ловит общая обёртка вокруг всей транзакции хода (первый вызов), второй - пересчёт ядра.
+    expect(h.usage.quietly).toHaveBeenCalledTimes(2);
+    expect(h.usage.quietly).toHaveBeenNthCalledWith(1, 'analysis run d1', expect.any(Function));
+    expect(h.usage.warn).toHaveBeenCalledTimes(1);
+    expect(h.usage.warn).toHaveBeenCalledWith(
+      'SEO usage of analysis run d1 not updated: Error: current transaction is aborted',
+    );
   });
 });

@@ -38,6 +38,9 @@ export const worldPairContext = (entities = new Map<string, { type: string }>())
   names: { titles: ['B'], authors: ['A'] },
 });
 
+/** Ядро без строк раздела `world_entity` (`F09-5`): шаги страниц идут без ключей. */
+export const noSeoKeywords = () => ({ findMany: jest.fn().mockResolvedValue([]) });
+
 /** Зависимости обработчика хода по именам - порядок конструктора `WorldWriteHandler`. */
 interface WorldWriteHandlerDeps {
   prisma: PrismaService;
@@ -60,8 +63,11 @@ export function worldWriteHandler(
 ): WorldWriteHandler {
   const dep = <K extends keyof WorldWriteHandlerDeps>(name: K) =>
     (deps[name] ?? {}) as WorldWriteHandlerDeps[K];
+  // Ключи SEO сущности (`F09-5`): спека без своей подставки ядра - ключей нет, промпт прежний.
+  const prisma = (deps.prisma ?? {}) as Record<string, unknown>;
+  if (!('seoKeyword' in prisma)) prisma.seoKeyword = noSeoKeywords();
   return new WorldWriteHandler(
-    dep('prisma'),
+    prisma as unknown as PrismaService,
     dep('llm'),
     dep('tasks'),
     dep('dossiers'),

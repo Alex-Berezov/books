@@ -8,6 +8,7 @@ import {
   SEO_META_LIMIT,
   seoRuleOf,
   type SeoDistributeContext,
+  restIndices,
 } from './seo-distribute';
 import { normalizeSeoPhrase } from './seo-normalize';
 
@@ -852,5 +853,27 @@ describe('F09-4: the GSC hint and the measured rule', () => {
   it('seoRuleOf: measured low is rule 6 (FAQ), estimated low stays rule 8', () => {
     expect(seoRuleOf('обломов и ольга', 'low', c, true)).toBe('faq');
     expect(seoRuleOf('обломов и ольга', 'low', c)).toBe('fallback');
+  });
+});
+
+// Решение `F09 | F09-5 круг 7`: слова вне названия и автора для покрытия — те же, что `rest` раскладки.
+describe('restIndices (F09-5, круг 7)', () => {
+  const words = (phrase: string) => phrase.split(' ');
+  it.each([
+    ['the plot against america summary', 'the plot against america', 'philip roth', [4]],
+    ['иван обломов гончаров', 'обломов', 'иван гончаров', []],
+    ['обломов гончаров анализ', 'обломов', 'иван гончаров', [1, 2]],
+    ['сердце тьмы джозеф конрад смысл', 'сердце тьмы', 'джозеф конрад', [4]],
+    ['heart of darkness summary', 'сердце тьмы', 'джозеф конрад', [0, 1, 2, 3]],
+  ] as Array<[string, string, string, number[]]>)(
+    '«%s» of «%s» by «%s» → %j',
+    (phrase, title, author, rest) => {
+      expect(restIndices(words(phrase), { title, author })).toEqual(rest);
+    },
+  );
+
+  it('the longest matched title wins, an alternative one too', () => {
+    const book = { title: 'гамлет', altTitles: ['гамлет принц датский'], author: 'шекспир' };
+    expect(restIndices(words('гамлет принц датский анализ'), book)).toEqual([3]);
   });
 });

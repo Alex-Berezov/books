@@ -37,6 +37,7 @@ function setup() {
     settle: jest.fn(),
     chapterChanges: jest.fn().mockResolvedValue([]),
     accept: jest.fn(),
+    noteSeo: jest.fn().mockResolvedValue(undefined),
   };
   const service = new SummaryWriteService(
     prisma as unknown as PrismaService,
@@ -75,6 +76,91 @@ describe('SummaryWriteService.acceptAll: отказ посреди', () => {
       acceptedIndexes: [0],
       stoppedIndex: 1,
     });
+  });
+});
+
+describe('SummaryWriteService.acceptAll: учёт SEO один раз после всех пунктов (F09-5)', () => {
+  it('все приняты - пункты без своего учёта, затем один noteSeo с отметкой ядра', async () => {
+    const { service, fields } = setup();
+    (service as unknown as { get: jest.Mock }).get = jest.fn().mockResolvedValue({});
+    await service.acceptAll('d1');
+    expect(fields.accept).toHaveBeenCalledTimes(2);
+    expect(fields.accept).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'd1' }),
+      0,
+      false,
+      false,
+    );
+    expect(fields.accept).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'd1' }),
+      1,
+      false,
+      false,
+    );
+    expect(fields.noteSeo).toHaveBeenCalledTimes(1);
+    expect(fields.noteSeo).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1' }),
+      expect.anything(),
+      true,
+    );
+    expect(fields.noteSeo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      fields.accept.mock.invocationCallOrder[1],
+    );
+  });
+
+  it('отказ после принятого - учёт всё равно один раз: принятый текст уже в поле', async () => {
+    const { service, fields } = setup();
+    fields.accept
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(llmTaskConflict('SUMMARY_FIELD_CHANGED', 'changed'));
+    await refusal(service);
+    expect(fields.noteSeo).toHaveBeenCalledTimes(1);
+  });
+
+  it('отказ на первом - ничего не принято, учёта нет', async () => {
+    const { service, fields } = setup();
+    fields.accept.mockRejectedValueOnce(llmTaskConflict('SUMMARY_FIELD_CHANGED', 'changed'));
+    await refusal(service);
+    expect(fields.noteSeo).not.toHaveBeenCalled();
+  });
+});
+
+/** Круг 3 F09-5 (code-review): «Discard» пересчитывает сводку черновика, без пересчёта ядра. */
+describe('SummaryWriteService.discardItem: сводка покрытия после «Discard» (F09-5)', () => {
+  function discardSetup(outcome: string) {
+    const { service, fields } = setup();
+    const mutate = jest.fn((_row: unknown, _gate: unknown, fn: (d: object) => unknown) => {
+      const next = fn({
+        written: { sections: {} },
+        items: [{ ...proposed(1), outcome }, proposed(2)],
+      });
+      return Promise.resolve(next);
+    });
+    Object.assign(fields, { mutate });
+    jest.spyOn(service, 'get').mockResolvedValue({} as never);
+    return { service, fields, mutate };
+  }
+
+  it('отброшено - сводка черновика пересчитана, ядро не трогается', async () => {
+    const { service, fields, mutate } = discardSetup('proposed');
+    await service.discardItem('d1', 0);
+    expect(fields.noteSeo).toHaveBeenCalledTimes(1);
+    expect(fields.noteSeo).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1' }),
+      expect.anything(),
+      false,
+    );
+    expect(fields.noteSeo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mutate.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('не предложение - 409, учёта нет', async () => {
+    const { service, fields } = discardSetup('accepted');
+    await expect(service.discardItem('d1', 0)).rejects.toBeInstanceOf(ConflictException);
+    expect(fields.noteSeo).not.toHaveBeenCalled();
   });
 });
 

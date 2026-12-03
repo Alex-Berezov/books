@@ -1,11 +1,12 @@
 import { createHash } from 'crypto';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { ModeratorRolesService } from '../../common/roles/moderator-roles.service';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { BookWorldService, WORLD_QUOTE_CHAPTERS_BATCH } from './book-world.service';
 import { WorldGeoPass, type WorldGeoService } from './world-geo.service';
 import type { WorldMapService } from './world-map.service';
+import type { SeoUsageService } from '../seo-core/seo-usage.service';
 import { geoFingerprint } from './world-geo';
 import { BOOK_WORLD_LIMITS } from './dto/book-world-blocks.dto';
 import type { UpdateBookWorldDto, UpdateBookWorldEntityDto } from './dto/update-book-world.dto';
@@ -113,6 +114,7 @@ function setup(opts: { saved?: Row[]; chapters?: Record<number, string> } = {}) 
       count: jest.fn().mockResolvedValue(saved.length),
       create: jest.fn((args: { data: Row }) => Promise.resolve(savedRow('x', args.data))),
       update: jest.fn((args: { data: Row }) => Promise.resolve(savedRow('x', args.data))),
+      delete: jest.fn().mockResolvedValue({}),
     },
     chapter: { findMany: chapterFindMany },
     $queryRaw: queryRaw,
@@ -125,12 +127,19 @@ function setup(opts: { saved?: Row[]; chapters?: Record<number, string> } = {}) 
   };
   const geo = { refresh: jest.fn().mockResolvedValue(0) };
   const worldMap = { buildBookMap: jest.fn(), buildPlaceMap: jest.fn() };
+  const seoUsage = {
+    refresh: jest.fn<Promise<void>, [string, string, string[]?]>().mockResolvedValue(undefined),
+    refreshQuietly: jest
+      .fn<Promise<void>, [string, string, string[]?]>()
+      .mockResolvedValue(undefined),
+  };
   const service = new BookWorldService(
     prisma as unknown as PrismaService,
     { isModerator: jest.fn() } as unknown as ModeratorRolesService,
     geo as unknown as WorldGeoService,
     // Запись тайлы OSM не берёт (`F08-12d`): карта в ответе записи всегда null.
     worldMap as unknown as WorldMapService,
+    seoUsage as unknown as SeoUsageService,
   );
   const save = (entities: Row[], dryRun = true) =>
     service.saveVersion(
@@ -160,6 +169,7 @@ function setup(opts: { saved?: Row[]; chapters?: Record<number, string> } = {}) 
     onTransaction,
     geo,
     worldMap,
+    seoUsage,
     service,
   };
 }
@@ -311,6 +321,87 @@ describe('BookWorldService: запись сущности и присутств�
     expect(saved.world?.map).toBeNull();
     expect(worldMap.buildBookMap).not.toHaveBeenCalled();
     expect(worldMap.buildPlaceMap).not.toHaveBeenCalled();
+  });
+
+  // F09-5 (`tech.md` §6): ручное сохранение пересчитывает отметку `usage` ключей после коммита
+  // записи; запись хода мира (`within`) ведёт учёт сама; dryRun и отказ - без пересчёта.
+  describe('отметка покрытия SEO после ручного сохранения (F09-5)', () => {
+    const body = {
+      language: 'en',
+      type: 'character',
+      name: 'Hero',
+    } as unknown as UpdateBookWorldEntityDto;
+
+    it('сохранение сущности - refresh по её ключу, после записи', async () => {
+      const ctx = setup({ chapters: { 1: '<p>Hero.</p>' } });
+      await ctx.service.saveEntity('v1', 'a', body, false);
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['a']);
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledTimes(1);
+      expect(ctx.prisma.bookWorldEntity.create.mock.invocationCallOrder[0]).toBeLessThan(
+        ctx.seoUsage.refreshQuietly.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('импорт версии - refresh только записанных импортом сущностей, после записи', async () => {
+      const ctx = setup({
+        chapters: { 1: '<p>Hero came.</p>' },
+        saved: [savedRow('c', { firstPublishedAt: new Date() })],
+      });
+      await ctx.save([hero('a'), hero('b')], false);
+      // Ключи импорта одной транзакцией; сущность версии вне тела (`c`) не пересчитывается.
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity', ['a', 'b']);
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledTimes(1);
+      expect(ctx.prisma.bookWorldEntity.create.mock.invocationCallOrder[1]).toBeLessThan(
+        ctx.seoUsage.refreshQuietly.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('dryRun, отказ проверки и запись хода мира (within) - без пересчёта', async () => {
+      const ctx = setup({ chapters: { 1: '<p>Hero.</p>' } });
+      await ctx.service.saveEntity('v1', 'a', body, true);
+      await ctx.save([hero('a')]);
+      await ctx.messages([hero('a', { relations: [{ to: 'ghost', label: 'x' }] })], false);
+      await ctx.service.saveEntity('v1', 'a', body, false, {}, () => Promise.resolve());
+      expect(ctx.seoUsage.refreshQuietly).not.toHaveBeenCalled();
+    });
+
+    it('удаление сущности - refresh раздела без ключей после удаления: строки удалённой теряют usage', async () => {
+      const ctx = setup({ chapters: { 1: '<p>Hero.</p>' } });
+      ctx.prisma.bookWorldEntity.findUnique.mockResolvedValue({
+        isListed: false,
+        firstPublishedAt: null,
+      });
+      await ctx.service.remove('v1', 'a');
+      expect(ctx.prisma.bookWorldEntity.delete).toHaveBeenCalledTimes(1);
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledWith('v1', 'world_entity');
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledTimes(1);
+      expect(ctx.seoUsage.refreshQuietly.mock.calls[0]).toHaveLength(2);
+      expect(ctx.prisma.bookWorldEntity.delete.mock.invocationCallOrder[0]).toBeLessThan(
+        ctx.seoUsage.refreshQuietly.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('отказ удаления (была на сайте) - без пересчёта', async () => {
+      const ctx = setup({ chapters: { 1: '<p>Hero.</p>' } });
+      ctx.prisma.bookWorldEntity.findUnique.mockResolvedValue({
+        isListed: false,
+        firstPublishedAt: new Date(),
+      });
+      await expect(ctx.service.remove('v1', 'a')).rejects.toBeInstanceOf(ConflictException);
+      expect(ctx.prisma.bookWorldEntity.delete).not.toHaveBeenCalled();
+      expect(ctx.seoUsage.refreshQuietly).not.toHaveBeenCalled();
+    });
+
+    it('учёт - общей обёрткой refreshQuietly (сбой в лог - её дело), а не голым refresh', async () => {
+      const ctx = setup({ chapters: { 1: '<p>Hero.</p>' } });
+      ctx.seoUsage.refresh.mockRejectedValue(new Error('db down'));
+      await expect(ctx.service.saveEntity('v1', 'a', body, false)).resolves.toMatchObject({
+        entity: { key: 'a' },
+      });
+      await ctx.save([hero('a')], false);
+      expect(ctx.seoUsage.refresh).not.toHaveBeenCalled();
+      expect(ctx.seoUsage.refreshQuietly).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('ответ записи места после проверки точки (F08-12a, ревью круга 2-3)', () => {

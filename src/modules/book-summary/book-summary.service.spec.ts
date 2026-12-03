@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Prisma } from '@prisma/client';
 import { ModeratorRolesService } from '../../common/roles/moderator-roles.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { BookSummaryService } from './book-summary.service';
 
 interface SummaryDelegate {
@@ -47,13 +48,19 @@ describe('BookSummaryService', () => {
   let service: BookSummaryService;
   let prisma: PrismaStub;
   let tx: TxStub;
+  let seo: { refreshQuietly: jest.Mock };
 
   beforeEach(() => {
     tx = createTxStub();
     prisma = createPrismaStub(tx);
     // Настоящий сервис ролей поверх тех же стабов — см. `comments.service.spec`.
     const moderatorRoles = new ModeratorRolesService(prisma as unknown as PrismaService);
-    service = new BookSummaryService(prisma as unknown as PrismaService, moderatorRoles);
+    seo = { refreshQuietly: jest.fn().mockResolvedValue(undefined) };
+    service = new BookSummaryService(
+      prisma as unknown as PrismaService,
+      moderatorRoles,
+      seo as unknown as SeoUsageService,
+    );
   });
 
   // Сторож `LEGACY-170` выставляет список почт; снимать его надо здесь, иначе
@@ -329,6 +336,45 @@ describe('BookSummaryService', () => {
     expect(tx.bookSummary.update).toHaveBeenCalledWith({
       where: { id: 's1' },
       data: { summary: '<p></p>', hasText: false },
+    });
+  });
+
+  /**
+   * `F09-5` (`tech.md` §6): ручное сохранение полного и «Очень кратко» пересчитывает `usage` ключей
+   * раздела «summary» - после коммита записи (транзакция уже закрыта), отказ записи не пересчитывает.
+   */
+  describe('SEO usage refresh after a manual save (F09-5)', () => {
+    it('upsertForVersion: refresh once, after the summary transaction', async () => {
+      prisma.bookVersion.findUnique.mockResolvedValue({ id: 'v1' });
+      tx.bookSummary.findFirst.mockResolvedValue(null);
+      tx.bookSummary.create.mockResolvedValue({ id: 's1' });
+
+      await service.upsertForVersion('v1', { summary: '<p>A</p>' });
+
+      expect(seo.refreshQuietly).toHaveBeenCalledWith('v1', 'summary');
+      expect(seo.refreshQuietly).toHaveBeenCalledTimes(1);
+      expect(tx.bookSummary.create.mock.invocationCallOrder[0]).toBeLessThan(
+        seo.refreshQuietly.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('upsertBrief: refresh once after the write; 409 without a full summary - no refresh', async () => {
+      prisma.bookVersion.findUnique.mockResolvedValue({ id: 'v1' });
+      tx.bookSummary.findUnique.mockResolvedValueOnce({ id: 's1', hasText: false });
+      await expect(service.upsertBrief('v1', { brief: 'B' })).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(seo.refreshQuietly).not.toHaveBeenCalled();
+
+      tx.bookSummary.findUnique.mockResolvedValue({
+        id: 's1',
+        hasText: true,
+        updatedAt: new Date(),
+      });
+      tx.bookSummary.update.mockResolvedValue({ id: 's1' });
+      await service.upsertBrief('v1', { brief: 'B' });
+      expect(seo.refreshQuietly).toHaveBeenCalledWith('v1', 'summary');
+      expect(seo.refreshQuietly).toHaveBeenCalledTimes(1);
     });
   });
 });

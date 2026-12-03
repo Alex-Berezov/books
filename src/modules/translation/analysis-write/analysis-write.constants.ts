@@ -26,6 +26,11 @@ export const ANALYSIS_WRITE_TASK_KIND = 'analysis_write';
 export const ANALYSIS_STEPS = 5;
 /** Шагов в ходе без поля `stepsTotal` - ходы `F07-1`. */
 export const LEGACY_ANALYSIS_STEPS = 3;
+/**
+ * Шаг карточки и героев: первый текст страницы анализа - только он берёт главные SEO-ключи
+ * (решение `F09 | F09-5 круг 1` S6).
+ */
+export const CARD_STEP = 1;
 /** Шаг с блоками для читателя (`F07-2a`): по итогам шагов 1-3 и кратким содержаниям глав. */
 export const READER_STEP = 4;
 /** Внешний шаг с проверкой источников (`F07-2a`): текста книги не читает. */
