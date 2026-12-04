@@ -4,6 +4,7 @@ import type { AutoTextReadService } from './auto-text-read.service';
 import type { SummaryWriteService } from '../summary-write/summary-write.service';
 import type { WorldWriteService } from '../world-write/world-write.service';
 import type { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
+import type { SeoMetaWriteService } from '../seo-meta-write/seo-meta-write.service';
 import { ContentDraftController } from './content-draft.controller';
 import type { ContentDraftService } from './content-draft.service';
 
@@ -13,7 +14,12 @@ import type { ContentDraftService } from './content-draft.service';
  * вид - 404.
  */
 
-type Kind = 'summary_write' | 'analysis_write' | 'world_write' | 'seo_core_write';
+type Kind =
+  | 'summary_write'
+  | 'analysis_write'
+  | 'world_write'
+  | 'seo_core_write'
+  | 'seo_meta_write';
 const user = { user: { userId: 'u1' } };
 
 function setup(kind: Kind | Error) {
@@ -34,6 +40,12 @@ function setup(kind: Kind | Error) {
     estimate: jest.fn().mockResolvedValue({}),
     latest: jest.fn().mockResolvedValue({ draft: null }),
   };
+  const meta = {
+    ...methods(),
+    start: jest.fn().mockResolvedValue({}),
+    estimate: jest.fn().mockResolvedValue({}),
+    latest: jest.fn().mockResolvedValue({ draft: null }),
+  };
   const autoTextRead = {
     state: jest.fn().mockResolvedValue({ read: false }),
     mark: jest.fn().mockResolvedValue({ read: true }),
@@ -49,6 +61,7 @@ function setup(kind: Kind | Error) {
     analysis as unknown as AnalysisWriteService,
     world as unknown as WorldWriteService,
     seo as unknown as SeoCoreWriteService,
+    meta as unknown as SeoMetaWriteService,
     autoTextRead as unknown as AutoTextReadService,
   );
   const calls = {
@@ -58,7 +71,7 @@ function setup(kind: Kind | Error) {
     discardRun: () => controller.discardRun('d1'),
     acceptAll: () => controller.acceptAll('d1'),
   };
-  return { controller, summary, analysis, world, seo, drafts, calls, autoTextRead };
+  return { controller, summary, analysis, world, seo, meta, drafts, calls, autoTextRead };
 }
 
 const ROUTES = [
@@ -120,6 +133,48 @@ describe('ContentDraftController: the fork by the kind of the run (F07-1b)', () 
       }
     },
   );
+
+  // F09-6, решение арбитра `F09 | F09-6` Q3: ход «Generate meta from core» без предложений - отмена
+  // в его сервис, ручки предложений 404.
+  it('discardRun of a meta run goes to the meta service', async () => {
+    const { summary, analysis, world, seo, meta, calls } = setup('seo_meta_write');
+    await calls.discardRun();
+    expect(meta.discard).toHaveBeenCalledTimes(1);
+    expect(meta.discard).toHaveBeenCalledWith('d1');
+    for (const service of [summary, analysis, world, seo]) {
+      expect(service.discard).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(ROUTES.filter(([route]) => route !== 'discardRun'))(
+    '%s of a meta run is 404: the run has no proposals, no service is touched',
+    async (route, method) => {
+      const { summary, analysis, world, seo, meta, calls } = setup('seo_meta_write');
+      await expect(calls[route]()).rejects.toBeInstanceOf(NotFoundException);
+      for (const service of [summary, analysis, world, seo, meta]) {
+        expect(service[method]).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('the meta run routes: start passes the limit as a Decimal and the user', async () => {
+    const { controller, meta } = setup('seo_meta_write');
+    await controller.seoMetaStart('v1', { limitUsd: 0.3 } as never, user);
+    const [versionId, limit, userId] = meta.start.mock.calls[0] as [
+      string,
+      { toString(): string },
+      string,
+    ];
+    expect([versionId, limit.toString(), userId]).toEqual(['v1', '0.3', 'u1']);
+    await controller.seoMetaStart('v1', {} as never, user);
+    expect(meta.start).toHaveBeenLastCalledWith('v1', undefined, 'u1');
+    await controller.seoMetaEstimate('v1');
+    await controller.seoMetaLatest('v1');
+    expect(meta.estimate).toHaveBeenCalledTimes(1);
+    expect(meta.latest).toHaveBeenCalledTimes(1);
+    expect(meta.estimate).toHaveBeenCalledWith('v1');
+    expect(meta.latest).toHaveBeenCalledWith('v1');
+  });
 
   it('the SEO core run routes: start passes the limit as a Decimal and the user, in this order', async () => {
     const { controller, seo } = setup('seo_core_write');

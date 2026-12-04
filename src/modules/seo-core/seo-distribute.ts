@@ -67,13 +67,18 @@ export interface SeoDistributeContext {
   hiddenEntities?: readonly SeoEntityForms[];
 }
 
-export interface SeoPlacement {
+/** Место запроса без намерения: так его задаёт правка редактора (намерение выводит раздел). */
+export interface SeoPlace {
   target: SeoTarget;
-  intent: SeoIntent;
   worldEntityId: string | null;
   excludeReason: string | null;
   /** Запрос про героя без публичной страницы (`F09-3`, Q5). */
   noPage: boolean;
+}
+
+/** Место запроса, решённое правилами или моделью: с намерением. */
+export interface SeoPlacement extends SeoPlace {
+  intent: SeoIntent;
 }
 
 /**

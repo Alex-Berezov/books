@@ -3,7 +3,7 @@ import { SeoIntent, SeoKeywordOrigin, SeoTarget, SeoVolumeTier } from '@prisma/c
 import type { SeoVolumeSource } from '../providers/seo-providers.config';
 
 /** Сущность мира у запроса `world_entity`. */
-export class SeoKeywordEntityDto {
+export class SeoKeywordEntityResponseDto {
   @ApiProperty({ type: String, format: 'uuid' })
   id!: string;
 
@@ -14,8 +14,26 @@ export class SeoKeywordEntityDto {
   name!: string;
 }
 
+/**
+ * Использование запроса в принятом тексте раздела (`SeoKeyword.usage`, `F09-5`; колонка «Usage»
+ * вкладки «SEO», `F09-6`, решение `F09 | F09-5` Q8, круг 2 A): найден / нет, дословно N, главный.
+ */
+export class SeoKeywordUsageResponseDto {
+  @ApiProperty({ type: Boolean, description: 'Found in the accepted text of its section' })
+  found!: boolean;
+
+  @ApiProperty({ type: Number, description: 'Exact occurrences of the phrase' })
+  exact!: number;
+
+  @ApiProperty({ type: Boolean, description: 'One of the first five keywords of the section' })
+  primary!: boolean;
+
+  @ApiProperty({ type: String, format: 'date-time', description: 'When the text was checked' })
+  checkedAt!: string;
+}
+
 /** Запрос ядра для вкладки «SEO» (F09-1, `product.md` §2). Поля статуса нет (п.12). */
-export class SeoKeywordDto {
+export class SeoKeywordResponseDto {
   @ApiProperty({ type: String, format: 'uuid' })
   id!: string;
 
@@ -29,8 +47,8 @@ export class SeoKeywordDto {
   })
   target!: SeoTarget;
 
-  @ApiProperty({ type: SeoKeywordEntityDto, nullable: true })
-  entity!: SeoKeywordEntityDto | null;
+  @ApiProperty({ type: SeoKeywordEntityResponseDto, nullable: true })
+  entity!: SeoKeywordEntityResponseDto | null;
 
   @ApiProperty({ enum: SeoIntent, enumName: 'SeoIntent' })
   intent!: SeoIntent;
@@ -73,19 +91,27 @@ export class SeoKeywordDto {
       'A query about a character without a public page (F09-3): no world entity or the entity is hidden; target is world',
   })
   noPage!: boolean;
+
+  @ApiProperty({
+    type: SeoKeywordUsageResponseDto,
+    nullable: true,
+    description:
+      'null: the section has no checked text (main_meta, main_faq, world, excluded, or not written yet)',
+  })
+  usage!: SeoKeywordUsageResponseDto | null;
 }
 
 /** Раздел ядра: запросы по частоте (числа, затем high → mid → low, затем без оценки). */
-export class SeoCoreSectionDto {
+export class SeoCoreSectionResponseDto {
   @ApiProperty({ enum: SeoTarget, enumName: 'SeoTarget' })
   target!: SeoTarget;
 
-  @ApiProperty({ type: [SeoKeywordDto] })
-  keywords!: SeoKeywordDto[];
+  @ApiProperty({ type: [SeoKeywordResponseDto] })
+  keywords!: SeoKeywordResponseDto[];
 }
 
 /** Источники ядра сейчас (`F09-4`, решение `F09 | F09-4` Q1): только факт, без ключей. */
-export class SeoProvidersDto {
+export class SeoProvidersResponseDto {
   @ApiProperty({
     enum: ['dataforseo', 'estimate'],
     description: 'dataforseo: DataForSEO keys are set; estimate: the model estimates the tier',
@@ -119,8 +145,11 @@ export class SeoCoreResponseDto {
   })
   lastCostUsd!: number | null;
 
-  @ApiProperty({ type: SeoProvidersDto, description: 'Volume and GSC sources available now' })
-  providers!: SeoProvidersDto;
+  @ApiProperty({
+    type: SeoProvidersResponseDto,
+    description: 'Volume and GSC sources available now',
+  })
+  providers!: SeoProvidersResponseDto;
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   gscSyncedAt!: Date | null;
@@ -128,8 +157,11 @@ export class SeoCoreResponseDto {
   @ApiProperty({ type: Number })
   total!: number;
 
-  @ApiProperty({ type: [SeoCoreSectionDto], description: 'Every target, in product.md §1 order' })
-  sections!: SeoCoreSectionDto[];
+  @ApiProperty({
+    type: [SeoCoreSectionResponseDto],
+    description: 'Every target, in product.md §1 order',
+  })
+  sections!: SeoCoreSectionResponseDto[];
 }
 
 export class SeoBulkResponseDto {

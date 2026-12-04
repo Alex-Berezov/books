@@ -34,8 +34,7 @@ import { SupersedeRightsEvidenceDto } from './dto/supersede-rights-evidence.dto'
 import { RightsFileDescriptorDto } from './dto/rights-file-descriptor.dto';
 import { RightsFileLimitsDto } from './dto/rights-file-limits.dto';
 import { SupersedeRightsEvidenceResponseDto } from './dto/supersede-rights-evidence-response.dto';
-import type { RightsFileDownload } from './rights-files.service';
-import { sendPrivateDownload } from '../../common/interceptors/cache-control';
+import { sendPrivateDownload, type PrivateDownload } from '../../common/interceptors/cache-control';
 import { FormFileInterceptor } from '../../common/interceptors/form-file.interceptor';
 
 type UploadedFileType = {
@@ -225,6 +224,6 @@ async function toUpload(file: UploadedFileType) {
 }
 
 /** Экспортирован ради посадки `LEGACY-108` — второй рубеж кэша на прямой выгрузке. */
-export function send(res: Response, download: RightsFileDownload): void {
+export function send(res: Response, download: PrivateDownload): void {
   sendPrivateDownload(res, download);
 }

@@ -21,14 +21,15 @@ import { readerNameForms } from '../book-world/book-world-data';
 import type { AddSeoKeywordDto } from './dto/add-seo-keyword.dto';
 import type { BulkSeoKeywordsDto } from './dto/bulk-seo-keywords.dto';
 import type { UpdateSeoKeywordDto } from './dto/update-seo-keyword.dto';
+import type { SeoPlacementDto } from './dto/seo-placement.dto';
 import type {
   SeoBulkResponseDto,
   SeoCoreResponseDto,
-  SeoCoreSectionDto,
-  SeoKeywordDto,
+  SeoCoreSectionResponseDto,
+  SeoKeywordResponseDto,
 } from './dto/seo-core-response.dto';
 import { SEO_LEXICONS } from './lexicon';
-import { SeoUsageService } from './seo-usage.service';
+import { hasUsageTarget, seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
 import { SeoProvidersConfig, type SeoVolumeSource } from './providers/seo-providers.config';
 import { SEO_CORE_LIMITS, SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
 import { lockSeoCore, SEO_CORE_TX } from './seo-core.lock';
@@ -39,6 +40,7 @@ import {
   SEO_EXCLUDE_EDITOR,
   type SeoDistributeContext,
   type SeoModelVerdict,
+  type SeoPlace,
   type SeoPlacement,
   compareSeoRank,
 } from './seo-distribute';
@@ -69,12 +71,11 @@ const KEYWORD_SELECT = {
   gscPosition: true,
   editorLocked: true,
   noPage: true,
+  usage: true,
   worldEntity: { select: { id: true, key: true, name: true } },
 } satisfies Prisma.SeoKeywordSelect;
 
 type KeywordRow = Prisma.SeoKeywordGetPayload<{ select: typeof KEYWORD_SELECT }>;
-
-type Placement = Omit<SeoPlacement, 'intent'>;
 
 /** Сущность мира версии во входе сборки: ключ для ответа модели, видимость — «нет страницы» (Q5). */
 export interface SeoBuildEntity {
@@ -440,12 +441,12 @@ export class SeoCoreService {
   }
 
   /** Ручное добавление: `origin: manual`, закреплено; намерение — по разделу (`intentForTarget`). */
-  async add(versionId: string, dto: AddSeoKeywordDto): Promise<SeoKeywordDto> {
+  async add(versionId: string, dto: AddSeoKeywordDto): Promise<SeoKeywordResponseDto> {
     const normalized = normalizeSeoPhrase(dto.phrase);
     if (normalized === '') throw new BadRequestException('phrase is empty after normalization');
     const { ctx } = await this.context(versionId);
     const placement = await this.placement(versionId, dto);
-    let added: SeoKeywordDto;
+    let added: SeoKeywordResponseDto;
     try {
       added = await this.prisma.$transaction(async (tx) => {
         const core = await lockSeoCore(tx, versionId);
@@ -476,11 +477,24 @@ export class SeoCoreService {
       throw entityGoneOr(e);
     }
     await this.usage.refreshAllQuietly(versionId);
-    return added;
+    return this.withFreshUsage(added);
+  }
+
+  /**
+   * Отметка `usage` строки после пересчёта: прочитанная внутри транзакции — ещё от прежнего
+   * раздела (перенос в `excluded` отдавал бы `found: true`, ревью F09-6 круг 6).
+   */
+  private async withFreshUsage(dto: SeoKeywordResponseDto): Promise<SeoKeywordResponseDto> {
+    const fresh = await this.prisma.seoKeyword.findUnique({
+      where: { id: dto.id },
+      select: { usage: true },
+    });
+    const usage = hasUsageTarget(dto.target) ? seoKeywordUsageOf(fresh?.usage ?? null) : null;
+    return { ...dto, usage };
   }
 
   /** Перенос, исключение, возврат из исключённых: строка закрепляется, намерение — по разделу. */
-  async update(keywordId: string, dto: UpdateSeoKeywordDto): Promise<SeoKeywordDto> {
+  async update(keywordId: string, dto: UpdateSeoKeywordDto): Promise<SeoKeywordResponseDto> {
     const row = await this.prisma.seoKeyword.findUnique({
       where: { id: keywordId },
       select: { core: { select: { bookVersionId: true } } },
@@ -516,7 +530,7 @@ export class SeoCoreService {
         throw entityGoneOr(e);
       });
     await this.usage.refreshAllQuietly(versionId);
-    return saved;
+    return this.withFreshUsage(saved);
   }
 
   /** Групповой перенос или исключение: все `ids` обязаны быть запросами этой версии. */
@@ -672,7 +686,7 @@ export class SeoCoreService {
   }
 
   /** Раздел, сущность и причина из тела ручки: сущность — только этой версии (404 иначе). */
-  private async placement(versionId: string, dto: UpdateSeoKeywordDto): Promise<Placement> {
+  private async placement(versionId: string, dto: SeoPlacementDto): Promise<SeoPlace> {
     if (dto.target === 'excluded') {
       const reason = dto.excludeReason?.trim();
       return {
@@ -720,7 +734,7 @@ export class SeoCoreService {
       },
     });
     const keywords = (core?.keywords ?? []).map(toKeywordDto).sort(compareSeoRank);
-    const sections: SeoCoreSectionDto[] = SEO_TARGET_ORDER.map((target) => ({
+    const sections: SeoCoreSectionResponseDto[] = SEO_TARGET_ORDER.map((target) => ({
       target,
       keywords: keywords.filter((k) => k.target === target),
     }));
@@ -767,7 +781,7 @@ function withLiveEntity(place: SeoPlacement, visible: ReadonlySet<string>): SeoP
 }
 
 /** Строка `world_entity`, чья сущность удалена (SetNull), читается как `world` (п.13). */
-function toKeywordDto(row: KeywordRow): SeoKeywordDto {
+function toKeywordDto(row: KeywordRow): SeoKeywordResponseDto {
   const orphan = row.target === 'world_entity' && row.worldEntity === null;
   // Сирота — героя без страницы: сущность удалена (п.13), пометка «нет страницы» (Q5).
   return {
@@ -786,5 +800,6 @@ function toKeywordDto(row: KeywordRow): SeoKeywordDto {
     gscPosition: row.gscPosition == null ? null : Number(row.gscPosition),
     editorLocked: row.editorLocked,
     noPage: row.noPage || orphan,
+    usage: hasUsageTarget(row.target) && !orphan ? seoKeywordUsageOf(row.usage) : null,
   };
 }

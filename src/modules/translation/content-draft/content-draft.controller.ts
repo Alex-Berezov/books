@@ -63,6 +63,12 @@ import {
   SeoCoreWriteStateDto,
 } from '../dto/seo-core-write-response.dto';
 import { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
+import {
+  SeoMetaWriteResponseDto,
+  SeoMetaWriteEstimateResponseDto,
+  SeoMetaWriteStateResponseDto,
+} from '../dto/seo-meta-write-response.dto';
+import { SeoMetaWriteService } from '../seo-meta-write/seo-meta-write.service';
 import { isProposalRunKind, type ProposalRunKind, type RunKind } from '../draft-quality/run-regen';
 import { MarkAutoTextReadDto } from '../dto/auto-text-read-request.dto';
 import { AutoTextReadDto } from '../dto/auto-text-read-response.dto';
@@ -148,6 +154,14 @@ const SEO_CORE_START_CONFLICTS = [
   STAGE_CONFLICTS,
 ].join('; ');
 
+const SEO_META_START_CONFLICTS = [
+  'SEO_META_NO_KEYWORDS: the main_meta and main_description sections of the SEO core are empty',
+  'SEO_META_NOTHING_TO_WRITE: main_meta is empty and the version has no description or summary',
+  'DRAFT_IN_PROGRESS: a meta run is being built',
+  'LLM_CEILING_REACHED: the spending ceiling is reached',
+  STAGE_CONFLICTS,
+].join('; ');
+
 const WORLD_ITEM_CONFLICTS =
   'WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated';
 
@@ -162,7 +176,7 @@ const RUN_RESPONSE = {
   },
 };
 
-/** Отмена хода: ход «Build SEO core» тоже (`F09-3`), у него предложений нет. */
+/** Отмена хода: ходы «Build SEO core» (`F09-3`) и «Generate meta from core» (`F09-6`) тоже. */
 const DISCARD_RUN_RESPONSE = {
   schema: {
     oneOf: [
@@ -170,9 +184,18 @@ const DISCARD_RUN_RESPONSE = {
       { $ref: getSchemaPath(AnalysisWriteDto) },
       { $ref: getSchemaPath(WorldWriteDto) },
       { $ref: getSchemaPath(SeoCoreWriteDto) },
+      { $ref: getSchemaPath(SeoMetaWriteResponseDto) },
     ],
   },
 };
+
+/** Ход после отмены — свой ответ каждого вида. */
+type DiscardedRun =
+  | SummaryWriteDto
+  | AnalysisWriteDto
+  | WorldWriteDto
+  | SeoCoreWriteDto
+  | SeoMetaWriteResponseDto;
 
 /** Ответ «Accept all»: ход анализа - со списком пропущенных пунктов (решение арбитра `F07 | F07-3`, п.7). */
 const ACCEPT_ALL_RESPONSE = {
@@ -226,6 +249,7 @@ const ANALYSIS_ITEM_CONFLICTS =
   AnalysisWriteValueDto,
   WorldWriteValueDto,
   SeoCoreWriteDto,
+  SeoMetaWriteResponseDto,
 )
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.Admin)
@@ -237,6 +261,7 @@ export class ContentDraftController {
     private readonly analysisWrite: AnalysisWriteService,
     private readonly worldWrite: WorldWriteService,
     private readonly seoCoreWrite: SeoCoreWriteService,
+    private readonly seoMetaWrite: SeoMetaWriteService,
     private readonly autoTextRead: AutoTextReadService,
   ) {}
 
@@ -306,6 +331,61 @@ export class ContentDraftController {
     @Req() req: { user: RequestUser },
   ): Promise<SeoCoreWriteDto> {
     return this.seoCoreWrite.start(
+      id,
+      dto.limitUsd != null ? new Prisma.Decimal(dto.limitUsd) : undefined,
+      req.user.userId,
+    );
+  }
+
+  // Ход «Generate meta from core» (`F09-6`, `features/F09-seo-core/tech.md` §7; решение арбитра
+  // `F09 | F09-6` Q3): маршруты как у сборки ядра; предложение принимает форма версии (Q2), отмена -
+  // общая `content-drafts/:id/discard-run`.
+
+  @Get('versions/:id/drafts/seo_meta_write/estimate')
+  @ApiOperation({
+    summary:
+      'Upper cost estimate of the meta run: one call per non-empty section (main_meta, main_description), each × 3',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: SeoMetaWriteEstimateResponseDto })
+  @ApiNotFoundResponse({ description: 'Book version not found' })
+  @ApiConflictResponse({
+    description: `SEO_META_NO_KEYWORDS: both sections are empty; SEO_META_NOTHING_TO_WRITE: main_meta is empty and the version has no description or summary; ${STAGE_CONFLICTS}`,
+  })
+  seoMetaEstimate(
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<SeoMetaWriteEstimateResponseDto> {
+    return this.seoMetaWrite.estimate(id);
+  }
+
+  @Get('versions/:id/drafts/seo_meta_write')
+  @ApiOperation({
+    summary:
+      'The latest meta run that is not discarded, in any status: its steps, proposal and spending; null - none',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: SeoMetaWriteStateResponseDto })
+  seoMetaLatest(@Param('id', ParseUUIDPipe) id: string): Promise<SeoMetaWriteStateResponseDto> {
+    return this.seoMetaWrite.latest(id);
+  }
+
+  @Post('versions/:id/drafts/seo_meta_write')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary:
+      '«Generate meta from core»: the title and meta description of the main page from the main_meta keywords and the version description from the main_description keywords, in the background under its own operation; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiAcceptedResponse({ type: SeoMetaWriteResponseDto })
+  @ApiNotFoundResponse({ description: 'Book version not found' })
+  @ApiConflictResponse({ description: SEO_META_START_CONFLICTS })
+  @ApiServiceUnavailableResponse({ description: 'LLM_DISABLED: no OpenRouter key' })
+  seoMetaStart(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: StartContentDraftDto,
+    @Req() req: { user: RequestUser },
+  ): Promise<SeoMetaWriteResponseDto> {
+    return this.seoMetaWrite.start(
       id,
       dto.limitUsd != null ? new Prisma.Decimal(dto.limitUsd) : undefined,
       req.user.userId,
@@ -664,14 +744,13 @@ export class ContentDraftController {
     description:
       'ANALYSIS_REGEN_IN_PROGRESS, WORLD_REGEN_IN_PROGRESS: an analysis or world run - a regeneration of its blocks keeps starting while the run is discarded, discard again',
   })
-  async discardRun(
-    @Param('id', ParseUUIDPipe) id: string,
-  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | SeoCoreWriteDto> {
-    return this.byKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | SeoCoreWriteDto>(id, {
+  async discardRun(@Param('id', ParseUUIDPipe) id: string): Promise<DiscardedRun> {
+    return this.byKind<DiscardedRun>(id, {
       summary_write: () => this.summaryWrite.discard(id),
       analysis_write: () => this.analysisWrite.discard(id),
       world_write: () => this.worldWrite.discard(id),
       seo_core_write: () => this.seoCoreWrite.discard(id),
+      seo_meta_write: () => this.seoMetaWrite.discard(id),
     });
   }
 

@@ -36,22 +36,22 @@ describe('SeoCoreController (F09-1)', () => {
 
   it('passes the id and the body to the service once each', async () => {
     const { controller, service } = setup();
-    await expect(controller.get('v1')).resolves.toEqual({ versionId: 'v1' });
+    await expect(controller.getCore('v1')).resolves.toEqual({ versionId: 'v1' });
     expect(service.get).toHaveBeenCalledTimes(1);
     expect(service.get).toHaveBeenCalledWith('v1');
 
     const add = { phrase: 'oblomov sofa', target: 'main_faq' as const };
-    await expect(controller.add('v1', add)).resolves.toEqual({ id: 'k1' });
+    await expect(controller.addKeyword('v1', add)).resolves.toEqual({ id: 'k1' });
     expect(service.add).toHaveBeenCalledTimes(1);
     expect(service.add).toHaveBeenCalledWith('v1', add);
 
     const bulk = { ids: ['k1', 'k2'], target: 'summary' as const };
-    await expect(controller.bulk('v1', bulk)).resolves.toEqual({ updated: 2 });
+    await expect(controller.moveKeywords('v1', bulk)).resolves.toEqual({ updated: 2 });
     expect(service.bulk).toHaveBeenCalledTimes(1);
     expect(service.bulk).toHaveBeenCalledWith('v1', bulk);
 
     const update = { target: 'excluded' as const, excludeReason: 'dup' };
-    await expect(controller.update('k1', update)).resolves.toEqual({ id: 'k1' });
+    await expect(controller.updateKeyword('k1', update)).resolves.toEqual({ id: 'k1' });
     expect(service.update).toHaveBeenCalledTimes(1);
     expect(service.update).toHaveBeenCalledWith('k1', update);
   });

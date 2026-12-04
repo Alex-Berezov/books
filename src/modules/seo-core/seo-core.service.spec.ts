@@ -59,6 +59,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     gscPosition: null,
     editorLocked: true,
     noPage: false,
+    usage: null,
     worldEntity: null,
   };
 
@@ -796,6 +797,32 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     expect(world?.keywords[0]).toMatchObject({ target: 'world', entity: null, noPage: true });
   });
 
+  // F09-6 (решение `F09 | F09-5` Q8): отметка `usage` строки — в ответ ядра для колонки «Usage»;
+  // Json не той формы наружу не идёт, а читается как «отметки нет».
+  it('get: the usage mark of a row comes with the core, a malformed one as null', async () => {
+    const { svc, prisma } = service();
+    prisma.bookVersion.findUnique.mockResolvedValue({ ...version, id: 'v1' });
+    const usage = { found: true, exact: 3, primary: true, checkedAt: '2026-12-04T10:00:00.000Z' };
+    prisma.seoCore.findUnique.mockResolvedValue({
+      builtAt: null,
+      volumeSource: null,
+      lastCostUsd: null,
+      gscSyncedAt: null,
+      keywords: [
+        { ...KEYWORD_ROW, id: 'k1', target: 'summary', usage },
+        { ...KEYWORD_ROW, id: 'k2', target: 'summary', usage: { found: 'yes', exact: 1 } },
+        { ...KEYWORD_ROW, id: 'k3', target: 'summary', usage: null },
+      ],
+    });
+    const core = await svc.get('v1');
+    const rows = core.sections.find((x) => x.target === 'summary')?.keywords ?? [];
+    expect(Object.fromEntries(rows.map((k) => [k.id, k.usage]))).toEqual({
+      k1: usage,
+      k2: null,
+      k3: null,
+    });
+  });
+
   // Круг 5 (tests): вкладка - тот же порядок, что у промпта и `usage.primary` (`compareSeoRank`,
   // решение `F09 | F09-5 круг 3` E): частота, группа, фраза, id; порядок чтения базы не в счёт.
   it('get: rows of a section in rank order, not in the read order', async () => {
@@ -1101,6 +1128,52 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       expect(grouped.usage.refreshAllQuietly).toHaveBeenCalledTimes(1);
       expect(grouped.usage.refreshAllQuietly).toHaveBeenCalledWith('v1');
       expect(grouped.events).toEqual(['commit', 'refreshAll']);
+    });
+
+    // Ответ записи — отметка после пересчёта, а не прочитанная до него в транзакции (ревью круг 6).
+    it('add and update answer the usage read after the refresh', async () => {
+      const fresh = {
+        found: false,
+        exact: 0,
+        primary: true,
+        checkedAt: '2026-12-04T00:00:00.000Z',
+      };
+      const updated = service({ keyword });
+      // В транзакции строка ещё с отметкой прежнего раздела — ответ её отдавать не должен.
+      updated.tx.seoKeyword.update.mockResolvedValueOnce({
+        ...KEYWORD_ROW,
+        target: 'summary',
+        usage: fresh,
+      });
+      updated.prisma.seoKeyword.findUnique
+        .mockResolvedValueOnce(keyword)
+        .mockResolvedValueOnce({ usage: null });
+      await expect(updated.svc.update('k1', { target: 'summary' })).resolves.toMatchObject({
+        usage: null,
+      });
+      const added = service();
+      added.tx.seoKeyword.create.mockResolvedValueOnce({ ...KEYWORD_ROW, target: 'summary' });
+      added.prisma.seoKeyword.findUnique.mockResolvedValueOnce({ usage: fresh });
+      await expect(
+        added.svc.add('v1', { phrase: 'обломов диван', target: 'summary' }),
+      ).resolves.toMatchObject({ usage: fresh });
+    });
+
+    // Пересчёт мог упасть молча (Q7): строка раздела без текста отметку прежнего раздела не отдаёт.
+    it('a row moved to a section without text answers no usage even if the column still holds one', async () => {
+      const stale = { found: true, exact: 2, primary: true, checkedAt: '2026-12-04T00:00:00.000Z' };
+      const moved = service({ keyword });
+      moved.tx.seoKeyword.update.mockResolvedValueOnce({
+        ...KEYWORD_ROW,
+        target: 'excluded',
+        usage: stale,
+      });
+      moved.prisma.seoKeyword.findUnique
+        .mockResolvedValueOnce(keyword)
+        .mockResolvedValueOnce({ usage: stale });
+      await expect(moved.svc.update('k1', { target: 'excluded' })).resolves.toMatchObject({
+        usage: null,
+      });
     });
 
     it('a write that failed refreshes nothing', async () => {

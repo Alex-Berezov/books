@@ -116,6 +116,11 @@ describe('ContentDraftService.runKindOf (F07-1b, В6)', () => {
     // F08-4a, Q10: ход мира - вид таблицы `RUN_KINDS`; без строки там общие ручки ответили бы 404.
     prisma.contentDraft.findUnique.mockResolvedValue({ kind: 'world_write' });
     await expect(service.runKindOf('d1')).resolves.toBe('world_write');
+    // F09-3 и F09-6: ходы SEO-ядра и меты — тоже виды `RUN_KINDS`.
+    prisma.contentDraft.findUnique.mockResolvedValue({ kind: 'seo_core_write' });
+    await expect(service.runKindOf('d1')).resolves.toBe('seo_core_write');
+    prisma.contentDraft.findUnique.mockResolvedValue({ kind: 'seo_meta_write' });
+    await expect(service.runKindOf('d1')).resolves.toBe('seo_meta_write');
     expect(prisma.contentDraft.findUnique).toHaveBeenCalledWith({
       where: { id: 'd1' },
       select: { kind: true },

@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import type { PrivateDownload } from '../../common/interceptors/cache-control';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RightsFileStorageService } from '../../shared/rights-file-storage/rights-file-storage.service';
 import type { RightsFileUpload } from '../../shared/rights-file-storage/rights-file-storage.types';
@@ -23,13 +24,6 @@ export interface RightsFileDescriptorDto {
   contentType: string | null;
   sizeBytes: number | null;
   uploadedAt: string | null;
-}
-
-/** Готовый к отдаче файл: контроллер оборачивает его в StreamableFile. */
-export interface RightsFileDownload {
-  buffer: Buffer;
-  fileName: string;
-  contentType: string;
 }
 
 type Delegate = {
@@ -107,7 +101,7 @@ export class RightsFilesService {
     return toDescriptor(stored, uploadedAt);
   }
 
-  async downloadReportPdf(importId: string): Promise<RightsFileDownload> {
+  async downloadReportPdf(importId: string): Promise<PrivateDownload> {
     const record = await this.delegate('rightsReviewImport').findUnique({
       where: { id: importId },
       select: {
@@ -200,7 +194,7 @@ export class RightsFilesService {
     return toDescriptor(stored, uploadedAt);
   }
 
-  async downloadSourceFile(profileId: string): Promise<RightsFileDownload> {
+  async downloadSourceFile(profileId: string): Promise<PrivateDownload> {
     const sourceEdition = await this.delegate('sourceEdition').findUnique({
       where: { rightsProfileId: profileId },
       select: {
@@ -266,7 +260,7 @@ export class RightsFilesService {
     return toDescriptor(stored, archivedAt);
   }
 
-  async downloadEvidenceArchiveCopy(evidenceId: string): Promise<RightsFileDownload> {
+  async downloadEvidenceArchiveCopy(evidenceId: string): Promise<PrivateDownload> {
     const evidence = await this.delegate('rightsEvidence').findUnique({
       where: { id: evidenceId },
       select: { id: true, storageKey: true, fileName: true, contentType: true },
@@ -335,7 +329,7 @@ export class RightsFilesService {
     contentType: string,
     missingCode: string,
     missingMessage: string,
-  ): Promise<RightsFileDownload> {
+  ): Promise<PrivateDownload> {
     if (!storageKey) {
       failNotFound(missingCode, missingMessage);
     }

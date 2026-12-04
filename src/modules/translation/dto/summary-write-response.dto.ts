@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { SeoCoverageResponseDto } from '../../seo-core/dto/seo-coverage-response.dto';
 import { ContentDraftStatus, Language, LlmOperationStatus, LlmPauseReason } from '@prisma/client';
 import { LLM_MONEY_PROPERTY } from '../../llm/dto/llm-response.dto';
 import { LlmOperationDto } from '../../llm-worker/dto/llm-operation.dto';
@@ -255,6 +256,13 @@ export class SummaryWriteDto {
       'Section numbers whose proposal changes the reader chapter: Accept all is refused (ACCEPT_ALL_CHAPTER_CHANGE)',
   })
   chapterChanges!: number[];
+
+  @ApiPropertyOptional({
+    type: SeoCoverageResponseDto,
+    description:
+      'Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none)',
+  })
+  seoCoverage?: SeoCoverageResponseDto;
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt!: string;

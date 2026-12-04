@@ -5,7 +5,7 @@ import { BOOK_WORLD_LIMITS } from '../book-world/dto/book-world-blocks.dto';
 import { SUMMARY_SECTION_LIMITS } from '../book-summary/dto/create-book-summary-section.dto';
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
 import { SEO_CORE_TX } from './seo-core.lock';
-import { SeoUsageService } from './seo-usage.service';
+import { seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
 
 /**
  * Отметка покрытия строк ядра (F09-5): замок ядра первым шагом (L-019), текст раздела — принятый,
@@ -809,5 +809,28 @@ describe('SeoUsageService (F09-5)', () => {
         { id: 'x', phrase: 'oblomov', primary: true, found: true, exact: 1 },
       ]);
     });
+  });
+});
+
+// F09-6: отметка `usage` уходит в ответ ядра — только верной формы, иначе `null`, а не сырой Json.
+describe('seoKeywordUsageOf (F09-6)', () => {
+  const ok = { found: true, exact: 3, primary: false, checkedAt: '2026-12-04T10:00:00.000Z' };
+
+  it('a mark of the right shape comes out as is', () => {
+    expect(seoKeywordUsageOf(ok)).toEqual(ok);
+  });
+
+  it.each<[string, Prisma.JsonValue | null]>([
+    ['null', null],
+    ['an array', [ok]],
+    ['a string', 'found'],
+    ['a number', 3],
+    ['found as a string', { ...ok, found: 'yes' }],
+    ['exact as a string', { ...ok, exact: '3' }],
+    ['exact missing', { found: true, primary: false, checkedAt: ok.checkedAt }],
+    ['primary as null', { ...ok, primary: null }],
+    ['checkedAt as a number', { ...ok, checkedAt: 0 }],
+  ])('%s is no mark', (_, value) => {
+    expect(seoKeywordUsageOf(value)).toBeNull();
   });
 });

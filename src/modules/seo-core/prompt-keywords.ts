@@ -11,14 +11,13 @@ export const SEO_SECONDARY_LIMIT = 20;
 export const SEO_KEYWORDS_LABEL = 'SEO_KEYWORDS';
 
 /**
- * Разделы ядра, ключи которых идут в промпты `F09-5` (решение `F09 | F09-5` Q1: у `world` нет
- * текста общей страницы, ключи ждут её; `main_meta` и `main_faq` — `F09-6`, `F09-7`).
- * `main_description` — только покрытие принятого описания: перевод описания ключей не берёт
- * (решение `F09 | F09-5` R1), ход написания описания их получит.
+ * Разделы ядра, ключи которых идут в промпты (решение `F09 | F09-5` Q1: у `world` нет текста общей
+ * страницы, ключи ждут её; `main_faq` — `F09-7`). `main_meta` и `main_description` — ход «Generate
+ * meta from core» `F09-6`; перевод описания ключей не берёт (решение `F09 | F09-5` R1).
  */
 export type SeoPromptTarget = Extract<
   SeoTarget,
-  'summary' | 'analysis' | 'world_entity' | 'main_description'
+  'summary' | 'analysis' | 'world_entity' | 'main_description' | 'main_meta'
 >;
 
 /** Ключи раздела для промпта: главные и дополнительные фразы в порядке частоты. */

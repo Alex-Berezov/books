@@ -1009,6 +1009,14 @@
             },
             "type": "array"
           },
+          "seoCoverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoCoverageResponseDto"
+              }
+            ],
+            "description": "Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none)"
+          },
           "skipped": {
             "description": "Proposals this pass tried and left as proposals, in the order of the tries; a block being regenerated before the pass is not tried and not listed",
             "items": {
@@ -1241,6 +1249,14 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "seoCoverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoCoverageResponseDto"
+              }
+            ],
+            "description": "Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none)"
           },
           "status": {
             "description": "A paused operation keeps the run building: the reason is operation.pauseReason",
@@ -26306,7 +26322,7 @@
           "providers": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SeoProvidersDto"
+                "$ref": "#/components/schemas/SeoProvidersResponseDto"
               }
             ],
             "description": "Volume and GSC sources available now"
@@ -26314,7 +26330,7 @@
           "sections": {
             "description": "Every target, in product.md §1 order",
             "items": {
-              "$ref": "#/components/schemas/SeoCoreSectionDto"
+              "$ref": "#/components/schemas/SeoCoreSectionResponseDto"
             },
             "type": "array"
           },
@@ -26343,11 +26359,11 @@
         ],
         "type": "object"
       },
-      "SeoCoreSectionDto": {
+      "SeoCoreSectionResponseDto": {
         "properties": {
           "keywords": {
             "items": {
-              "$ref": "#/components/schemas/SeoKeywordDto"
+              "$ref": "#/components/schemas/SeoKeywordResponseDto"
             },
             "type": "array"
           },
@@ -26549,6 +26565,108 @@
         ],
         "type": "object"
       },
+      "SeoCoverageResponseDto": {
+        "properties": {
+          "keywords": {
+            "items": {
+              "$ref": "#/components/schemas/SeoKeywordCoverageResponseDto"
+            },
+            "type": "array"
+          },
+          "primaryTotal": {
+            "type": "number"
+          },
+          "primaryUsed": {
+            "type": "number"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/SeoCoverageWarningResponseDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "primaryUsed",
+          "primaryTotal",
+          "keywords",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "SeoCoverageWarningResponseDto": {
+        "properties": {
+          "exact": {
+            "nullable": true,
+            "type": "number"
+          },
+          "kind": {
+            "description": "overuse - a keyword repeated verbatim more than twice on a page; density - the words of the keywords are over 3% of a page; primary_missing - a primary keyword is not in the text",
+            "enum": [
+              "overuse",
+              "density",
+              "primary_missing"
+            ],
+            "type": "string"
+          },
+          "page": {
+            "description": "Page index, 0 - the main page",
+            "nullable": true,
+            "type": "number"
+          },
+          "phrase": {
+            "nullable": true,
+            "type": "string"
+          },
+          "share": {
+            "description": "Share of the words, 0..1",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "phrase",
+          "exact",
+          "page",
+          "share"
+        ],
+        "type": "object"
+      },
+      "SeoEntityCoverageResponseDto": {
+        "properties": {
+          "entityKey": {
+            "description": "World entity key",
+            "type": "string"
+          },
+          "keywords": {
+            "items": {
+              "$ref": "#/components/schemas/SeoKeywordCoverageResponseDto"
+            },
+            "type": "array"
+          },
+          "primaryTotal": {
+            "type": "number"
+          },
+          "primaryUsed": {
+            "type": "number"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/SeoCoverageWarningResponseDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "primaryUsed",
+          "primaryTotal",
+          "keywords",
+          "warnings",
+          "entityKey"
+        ],
+        "type": "object"
+      },
       "SeoInputDto": {
         "properties": {
           "canonicalUrl": {
@@ -26619,7 +26737,68 @@
         ],
         "type": "string"
       },
-      "SeoKeywordDto": {
+      "SeoKeywordCoverageResponseDto": {
+        "properties": {
+          "exact": {
+            "description": "Exact occurrences (the most on one page)",
+            "type": "number"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "phrase": {
+            "type": "string"
+          },
+          "primary": {
+            "description": "One of the first five keywords of the section",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "phrase",
+          "primary",
+          "found",
+          "exact"
+        ],
+        "type": "object"
+      },
+      "SeoKeywordEntityResponseDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "key": {
+            "description": "World entity key (part of its public address)",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "name"
+        ],
+        "type": "object"
+      },
+      "SeoKeywordOrigin": {
+        "enum": [
+          "template",
+          "llm",
+          "dataforseo",
+          "gsc",
+          "manual"
+        ],
+        "type": "string"
+      },
+      "SeoKeywordResponseDto": {
         "properties": {
           "editorLocked": {
             "description": "Editor decision: a rebuild keeps target and entity",
@@ -26628,7 +26807,7 @@
           "entity": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SeoKeywordEntityDto"
+                "$ref": "#/components/schemas/SeoKeywordEntityResponseDto"
               }
             ],
             "nullable": true,
@@ -26693,6 +26872,16 @@
             "description": "null: neither a measured volume nor an estimate",
             "nullable": true
           },
+          "usage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoKeywordUsageResponseDto"
+              }
+            ],
+            "description": "null: the section has no checked text (main_meta, main_faq, world, excluded, or not written yet)",
+            "nullable": true,
+            "type": "object"
+          },
           "volume": {
             "description": "Measured monthly searches",
             "nullable": true,
@@ -26719,40 +26908,63 @@
           "gscClicks",
           "gscPosition",
           "editorLocked",
-          "noPage"
+          "noPage",
+          "usage"
         ],
         "type": "object"
       },
-      "SeoKeywordEntityDto": {
+      "SeoKeywordUsageResponseDto": {
         "properties": {
-          "id": {
-            "format": "uuid",
+          "checkedAt": {
+            "description": "When the text was checked",
+            "format": "date-time",
             "type": "string"
           },
-          "key": {
-            "description": "World entity key (part of its public address)",
+          "exact": {
+            "description": "Exact occurrences of the phrase",
+            "type": "number"
+          },
+          "found": {
+            "description": "Found in the accepted text of its section",
+            "type": "boolean"
+          },
+          "primary": {
+            "description": "One of the first five keywords of the section",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "found",
+          "exact",
+          "primary",
+          "checkedAt"
+        ],
+        "type": "object"
+      },
+      "SeoMetaProposalResponseDto": {
+        "properties": {
+          "description": {
+            "description": "Version description as plain text, paragraphs separated by an empty line",
+            "nullable": true,
             "type": "string"
           },
-          "name": {
+          "metaDescription": {
+            "description": "At most 155 characters",
+            "nullable": true,
+            "type": "string"
+          },
+          "metaTitle": {
+            "description": "At most 60 characters",
+            "nullable": true,
             "type": "string"
           }
         },
         "required": [
-          "id",
-          "key",
-          "name"
+          "metaTitle",
+          "metaDescription",
+          "description"
         ],
         "type": "object"
-      },
-      "SeoKeywordOrigin": {
-        "enum": [
-          "template",
-          "llm",
-          "dataforseo",
-          "gsc",
-          "manual"
-        ],
-        "type": "string"
       },
       "SeoMetaSummaryDto": {
         "properties": {
@@ -26771,7 +26983,168 @@
         ],
         "type": "object"
       },
-      "SeoProvidersDto": {
+      "SeoMetaWriteEstimateResponseDto": {
+        "properties": {
+          "calls": {
+            "description": "Model calls: one per non-empty section (meta, description)",
+            "type": "number"
+          },
+          "descriptionKeywords": {
+            "description": "Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from",
+            "type": "number"
+          },
+          "metaKeywords": {
+            "description": "Keywords of the main_meta section sent to the model (at most 5 primary and 20 secondary), not all rows of the section",
+            "type": "number"
+          },
+          "stageUsd": {
+            "description": "Upper estimate of the model: each call × 3 (two retries with a remark)",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "suggestedLimitUsd": {
+            "description": "Default operation limit: stageUsd × 1.5",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metaKeywords",
+          "descriptionKeywords",
+          "calls",
+          "stageUsd",
+          "suggestedLimitUsd"
+        ],
+        "type": "object"
+      },
+      "SeoMetaWriteResponseDto": {
+        "properties": {
+          "bookVersionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "costUsd": {
+            "description": "Spent by the model calls of the run",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failedReason": {
+            "description": "Why the run failed: SEO_META_NO_KEYWORDS (every step was skipped), SEO_META_INVALID_RESPONSE (no step is done), SEO_META_STEP_UNKNOWN, DRAFT_CANCELLED, STEP_ERROR",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "en",
+              "es",
+              "fr",
+              "pt",
+              "ru"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/LlmOperationDto"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/SeoMetaProposalResponseDto"
+          },
+          "status": {
+            "enum": [
+              "building",
+              "ready",
+              "failed",
+              "discarded"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/SeoMetaWriteStepResponseDto"
+            },
+            "type": "array"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bookVersionId",
+          "status",
+          "language",
+          "failedReason",
+          "operation",
+          "steps",
+          "proposal",
+          "costUsd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "SeoMetaWriteStateResponseDto": {
+        "properties": {
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoMetaWriteResponseDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "type": "object"
+      },
+      "SeoMetaWriteStepResponseDto": {
+        "properties": {
+          "name": {
+            "enum": [
+              "meta",
+              "description"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "no_keywords - skipped: the main_meta or main_description section is empty; no_source - skipped: the version has no description and no summary to write the description from; SEO_META_INVALID_RESPONSE - failed",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "description": "skipped - the section of the core is empty; failed - the model answer kept breaking the shape or length; in both the field of the step stays null in the proposal",
+            "enum": [
+              "pending",
+              "done",
+              "skipped",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "note"
+        ],
+        "type": "object"
+      },
+      "SeoProvidersResponseDto": {
         "properties": {
           "gsc": {
             "description": "Search Console key and property are set",
@@ -27655,6 +28028,14 @@
           "sectionsDone": {
             "description": "Sections of the plan the run has a text for (written, proposed or waiting); failed sections are not counted",
             "type": "number"
+          },
+          "seoCoverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeoCoverageResponseDto"
+              }
+            ],
+            "description": "Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none)"
           },
           "status": {
             "description": "A paused operation keeps the run building: the reason is operation.pauseReason",
@@ -34442,6 +34823,13 @@
             "nullable": true,
             "type": "string"
           },
+          "seoCoverage": {
+            "description": "Coverage of the SEO keywords of each entity page written by the run, by entity key (F09-5); absent - no page had keywords (SEO core: none)",
+            "items": {
+              "$ref": "#/components/schemas/SeoEntityCoverageResponseDto"
+            },
+            "type": "array"
+          },
           "skipped": {
             "description": "Proposals left as proposals by their own refusal, with its code",
             "items": {
@@ -35055,6 +35443,13 @@
             ],
             "nullable": true,
             "type": "string"
+          },
+          "seoCoverage": {
+            "description": "Coverage of the SEO keywords of each entity page written by the run, by entity key (F09-5); absent - no page had keywords (SEO core: none)",
+            "items": {
+              "$ref": "#/components/schemas/SeoEntityCoverageResponseDto"
+            },
+            "type": "array"
           },
           "status": {
             "enum": [
@@ -37008,6 +37403,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/SeoCoreWriteDto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SeoMetaWriteResponseDto"
                     }
                   ]
                 }
@@ -44836,13 +45234,13 @@
         ]
       }
     },
-    "/admin/seo-keywords/{id}": {
+    "/admin/seo-keywords/{keywordId}": {
       "patch": {
-        "operationId": "SeoCoreController_update",
+        "operationId": "SeoCoreController_updateKeyword",
         "parameters": [
           {
             "in": "path",
-            "name": "id",
+            "name": "keywordId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -44865,7 +45263,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SeoKeywordDto"
+                  "$ref": "#/components/schemas/SeoKeywordResponseDto"
                 }
               }
             },
@@ -45787,6 +46185,188 @@
         ]
       }
     },
+    "/admin/versions/{bookVersionId}/seo-core": {
+      "get": {
+        "operationId": "SeoCoreController_getCore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoCoreResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "SEO core of the version: every section in product order",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{bookVersionId}/seo-core/export.csv": {
+      "get": {
+        "operationId": "SeoCoreController_exportCsv",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV file: phrase,target,entity,volume,tier,intent,exclude_reason"
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "SEO core of the version as CSV (UTF-8 with BOM)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{bookVersionId}/seo-core/keywords": {
+      "post": {
+        "operationId": "SeoCoreController_addKeyword",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSeoKeywordDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoKeywordResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "Invalid body or world_entity without entityKey"
+          },
+          "404": {
+            "description": "No such version or world entity"
+          },
+          "409": {
+            "description": "The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock)"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add a keyword by hand (locked against rebuilds)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{bookVersionId}/seo-core/keywords/bulk": {
+      "post": {
+        "operationId": "SeoCoreController_moveKeywords",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkSeoKeywordsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoBulkResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "Invalid body or world_entity without entityKey"
+          },
+          "404": {
+            "description": "No such version, entity, or a keyword of another version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Move or exclude several keywords of the version (locks them)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/versions/{id}": {
       "get": {
         "description": "Возвращает версию в любом статусе (draft, published). Требует авторизации.",
@@ -46483,6 +47063,140 @@
           }
         ],
         "summary": "Upper cost estimate of the SEO core run: the expansion of the template seed by the model and the classification of the queries in batches, each call × 2",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/drafts/seo_meta_write": {
+      "get": {
+        "operationId": "ContentDraftController_seoMetaLatest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoMetaWriteStateResponseDto"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The latest meta run that is not discarded, in any status: its steps, proposal and spending; null - none",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "ContentDraftController_seoMetaStart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartContentDraftDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoMetaWriteResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "Book version not found"
+          },
+          "409": {
+            "description": "SEO_META_NO_KEYWORDS: the main_meta and main_description sections of the SEO core are empty; SEO_META_NOTHING_TO_WRITE: main_meta is empty and the version has no description or summary; DRAFT_IN_PROGRESS: a meta run is being built; LLM_CEILING_REACHED: the spending ceiling is reached; LLM_NO_PRICE; LLM_STAGE_DISABLED"
+          },
+          "503": {
+            "description": "LLM_DISABLED: no OpenRouter key"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "«Generate meta from core»: the title and meta description of the main page from the main_meta keywords and the version description from the main_description keywords, in the background under its own operation; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/drafts/seo_meta_write/estimate": {
+      "get": {
+        "operationId": "ContentDraftController_seoMetaEstimate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeoMetaWriteEstimateResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "Book version not found"
+          },
+          "409": {
+            "description": "SEO_META_NO_KEYWORDS: both sections are empty; SEO_META_NOTHING_TO_WRITE: main_meta is empty and the version has no description or summary; LLM_NO_PRICE; LLM_STAGE_DISABLED"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Upper cost estimate of the meta run: one call per non-empty section (main_meta, main_description), each × 3",
         "tags": [
           "admin"
         ]
@@ -47472,188 +48186,6 @@
         "summary": "Mark geo-block as configured for a version",
         "tags": [
           "book-versions"
-        ]
-      }
-    },
-    "/admin/versions/{id}/seo-core": {
-      "get": {
-        "operationId": "SeoCoreController_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SeoCoreResponseDto"
-                }
-              }
-            },
-            "description": ""
-          },
-          "404": {
-            "description": "No such version"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "SEO core of the version: every section in product order",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/admin/versions/{id}/seo-core/export.csv": {
-      "get": {
-        "operationId": "SeoCoreController_exportCsv",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "CSV file: phrase,target,entity,volume,tier,intent,exclude_reason"
-          },
-          "404": {
-            "description": "No such version"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "SEO core of the version as CSV (UTF-8 with BOM)",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/admin/versions/{id}/seo-core/keywords": {
-      "post": {
-        "operationId": "SeoCoreController_add",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AddSeoKeywordDto"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SeoKeywordDto"
-                }
-              }
-            },
-            "description": ""
-          },
-          "400": {
-            "description": "Invalid body or world_entity without entityKey"
-          },
-          "404": {
-            "description": "No such version or world entity"
-          },
-          "409": {
-            "description": "The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock)"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Add a keyword by hand (locked against rebuilds)",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/admin/versions/{id}/seo-core/keywords/bulk": {
-      "post": {
-        "operationId": "SeoCoreController_bulk",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BulkSeoKeywordsDto"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SeoBulkResponseDto"
-                }
-              }
-            },
-            "description": ""
-          },
-          "400": {
-            "description": "Invalid body or world_entity without entityKey"
-          },
-          "404": {
-            "description": "No such version, entity, or a keyword of another version"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Move or exclude several keywords of the version (locks them)",
-        "tags": [
-          "admin"
         ]
       }
     },

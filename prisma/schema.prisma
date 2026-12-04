@@ -4928,6 +4928,8 @@ enum ContentDraftKind {
   world_write
   /// Ход «Build SEO core» на версии (`F09-3`): ядро запросов версии, запись прямо в `SeoKeyword` без предложений.
   seo_core_write
+  /// Ход «Generate meta from core» на версии (`F09-6`): предложение меты главной и описания по ключам ядра; в версию не пишет.
+  seo_meta_write
 }
 
 /// `failed` - операция кончилась насовсем; пауза операции заготовку не меняет: она `building`,

@@ -72,6 +72,40 @@ describe('callShaped', () => {
     expect(llm.callStage).toHaveBeenCalledTimes(1);
   });
 
+  // `extraErrors` знает, что замечаний больше не будет: последняя попытка или ответ после обрыва
+  // (мета `F09 | F09-6` Q14 принимает такой ответ с обрезкой).
+  it('extraErrors is told the answer is the last one on the last attempt and after a cut-off', async () => {
+    const answer = (afterTruncation: boolean) => ({
+      json: { verdict: 'pass' },
+      content: '{"verdict":"pass"}',
+      model: 'm',
+      callId: 'call',
+      costUsd: new Prisma.Decimal('0.01'),
+      afterTruncation,
+    });
+    const seen: boolean[] = [];
+    const extraErrors = (_v: unknown, last: boolean) => (seen.push(last), last ? [] : ['again']);
+    const options = { remarks: 1, extraErrors };
+    const llm = { callStage: jest.fn().mockResolvedValue(answer(false)) };
+    const run = () =>
+      callShaped(
+        llm as unknown as LlmService,
+        'op',
+        'check_semantic',
+        request,
+        shape,
+        ctx,
+        options,
+      );
+    await expect(run()).resolves.toMatchObject({ ok: true });
+    expect(seen).toEqual([false, true]);
+    seen.length = 0;
+    llm.callStage.mockReset().mockResolvedValue(answer(true));
+    await expect(run()).resolves.toMatchObject({ ok: true });
+    expect(seen).toEqual([true]);
+    expect(llm.callStage).toHaveBeenCalledTimes(1);
+  });
+
   it('a right-shape answer after a cut-off is taken with both costs', async () => {
     const llm = {
       callStage: jest.fn().mockResolvedValue({

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Language, SeoTarget } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { isRecord } from '../../shared/prisma/json-record.util';
 import {
   rankedKeywords,
   rankedKeywordsByEntity,
@@ -26,15 +27,47 @@ export type SeoKeywordUsage = {
   checkedAt: string;
 };
 
+/** `SeoKeyword.usage` при чтении: Json не той формы — отметки нет (`null`), а не сырой Json наружу. */
+export function seoKeywordUsageOf(v: Prisma.JsonValue | null): SeoKeywordUsage | null {
+  if (!isRecord(v)) return null;
+  const { found, exact, primary, checkedAt } = v;
+  if (
+    typeof found !== 'boolean' ||
+    typeof exact !== 'number' ||
+    typeof primary !== 'boolean' ||
+    typeof checkedAt !== 'string'
+  ) {
+    return null;
+  }
+  return { found, exact, primary, checkedAt };
+}
+
 type Tx = Prisma.TransactionClient;
 
-/** Разделы с текстом, у строк которых есть отметка `usage`; у остальных она `null` (S8). */
-const USAGE_TARGETS: readonly SeoPromptTarget[] = [
+/**
+ * Раздел с принятым текстом, по которому считается отметка `usage`. `main_meta` — ключи промпта
+ * меты (`F09-6`), но текста раздела у ядра нет: мета живёт в `Seo` версии.
+ */
+export type SeoUsageTarget = Exclude<SeoPromptTarget, 'main_meta'>;
+
+/**
+ * Разделы с текстом, у строк которых есть отметка `usage`; у остальных она `null` (S8).
+ * Ручная копия — `books-front/components/admin/books/SeoTab/seoCore.utils.ts` (`USAGE_TARGETS`):
+ * менять вместе.
+ */
+const USAGE_TARGETS: readonly SeoUsageTarget[] = [
   'summary',
   'analysis',
   'world_entity',
   'main_description',
 ];
+
+/**
+ * У строки раздела без текста отметки нет, что бы ни лежало в колонке: пересчёт, который должен был
+ * её снять, мог упасть молча (Q7) — ответ не показывает отметку прежнего раздела.
+ */
+export const hasUsageTarget = (target: SeoTarget): boolean =>
+  (USAGE_TARGETS as readonly SeoTarget[]).includes(target);
 
 /** Ключи раздела с отметкой «главный»: первые `SEO_PRIMARY_LIMIT` по частоте (`product.md` §6). */
 function coverageInput(rows: readonly SeoKeywordRank[]) {
@@ -107,7 +140,7 @@ export class SeoUsageService {
   async draftCoverage(
     versionId: string,
     language: Language,
-    target: SeoPromptTarget,
+    target: SeoUsageTarget,
     pages: readonly string[],
     opts: { entityKey?: string; foundPages?: number; db?: CoverageReader } = {},
   ): Promise<SeoCoverage | null> {
@@ -165,7 +198,7 @@ export class SeoUsageService {
    */
   async refresh(
     versionId: string,
-    target: SeoPromptTarget,
+    target: SeoUsageTarget,
     entityKeys?: readonly string[],
   ): Promise<void> {
     // Название — до замка ядра (L-020): замок держит только пересчёт и запись.
@@ -203,7 +236,7 @@ export class SeoUsageService {
   /** `refresh` после уже сохранённого текста: сбой — в лог, а не в ответ (Q7). */
   async refreshQuietly(
     versionId: string,
-    target: SeoPromptTarget,
+    target: SeoUsageTarget,
     entityKeys?: readonly string[],
   ): Promise<void> {
     await this.quietly(`${target} of version ${versionId}`, () =>
@@ -250,7 +283,7 @@ async function refreshTarget(
   tx: Tx,
   versionId: string,
   language: Language,
-  target: SeoPromptTarget,
+  target: SeoUsageTarget,
   book: SeoBookNames | null,
   entityKeys?: readonly string[],
 ): Promise<void> {
@@ -283,7 +316,7 @@ async function refreshTarget(
 async function acceptedPages(
   tx: Tx,
   versionId: string,
-  target: SeoPromptTarget,
+  target: SeoUsageTarget,
   entityKeys?: readonly string[],
 ): Promise<AcceptedPages> {
   switch (target) {

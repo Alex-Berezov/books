@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ContentDraft, Language, LlmOperation, Prisma } from '@prisma/client';
+import { seoCoverageDto } from '../../seo-core/dto/seo-coverage-response.dto';
 import { PartContext } from '../draft-quality/draft-context';
 import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -577,6 +578,7 @@ export class SummaryWriteService {
       owns: data.owns,
       items: data.items.map((item, index) => itemDto(item, index, regenOps)),
       chapterChanges: row.status === 'ready' ? await this.fields.chapterChanges(row, data) : [],
+      ...(data.seoCoverage ? { seoCoverage: seoCoverageDto(data.seoCoverage) } : {}),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };

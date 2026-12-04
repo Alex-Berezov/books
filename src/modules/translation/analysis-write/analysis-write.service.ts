@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ContentDraft, LlmOperation, Prisma } from '@prisma/client';
+import { seoCoverageDto } from '../../seo-core/dto/seo-coverage-response.dto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { BOOK_ANALYSIS_TX_OPTIONS, lockBookAnalysis } from '../../book-analysis/book-analysis-lock';
 import { moneyUsd } from '../../llm/dto/llm-money';
@@ -563,6 +564,7 @@ export class AnalysisWriteService {
       items: data.items.map((item, index) => itemDto(item, index, regenOps)),
       droppedQuotes: data.droppedQuotes,
       droppedSources: data.droppedSources,
+      ...(data.seoCoverage ? { seoCoverage: seoCoverageDto(data.seoCoverage) } : {}),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };

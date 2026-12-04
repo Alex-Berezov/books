@@ -64,7 +64,7 @@ export class SeoCoreWriteStepDto {
   count!: number | null;
 }
 
-/** Ход «Build SEO core»: шаги, пакеты разметки, траты; ядро — `GET versions/:id/seo-core`. */
+/** Ход «Build SEO core»: шаги, пакеты разметки, траты; ядро — `GET versions/:bookVersionId/seo-core`. */
 export class SeoCoreWriteDto {
   @ApiProperty({ type: String, format: 'uuid' })
   id!: string;

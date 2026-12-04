@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { SeoEntityCoverageResponseDto } from '../../seo-core/dto/seo-coverage-response.dto';
 import { ContentDraftStatus, Language, LlmOperationStatus, LlmPauseReason } from '@prisma/client';
 import { LLM_MONEY_PROPERTY } from '../../llm/dto/llm-response.dto';
 import { LlmOperationDto } from '../../llm-worker/dto/llm-operation.dto';
@@ -644,6 +645,13 @@ export class WorldWriteDto {
 
   @ApiProperty({ type: [WorldWriteDroppedSourceDto] })
   droppedSources!: WorldWriteDroppedSourceDto[];
+
+  @ApiPropertyOptional({
+    type: [SeoEntityCoverageResponseDto],
+    description:
+      'Coverage of the SEO keywords of each entity page written by the run, by entity key (F09-5); absent - no page had keywords (SEO core: none)',
+  })
+  seoCoverage?: SeoEntityCoverageResponseDto[];
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt!: string;

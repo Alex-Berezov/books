@@ -7,6 +7,10 @@ import { LlmTaskContext } from '../../llm-worker/llm-task.types';
 import { TranslationModule } from '../translation.module';
 import { WORLD_IMAGE_GENERATION_REMOVED, WORLD_IMAGE_TASK_KIND } from './world-image.constants';
 import { WorldImageHandler } from './world-image.handler';
+import {
+  SEO_META_WRITE_STAGE,
+  SEO_META_WRITE_TASK_KIND,
+} from '../seo-meta-write/seo-meta-write.constants';
 
 const TASK = {
   id: 't-1',
@@ -80,11 +84,16 @@ describe('TranslationModule.onModuleInit (F08-11d-1)', () => {
       other,
       other,
       other,
+      other,
       drain,
     ).onModuleInit();
 
     expect(stages.get('world_image')).toBeUndefined();
     expect(stages.list().map((s) => s.stage)).not.toContain('world_image');
     expect(handlers.get(WORLD_IMAGE_TASK_KIND)).toBe(drain.handler);
+    // F09-6: ход меты — свой этап и обработчик своего вида задачи; без них старт отвечал бы 202,
+    // а задача висела бы без обработчика.
+    expect(stages.get(SEO_META_WRITE_STAGE)?.stage).toBe(SEO_META_WRITE_STAGE);
+    expect(handlers.get(SEO_META_WRITE_TASK_KIND)).toBe(stub.handler);
   });
 });

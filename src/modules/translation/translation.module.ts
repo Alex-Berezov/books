@@ -91,6 +91,12 @@ import {
 } from './seo-core-write/seo-core-write.constants';
 import { SeoCoreWriteHandler } from './seo-core-write/seo-core-write.handler';
 import { SeoCoreWriteService } from './seo-core-write/seo-core-write.service';
+import {
+  registerSeoMetaWriteStages,
+  SEO_META_WRITE_TASK_KIND,
+} from './seo-meta-write/seo-meta-write.constants';
+import { SeoMetaWriteHandler } from './seo-meta-write/seo-meta-write.handler';
+import { SeoMetaWriteService } from './seo-meta-write/seo-meta-write.service';
 
 /**
  * Автоперевод книги (F05): исходник по D8, блоки главы, отпечаток текста, досье и глоссарий
@@ -163,6 +169,8 @@ import { SeoCoreWriteService } from './seo-core-write/seo-core-write.service';
     WorldWriteService,
     SeoCoreWriteHandler,
     SeoCoreWriteService,
+    SeoMetaWriteHandler,
+    SeoMetaWriteService,
     ContentAutostartHandler,
     WorldImageService,
     WorldImageHandler,
@@ -182,6 +190,7 @@ export class TranslationModule implements OnModuleInit {
     private readonly analysisWriteTasks: AnalysisWriteHandler,
     private readonly worldWriteTasks: WorldWriteHandler,
     private readonly seoCoreWriteTasks: SeoCoreWriteHandler,
+    private readonly seoMetaWriteTasks: SeoMetaWriteHandler,
     private readonly autostartTasks: ContentAutostartHandler,
     private readonly worldImageTasks: WorldImageHandler,
   ) {}
@@ -215,6 +224,9 @@ export class TranslationModule implements OnModuleInit {
     registerSeoCoreWriteStages(this.stages);
     // Ход «Build SEO core» (`F09-3`): операция вида `draft` - «Continue» и отмена идут через `draftTasks`.
     this.handlers.register(SEO_CORE_WRITE_TASK_KIND, this.seoCoreWriteTasks.handler);
+    registerSeoMetaWriteStages(this.stages);
+    // Ход «Generate meta from core» (`F09-6`): операция вида `draft` - «Continue» и отмена через `draftTasks`.
+    this.handlers.register(SEO_META_WRITE_TASK_KIND, this.seoMetaWriteTasks.handler);
     // Автозапуск раздела по `done` языка (`F06-5`): операция вида `draft` - «Continue» и отмена
     // идут через `draftTasks` (решение арбитра `F06 | F06-5`, Р4).
     this.handlers.register(CONTENT_AUTOSTART_TASK_KIND, this.autostartTasks.handler);

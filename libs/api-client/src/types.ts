@@ -2344,7 +2344,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/admin/seo-keywords/{id}': {
+  '/admin/seo-keywords/{keywordId}': {
     parameters: {
       query?: never;
       header?: never;
@@ -2358,7 +2358,7 @@ export interface paths {
     options?: never;
     head?: never;
     /** Move, exclude or restore one keyword (locks it) */
-    patch: operations['SeoCoreController_update'];
+    patch: operations['SeoCoreController_updateKeyword'];
     trace?: never;
   };
   '/admin/seo/system-pages/status': {
@@ -2673,6 +2673,74 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/admin/versions/{bookVersionId}/seo-core': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** SEO core of the version: every section in product order */
+    get: operations['SeoCoreController_getCore'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{bookVersionId}/seo-core/export.csv': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** SEO core of the version as CSV (UTF-8 with BOM) */
+    get: operations['SeoCoreController_exportCsv'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{bookVersionId}/seo-core/keywords': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Add a keyword by hand (locked against rebuilds) */
+    post: operations['SeoCoreController_addKeyword'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{bookVersionId}/seo-core/keywords/bulk': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Move or exclude several keywords of the version (locks them) */
+    post: operations['SeoCoreController_moveKeywords'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/admin/versions/{id}': {
     parameters: {
       query?: never;
@@ -2843,6 +2911,41 @@ export interface paths {
     };
     /** Upper cost estimate of the SEO core run: the expansion of the template seed by the model and the classification of the queries in batches, each call × 2 */
     get: operations['ContentDraftController_seoCoreEstimate'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/drafts/seo_meta_write': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The latest meta run that is not discarded, in any status: its steps, proposal and spending; null - none */
+    get: operations['ContentDraftController_seoMetaLatest'];
+    put?: never;
+    /** «Generate meta from core»: the title and meta description of the main page from the main_meta keywords and the version description from the main_description keywords, in the background under its own operation; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded */
+    post: operations['ContentDraftController_seoMetaStart'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/drafts/seo_meta_write/estimate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Upper cost estimate of the meta run: one call per non-empty section (main_meta, main_description), each × 3 */
+    get: operations['ContentDraftController_seoMetaEstimate'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3181,74 +3284,6 @@ export interface paths {
      * @description Deprecated compatibility wrapper. Verification now requires generated active rules.
      */
     patch: operations['BookVersionController_updateRightsGeoBlock'];
-    trace?: never;
-  };
-  '/admin/versions/{id}/seo-core': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /** SEO core of the version: every section in product order */
-    get: operations['SeoCoreController_get'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/admin/versions/{id}/seo-core/export.csv': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /** SEO core of the version as CSV (UTF-8 with BOM) */
-    get: operations['SeoCoreController_exportCsv'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/admin/versions/{id}/seo-core/keywords': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Add a keyword by hand (locked against rebuilds) */
-    post: operations['SeoCoreController_add'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/admin/versions/{id}/seo-core/keywords/bulk': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Move or exclude several keywords of the version (locks them) */
-    post: operations['SeoCoreController_bulk'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
     trace?: never;
   };
   '/admin/versions/{id}/translation-compare': {
@@ -5811,6 +5846,8 @@ export interface components {
         | 'adaptations'
         | 'sources'
       )[];
+      /** @description Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none) */
+      seoCoverage?: components['schemas']['SeoCoverageResponseDto'];
       /** @description Proposals this pass tried and left as proposals, in the order of the tries; a block being regenerated before the pass is not tried and not listed */
       skipped: components['schemas']['AnalysisAcceptAllSkippedDto'][];
       /**
@@ -5901,6 +5938,8 @@ export interface components {
         | 'adaptations'
         | 'sources'
       )[];
+      /** @description Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none) */
+      seoCoverage?: components['schemas']['SeoCoverageResponseDto'];
       /**
        * @description A paused operation keeps the run building: the reason is operation.pauseReason
        * @enum {string}
@@ -14068,17 +14107,17 @@ export interface components {
       /** @description Cost of the last build, USD: the model and DataForSEO */
       lastCostUsd: number | null;
       /** @description Volume and GSC sources available now */
-      providers: components['schemas']['SeoProvidersDto'];
+      providers: components['schemas']['SeoProvidersResponseDto'];
       /** @description Every target, in product.md §1 order */
-      sections: components['schemas']['SeoCoreSectionDto'][];
+      sections: components['schemas']['SeoCoreSectionResponseDto'][];
       total: number;
       /** Format: uuid */
       versionId: string;
       /** @description dataforseo | estimate; null: none */
       volumeSource: string | null;
     };
-    SeoCoreSectionDto: {
-      keywords: components['schemas']['SeoKeywordDto'][];
+    SeoCoreSectionResponseDto: {
+      keywords: components['schemas']['SeoKeywordResponseDto'][];
       target: components['schemas']['SeoTarget'];
     };
     SeoCoreWriteDto: {
@@ -14154,6 +14193,33 @@ export interface components {
        */
       status: 'pending' | 'done' | 'skipped';
     };
+    SeoCoverageResponseDto: {
+      keywords: components['schemas']['SeoKeywordCoverageResponseDto'][];
+      primaryTotal: number;
+      primaryUsed: number;
+      warnings: components['schemas']['SeoCoverageWarningResponseDto'][];
+    };
+    SeoCoverageWarningResponseDto: {
+      exact: number | null;
+      /**
+       * @description overuse - a keyword repeated verbatim more than twice on a page; density - the words of the keywords are over 3% of a page; primary_missing - a primary keyword is not in the text
+       * @enum {string}
+       */
+      kind: 'overuse' | 'density' | 'primary_missing';
+      /** @description Page index, 0 - the main page */
+      page: number | null;
+      phrase: string | null;
+      /** @description Share of the words, 0..1 */
+      share: number | null;
+    };
+    SeoEntityCoverageResponseDto: {
+      /** @description World entity key */
+      entityKey: string;
+      keywords: components['schemas']['SeoKeywordCoverageResponseDto'][];
+      primaryTotal: number;
+      primaryUsed: number;
+      warnings: components['schemas']['SeoCoverageWarningResponseDto'][];
+    };
     SeoInputDto: {
       /** @description Canonical URL */
       canonicalUrl?: Record<string, never>;
@@ -14192,10 +14258,29 @@ export interface components {
       | 'question'
       | 'find'
       | 'offtopic';
-    SeoKeywordDto: {
+    SeoKeywordCoverageResponseDto: {
+      /** @description Exact occurrences (the most on one page) */
+      exact: number;
+      found: boolean;
+      /** Format: uuid */
+      id: string;
+      phrase: string;
+      /** @description One of the first five keywords of the section */
+      primary: boolean;
+    };
+    SeoKeywordEntityResponseDto: {
+      /** Format: uuid */
+      id: string;
+      /** @description World entity key (part of its public address) */
+      key: string;
+      name: string;
+    };
+    /** @enum {string} */
+    SeoKeywordOrigin: 'template' | 'llm' | 'dataforseo' | 'gsc' | 'manual';
+    SeoKeywordResponseDto: {
       /** @description Editor decision: a rebuild keeps target and entity */
       editorLocked: boolean;
-      entity: components['schemas']['SeoKeywordEntityDto'] | null;
+      entity: components['schemas']['SeoKeywordEntityResponseDto'] | null;
       excludeReason: string | null;
       gscClicks: number | null;
       /** @description Search Console, 28 days */
@@ -14212,25 +14297,98 @@ export interface components {
       target: components['schemas']['SeoTarget'];
       /** @description null: neither a measured volume nor an estimate */
       tier: components['schemas']['SeoVolumeTier'] | null;
+      /** @description null: the section has no checked text (main_meta, main_faq, world, excluded, or not written yet) */
+      usage: components['schemas']['SeoKeywordUsageResponseDto'] | null;
       /** @description Measured monthly searches */
       volume: number | null;
       /** Format: date-time */
       volumeCheckedAt: string | null;
     };
-    SeoKeywordEntityDto: {
-      /** Format: uuid */
-      id: string;
-      /** @description World entity key (part of its public address) */
-      key: string;
-      name: string;
+    SeoKeywordUsageResponseDto: {
+      /**
+       * Format: date-time
+       * @description When the text was checked
+       */
+      checkedAt: string;
+      /** @description Exact occurrences of the phrase */
+      exact: number;
+      /** @description Found in the accepted text of its section */
+      found: boolean;
+      /** @description One of the first five keywords of the section */
+      primary: boolean;
     };
-    /** @enum {string} */
-    SeoKeywordOrigin: 'template' | 'llm' | 'dataforseo' | 'gsc' | 'manual';
+    SeoMetaProposalResponseDto: {
+      /** @description Version description as plain text, paragraphs separated by an empty line */
+      description: string | null;
+      /** @description At most 155 characters */
+      metaDescription: string | null;
+      /** @description At most 60 characters */
+      metaTitle: string | null;
+    };
     SeoMetaSummaryDto: {
       metaDescription: string | null;
       metaTitle: string | null;
     };
-    SeoProvidersDto: {
+    SeoMetaWriteEstimateResponseDto: {
+      /** @description Model calls: one per non-empty section (meta, description) */
+      calls: number;
+      /** @description Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from */
+      descriptionKeywords: number;
+      /** @description Keywords of the main_meta section sent to the model (at most 5 primary and 20 secondary), not all rows of the section */
+      metaKeywords: number;
+      /**
+       * Format: decimal
+       * @description Upper estimate of the model: each call × 3 (two retries with a remark)
+       * @example 100.00000000
+       */
+      stageUsd: string;
+      /**
+       * Format: decimal
+       * @description Default operation limit: stageUsd × 1.5
+       * @example 100.00000000
+       */
+      suggestedLimitUsd: string;
+    };
+    SeoMetaWriteResponseDto: {
+      /** Format: uuid */
+      bookVersionId: string;
+      /**
+       * Format: decimal
+       * @description Spent by the model calls of the run
+       * @example 100.00000000
+       */
+      costUsd: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** @description Why the run failed: SEO_META_NO_KEYWORDS (every step was skipped), SEO_META_INVALID_RESPONSE (no step is done), SEO_META_STEP_UNKNOWN, DRAFT_CANCELLED, STEP_ERROR */
+      failedReason: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      language: 'en' | 'es' | 'fr' | 'pt' | 'ru';
+      operation: components['schemas']['LlmOperationDto'];
+      proposal: components['schemas']['SeoMetaProposalResponseDto'];
+      /** @enum {string} */
+      status: 'building' | 'ready' | 'failed' | 'discarded';
+      steps: components['schemas']['SeoMetaWriteStepResponseDto'][];
+      /** Format: date-time */
+      updatedAt: string;
+    };
+    SeoMetaWriteStateResponseDto: {
+      draft: components['schemas']['SeoMetaWriteResponseDto'] | null;
+    };
+    SeoMetaWriteStepResponseDto: {
+      /** @enum {string} */
+      name: 'meta' | 'description';
+      /** @description no_keywords - skipped: the main_meta or main_description section is empty; no_source - skipped: the version has no description and no summary to write the description from; SEO_META_INVALID_RESPONSE - failed */
+      note: string | null;
+      /**
+       * @description skipped - the section of the core is empty; failed - the model answer kept breaking the shape or length; in both the field of the step stays null in the proposal
+       * @enum {string}
+       */
+      status: 'pending' | 'done' | 'skipped' | 'failed';
+    };
+    SeoProvidersResponseDto: {
       /** @description Search Console key and property are set */
       gsc: boolean;
       /**
@@ -14557,6 +14715,8 @@ export interface components {
       plannedSections: number | null;
       /** @description Sections of the plan the run has a text for (written, proposed or waiting); failed sections are not counted */
       sectionsDone: number;
+      /** @description Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none) */
+      seoCoverage?: components['schemas']['SeoCoverageResponseDto'];
       /**
        * @description A paused operation keeps the run building: the reason is operation.pauseReason
        * @enum {string}
@@ -17170,6 +17330,8 @@ export interface components {
        * @enum {string|null}
        */
       placesOff: 'WORLD_PLACE_LANGUAGE' | null;
+      /** @description Coverage of the SEO keywords of each entity page written by the run, by entity key (F09-5); absent - no page had keywords (SEO core: none) */
+      seoCoverage?: components['schemas']['SeoEntityCoverageResponseDto'][];
       /** @description Proposals left as proposals by their own refusal, with its code */
       skipped: components['schemas']['WorldAcceptAllSkippedDto'][];
       /** @enum {string} */
@@ -17368,6 +17530,8 @@ export interface components {
        * @enum {string|null}
        */
       placesOff: 'WORLD_PLACE_LANGUAGE' | null;
+      /** @description Coverage of the SEO keywords of each entity page written by the run, by entity key (F09-5); absent - no page had keywords (SEO core: none) */
+      seoCoverage?: components['schemas']['SeoEntityCoverageResponseDto'][];
       /** @enum {string} */
       status: 'building' | 'ready' | 'failed' | 'discarded';
       steps: components['schemas']['WorldWriteStepDto'][];
@@ -18218,7 +18382,8 @@ export interface operations {
             | components['schemas']['SummaryWriteDto']
             | components['schemas']['AnalysisWriteDto']
             | components['schemas']['WorldWriteDto']
-            | components['schemas']['SeoCoreWriteDto'];
+            | components['schemas']['SeoCoreWriteDto']
+            | components['schemas']['SeoMetaWriteResponseDto'];
         };
       };
       /** @description Run not found (a draft of another kind too) */
@@ -22071,12 +22236,12 @@ export interface operations {
       };
     };
   };
-  SeoCoreController_update: {
+  SeoCoreController_updateKeyword: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        id: string;
+        keywordId: string;
       };
       cookie?: never;
     };
@@ -22091,7 +22256,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['SeoKeywordDto'];
+          'application/json': components['schemas']['SeoKeywordResponseDto'];
         };
       };
       /** @description Invalid body or world_entity without entityKey */
@@ -22668,6 +22833,146 @@ export interface operations {
       };
     };
   };
+  SeoCoreController_getCore: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoCoreResponseDto'];
+        };
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_exportCsv: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description CSV file: phrase,target,entity,volume,tier,intent,exclude_reason */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_addKeyword: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AddSeoKeywordDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoKeywordResponseDto'];
+        };
+      };
+      /** @description Invalid body or world_entity without entityKey */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version or world entity */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  SeoCoreController_moveKeywords: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BulkSeoKeywordsDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoBulkResponseDto'];
+        };
+      };
+      /** @description Invalid body or world_entity without entityKey */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version, entity, or a keyword of another version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   BookVersionController_getAdmin: {
     parameters: {
       query?: never;
@@ -23103,6 +23408,108 @@ export interface operations {
         content?: never;
       };
       /** @description LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  ContentDraftController_seoMetaLatest: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoMetaWriteStateResponseDto'];
+        };
+      };
+    };
+  };
+  ContentDraftController_seoMetaStart: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['StartContentDraftDto'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoMetaWriteResponseDto'];
+        };
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description SEO_META_NO_KEYWORDS: the main_meta and main_description sections of the SEO core are empty; SEO_META_NOTHING_TO_WRITE: main_meta is empty and the version has no description or summary; DRAFT_IN_PROGRESS: a meta run is being built; LLM_CEILING_REACHED: the spending ceiling is reached; LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description LLM_DISABLED: no OpenRouter key */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  ContentDraftController_seoMetaEstimate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SeoMetaWriteEstimateResponseDto'];
+        };
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description SEO_META_NO_KEYWORDS: both sections are empty; SEO_META_NOTHING_TO_WRITE: main_meta is empty and the version has no description or summary; LLM_NO_PRICE; LLM_STAGE_DISABLED */
       409: {
         headers: {
           [name: string]: unknown;
@@ -23738,146 +24145,6 @@ export interface operations {
         content: {
           'application/json': components['schemas']['GeoBlockRulesResponseDto'];
         };
-      };
-    };
-  };
-  SeoCoreController_get: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['SeoCoreResponseDto'];
-        };
-      };
-      /** @description No such version */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-    };
-  };
-  SeoCoreController_exportCsv: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description CSV file: phrase,target,entity,volume,tier,intent,exclude_reason */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description No such version */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-    };
-  };
-  SeoCoreController_add: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['AddSeoKeywordDto'];
-      };
-    };
-    responses: {
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['SeoKeywordDto'];
-        };
-      };
-      /** @description Invalid body or world_entity without entityKey */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description No such version or world entity */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock) */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-    };
-  };
-  SeoCoreController_bulk: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['BulkSeoKeywordsDto'];
-      };
-    };
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['SeoBulkResponseDto'];
-        };
-      };
-      /** @description Invalid body or world_entity without entityKey */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      /** @description No such version, entity, or a keyword of another version */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
       };
     };
   };

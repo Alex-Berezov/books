@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { generateKeyPairSync } from 'node:crypto';
 import type { ConfigService } from '@nestjs/config';
-import { SeoProvidersDto } from '../dto/seo-core-response.dto';
+import { SeoProvidersResponseDto } from '../dto/seo-core-response.dto';
 import { SeoProvidersConfig } from './seo-providers.config';
 
 /**
@@ -89,12 +89,12 @@ describe('SeoProvidersConfig (F09-4)', () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
-  // Ревью круг 5: перечень `volume` в контракте (`SeoProvidersDto`) — ровно те значения, что даёт
+  // Ревью круг 5: перечень `volume` в контракте (`SeoProvidersResponseDto`) — ровно те значения, что даёт
   // `state()`: новое значение без правки контракта фронт показал бы «undefined».
   it('the volume enum of the contract is exactly what state() returns', () => {
     const meta = Reflect.getMetadata(
       'swagger/apiModelProperties',
-      SeoProvidersDto.prototype,
+      SeoProvidersResponseDto.prototype,
       'volume',
     ) as { enum: string[] };
     const off = config({}).state().volume;

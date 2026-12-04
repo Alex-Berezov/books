@@ -1,10 +1,10 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsUUID } from 'class-validator';
 import { SEO_CORE_LIMITS } from '../seo-core.limits';
-import { UpdateSeoKeywordDto } from './update-seo-keyword.dto';
+import { SeoPlacementDto } from './seo-placement.dto';
 
 /** Групповой перенос или исключение запросов одной версии. */
-export class BulkSeoKeywordsDto extends UpdateSeoKeywordDto {
+export class BulkSeoKeywordsDto extends SeoPlacementDto {
   @ApiProperty({ type: [String], format: 'uuid', maxItems: SEO_CORE_LIMITS.bulkIds })
   @IsArray()
   @ArrayMinSize(1)

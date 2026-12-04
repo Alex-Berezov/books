@@ -17,8 +17,11 @@ import type { EnqueueTaskInput, LlmTaskService } from '../../llm-worker/llm-task
  */
 export type ProposalRunKind = 'summary_write' | 'analysis_write' | 'world_write';
 
-/** Вид строки хода: ходы с предложениями и ход «Build SEO core» `F09-3` (пишет ядро сам). */
-export type RunKind = ProposalRunKind | 'seo_core_write';
+/**
+ * Вид строки хода: ходы с предложениями, ход «Build SEO core» `F09-3` (пишет ядро сам) и ход
+ * «Generate meta from core» `F09-6` (предложение меты и описания в данных хода, без ручек предложений).
+ */
+export type RunKind = ProposalRunKind | 'seo_core_write' | 'seo_meta_write';
 
 /**
  * Все виды хода - таблицей по виду (решение арбитра `F08 | F08-4`, Q10): старт, «Continue», отмена
@@ -30,6 +33,7 @@ export const RUN_KINDS: Readonly<Record<RunKind, true>> = {
   analysis_write: true,
   world_write: true,
   seo_core_write: true,
+  seo_meta_write: true,
 };
 
 /** Виды с предложениями (`F09 | F09-3` Q2): ходу без них ручки предложений отвечают 404. */

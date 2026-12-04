@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { SeoCoverageResponseDto } from '../../seo-core/dto/seo-coverage-response.dto';
 import { ContentDraftStatus, Language, LlmOperationStatus, LlmPauseReason } from '@prisma/client';
 import { LLM_MONEY_PROPERTY } from '../../llm/dto/llm-response.dto';
 import {
@@ -397,6 +398,13 @@ export class AnalysisWriteDto {
     description: 'Sources of step 5 the code dropped: did not open or not about this book',
   })
   droppedSources!: AnalysisWriteDroppedSourceDto[];
+
+  @ApiPropertyOptional({
+    type: SeoCoverageResponseDto,
+    description:
+      'Coverage of the SEO keywords of the section in the text of the run and overuse warnings (F09-5); absent - the run had no keywords (SEO core: none)',
+  })
+  seoCoverage?: SeoCoverageResponseDto;
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt!: string;

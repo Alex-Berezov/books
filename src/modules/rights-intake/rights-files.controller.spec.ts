@@ -1,6 +1,6 @@
 import type { Response } from 'express';
 import { send } from './rights-files.controller';
-import type { RightsFileDownload } from './rights-files.service';
+import type { PrivateDownload } from '../../common/interceptors/cache-control';
 import { PRIVATE_NO_STORE } from '../../common/interceptors/cache-control';
 import { createResponseStub } from '../../common/testing/response-stub';
 
@@ -14,7 +14,7 @@ import { createResponseStub } from '../../common/testing/response-stub';
  * вызова: поздняя перезапись `Cache-Control` публичным значением красит тест.
  */
 describe('rights-files.controller send()', () => {
-  const download: RightsFileDownload = {
+  const download: PrivateDownload = {
     buffer: Buffer.from('pdf-bytes'),
     fileName: 'report.pdf',
     contentType: 'application/pdf',

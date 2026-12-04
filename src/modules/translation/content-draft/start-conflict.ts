@@ -14,6 +14,7 @@ export const RUN_OF: Record<RunKind, string> = {
   analysis_write: 'an analysis run',
   world_write: 'a world run',
   seo_core_write: 'an SEO core run',
+  seo_meta_write: 'a meta run',
 };
 
 /** «A summary run is already being built» / «An analysis run is already being built». */

@@ -18,8 +18,12 @@ export type ShapedAnswer =
 export interface ShapedCallOptions {
   /** Повторов с замечанием после ответа не по форме: досье и глоссарий - 1, перевод - 2. */
   remarks: number;
-  /** Проверка сверх формы (номера глав, номера блоков); ошибки уходят тем же замечанием. */
-  extraErrors?: (value: unknown) => string[];
+  /**
+   * Проверка сверх формы (номера глав, номера блоков); ошибки уходят тем же замечанием. `last` —
+   * замечаний больше не будет: попытка последняя или ответ пришёл после обрыва (мета `F09-6` Q14
+   * принимает такой ответ с обрезкой).
+   */
+  extraErrors?: (value: unknown, last: boolean) => string[];
   /** Одна модель без запасных (сравнение `F05-3`) или с `fallbacks` (снимок запуска `F05-4`). */
   model?: string;
   fallbacks?: readonly string[];
@@ -69,12 +73,14 @@ export async function callShaped(
     }
     costUsd = costUsd.add(result.costUsd);
     const formErrors = shapeErrors(result.json, shape);
-    const errors = formErrors.length > 0 ? formErrors : extraErrors(result.json);
+    // После обрыва повтора нет (решение `F05 | F05-13d`): этот ответ тоже последний.
+    const last = attempt === options.remarks || result.afterTruncation === true;
+    const errors = formErrors.length > 0 ? formErrors : extraErrors(result.json, last);
     if (errors.length === 0) {
       return { ok: true, value: result.json, model: result.model, callId: result.callId, costUsd };
     }
     // После обрыва повтор с замечанием снова оплатил бы оборванную модель (решение `F05 | F05-13d`).
-    if (attempt === options.remarks || result.afterTruncation) return { ok: false, costUsd };
+    if (last) return { ok: false, costUsd };
     conversation = [
       ...messages,
       // Имена PREVIOUS_ANSWER и FORM_ERRORS свободны во всех сообщениях вызова; граница блока

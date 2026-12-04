@@ -844,6 +844,31 @@ describe('the content of a proposal (F07-1b, decision А: GET items/:index, not 
     expect(answer).not.toHaveProperty('value');
   });
 
+  // F09-6 (решение `F09 | F09-5 круг 2` B, `F09 | F09-6` Q7): сводка покрытия из данных хода — в ответ
+  // хода; нет её в данных — поля в ответе нет («SEO core: none» на вкладке), а не пустая сводка.
+  it('the run answer carries the SEO coverage of the run data, and no field without it', async () => {
+    const coverage = {
+      primaryUsed: 1,
+      primaryTotal: 2,
+      keywords: [{ id: 'k1', phrase: 'anna karenina', primary: true, found: true, exact: 3 }],
+      warnings: [{ kind: 'overuse' as const, phrase: 'anna karenina', exact: 3 }],
+    };
+    const { service, prisma } = setup(rowOf([]));
+    (service.get as jest.Mock).mockRestore();
+    prisma.contentDraft.findUnique.mockResolvedValue({
+      ...runRow([]),
+      data: analysisDataJson({ ...emptyAnalysisData({}, {}), items: [], seoCoverage: coverage }),
+    });
+    expect((await service.get('d1')).seoCoverage).toEqual({
+      primaryUsed: 1,
+      primaryTotal: 2,
+      keywords: coverage.keywords,
+      warnings: [{ kind: 'overuse', phrase: 'anna karenina', exact: 3, page: null, share: null }],
+    });
+    prisma.contentDraft.findUnique.mockResolvedValue(runRow([]));
+    expect(await service.get('d1')).not.toHaveProperty('seoCoverage');
+  });
+
   it('a proposal: its content in the one field of its block kind, the others null', async () => {
     const { service } = setup(
       rowOf([

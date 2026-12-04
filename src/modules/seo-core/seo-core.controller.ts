@@ -31,7 +31,11 @@ import { sendPrivateDownload } from '../../common/interceptors/cache-control';
 import { AddSeoKeywordDto } from './dto/add-seo-keyword.dto';
 import { BulkSeoKeywordsDto } from './dto/bulk-seo-keywords.dto';
 import { UpdateSeoKeywordDto } from './dto/update-seo-keyword.dto';
-import { SeoBulkResponseDto, SeoCoreResponseDto, SeoKeywordDto } from './dto/seo-core-response.dto';
+import {
+  SeoBulkResponseDto,
+  SeoCoreResponseDto,
+  SeoKeywordResponseDto,
+} from './dto/seo-core-response.dto';
 import { SeoCoreService } from './seo-core.service';
 
 /**
@@ -47,19 +51,19 @@ import { SeoCoreService } from './seo-core.service';
 export class SeoCoreController {
   constructor(private readonly seoCore: SeoCoreService) {}
 
-  @Get('versions/:id/seo-core/export.csv')
+  @Get('versions/:bookVersionId/seo-core/export.csv')
   @ApiOperation({ summary: 'SEO core of the version as CSV (UTF-8 with BOM)' })
-  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiParam({ name: 'bookVersionId', format: 'uuid' })
   @ApiProduces('text/csv')
   @ApiOkResponse({
     description: 'CSV file: phrase,target,entity,volume,tier,intent,exclude_reason',
   })
   @ApiNotFoundResponse({ description: 'No such version' })
   async exportCsv(
-    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('bookVersionId', new ParseUUIDPipe()) bookVersionId: string,
     @Res() res: Response,
   ): Promise<void> {
-    const { fileName, csv } = await this.seoCore.exportCsv(id);
+    const { fileName, csv } = await this.seoCore.exportCsv(bookVersionId);
     sendPrivateDownload(res, {
       buffer: Buffer.from(csv, 'utf8'),
       fileName,
@@ -67,56 +71,58 @@ export class SeoCoreController {
     });
   }
 
-  @Get('versions/:id/seo-core')
+  @Get('versions/:bookVersionId/seo-core')
   @ApiOperation({ summary: 'SEO core of the version: every section in product order' })
-  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiParam({ name: 'bookVersionId', format: 'uuid' })
   @ApiOkResponse({ type: SeoCoreResponseDto })
   @ApiNotFoundResponse({ description: 'No such version' })
-  get(@Param('id', new ParseUUIDPipe()) id: string): Promise<SeoCoreResponseDto> {
-    return this.seoCore.get(id);
+  getCore(
+    @Param('bookVersionId', new ParseUUIDPipe()) bookVersionId: string,
+  ): Promise<SeoCoreResponseDto> {
+    return this.seoCore.get(bookVersionId);
   }
 
-  @Post('versions/:id/seo-core/keywords')
+  @Post('versions/:bookVersionId/seo-core/keywords')
   @ApiOperation({ summary: 'Add a keyword by hand (locked against rebuilds)' })
-  @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiCreatedResponse({ type: SeoKeywordDto })
+  @ApiParam({ name: 'bookVersionId', format: 'uuid' })
+  @ApiCreatedResponse({ type: SeoKeywordResponseDto })
   @ApiBadRequestResponse({ description: 'Invalid body or world_entity without entityKey' })
   @ApiNotFoundResponse({ description: 'No such version or world entity' })
   @ApiConflictResponse({
     description:
       'The phrase is already in the core, or the core is full (5000 keywords; checked under the core lock)',
   })
-  add(
-    @Param('id', new ParseUUIDPipe()) id: string,
+  addKeyword(
+    @Param('bookVersionId', new ParseUUIDPipe()) bookVersionId: string,
     @Body() dto: AddSeoKeywordDto,
-  ): Promise<SeoKeywordDto> {
-    return this.seoCore.add(id, dto);
+  ): Promise<SeoKeywordResponseDto> {
+    return this.seoCore.add(bookVersionId, dto);
   }
 
-  @Post('versions/:id/seo-core/keywords/bulk')
+  @Post('versions/:bookVersionId/seo-core/keywords/bulk')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Move or exclude several keywords of the version (locks them)' })
-  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiParam({ name: 'bookVersionId', format: 'uuid' })
   @ApiOkResponse({ type: SeoBulkResponseDto })
   @ApiBadRequestResponse({ description: 'Invalid body or world_entity without entityKey' })
   @ApiNotFoundResponse({ description: 'No such version, entity, or a keyword of another version' })
-  bulk(
-    @Param('id', new ParseUUIDPipe()) id: string,
+  moveKeywords(
+    @Param('bookVersionId', new ParseUUIDPipe()) bookVersionId: string,
     @Body() dto: BulkSeoKeywordsDto,
   ): Promise<SeoBulkResponseDto> {
-    return this.seoCore.bulk(id, dto);
+    return this.seoCore.bulk(bookVersionId, dto);
   }
 
-  @Patch('seo-keywords/:id')
+  @Patch('seo-keywords/:keywordId')
   @ApiOperation({ summary: 'Move, exclude or restore one keyword (locks it)' })
-  @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse({ type: SeoKeywordDto })
+  @ApiParam({ name: 'keywordId', format: 'uuid' })
+  @ApiOkResponse({ type: SeoKeywordResponseDto })
   @ApiBadRequestResponse({ description: 'Invalid body or world_entity without entityKey' })
   @ApiNotFoundResponse({ description: 'No such keyword or world entity' })
-  update(
-    @Param('id', new ParseUUIDPipe()) id: string,
+  updateKeyword(
+    @Param('keywordId', new ParseUUIDPipe()) keywordId: string,
     @Body() dto: UpdateSeoKeywordDto,
-  ): Promise<SeoKeywordDto> {
-    return this.seoCore.update(id, dto);
+  ): Promise<SeoKeywordResponseDto> {
+    return this.seoCore.update(keywordId, dto);
   }
 }

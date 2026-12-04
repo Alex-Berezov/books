@@ -291,6 +291,100 @@ describe('SEO core e2e (F09-1)', () => {
     }
   });
 
+  // F09-6 (решение `F09 | F09-6` Q3): ход «Generate meta from core» — только admin, как сборка ядра;
+  // оба раздела пусты — 409 `SEO_META_NO_KEYWORDS` до операции; иначе старт 202 с шагами по порядку,
+  // ход вида `seo_meta_write` (значение перечисления — миграцией) и задача в очереди.
+  it('the meta run: admin-only, refused on empty sections, starts on a fake OpenRouter key', async () => {
+    const versionId = await version();
+    const drafts = `/admin/versions/${versionId}/drafts/seo_meta_write`;
+    for (const [method, url] of [
+      ['get', drafts],
+      ['get', `${drafts}/estimate`],
+      ['post', drafts],
+    ] as const) {
+      await http()[method](url).expect(401);
+      await auth(http()[method](url), 'cm').expect(403);
+    }
+    expect((await auth(http().get(drafts)).expect(200)).body).toEqual({ draft: null });
+    const refused = await auth(http().get(`${drafts}/estimate`)).expect(409);
+    expect((refused.body as { code: string }).code).toBe('SEO_META_NO_KEYWORDS');
+    expect(await db.llmOperation.count({ where: { bookVersionId: versionId } })).toBe(0);
+
+    await auth(http().post(`${base(versionId)}/keywords`))
+      .send({ phrase: 'oblomov goncharov', target: 'main_meta' })
+      .expect(201);
+    const priced = (id: string) => ({
+      id,
+      name: id,
+      pricing: { prompt: '0.000001', completion: '0.000002' },
+      supported_parameters: ['structured_outputs'],
+      context_length: 400_000,
+    });
+    const models = {
+      data: ['z-ai/glm-5.3', 'qwen/qwen3.7-plus', 'openai/gpt-5.6-terra'].map(priced),
+    };
+    const chatCalls: string[] = [];
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((url) => {
+      const href = url instanceof Request ? url.url : String(url);
+      if (href.endsWith('/models')) return Promise.resolve(Response.json(models));
+      chatCalls.push(href);
+      return Promise.reject(new Error(`unexpected fetch ${href}`));
+    });
+    const budget = await db.llmBudget.findUnique({ where: { id: LLM_BUDGET_ID } });
+    const previousKey = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = 'sk-or-e2e-fake-key';
+    try {
+      await db.llmBudget.upsert({
+        where: { id: LLM_BUDGET_ID },
+        create: { id: LLM_BUDGET_ID, ceilingUsd: 100, reservedUsd: 0, spentUsd: 0 },
+        update: { ceilingUsd: 100, reservedUsd: 0, spentUsd: 0 },
+      });
+      const estimate = await auth(http().get(`${drafts}/estimate`)).expect(200);
+      expect(estimate.body).toMatchObject({ metaKeywords: 1, descriptionKeywords: 0, calls: 1 });
+      const res = await auth(http().post(drafts)).send({}).expect(202);
+      const run = res.body as {
+        id: string;
+        status: string;
+        steps: Array<{ name: string; status: string }>;
+        proposal: Record<string, unknown>;
+        operation: { id: string };
+      };
+      expect(run.status).toBe('building');
+      expect(run.steps.map((x) => [x.name, x.status])).toEqual([
+        ['meta', 'pending'],
+        ['description', 'pending'],
+      ]);
+      expect(run.proposal).toEqual({ metaTitle: null, metaDescription: null, description: null });
+      const row = await db.contentDraft.findUniqueOrThrow({ where: { id: run.id } });
+      expect(row).toMatchObject({ kind: 'seo_meta_write', status: 'building' });
+      const tasks = await db.llmTask.findMany({ where: { operationId: run.operation.id } });
+      expect(tasks.map((t) => t.status)).toEqual(['pending']);
+      expect(chatCalls).toEqual([]);
+      // Отмена — общая ручка хода, вид строки выбирает свой сервис.
+      const discarded = await auth(http().post(`/admin/content-drafts/${run.id}/discard-run`))
+        .send({})
+        .expect(200);
+      expect((discarded.body as { status: string; proposal: unknown }).status).toBe('discarded');
+      expect(discarded.body).toHaveProperty('proposal');
+    } finally {
+      fetchSpy.mockRestore();
+      if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = previousKey;
+      if (!budget) {
+        await db.llmBudget.deleteMany({ where: { id: LLM_BUDGET_ID } });
+      } else {
+        await db.llmBudget.update({
+          where: { id: LLM_BUDGET_ID },
+          data: {
+            ceilingUsd: budget.ceilingUsd,
+            reservedUsd: budget.reservedUsd,
+            spentUsd: budget.spentUsd,
+          },
+        });
+      }
+    }
+  });
+
   // L-019 (решение `F09 | F09-3` Q10): потолок ядра читается под замком. Пока другая транзакция
   // держит замок ядра, добавление ждёт; она дописывает 5000-ю строку — добавление получает 409.
   it('the 5000 limit holds against a parallel writer: add waits for the core lock', async () => {
@@ -1026,6 +1120,21 @@ describe('SEO core e2e (F09-1)', () => {
       .send({ target: 'main_faq' })
       .expect(200);
     await expectMarks();
+
+    // F09-6 (решение `F09 | F09-5` Q8): отметка — в ответе ручки ядра для колонки «Usage»; вне
+    // разделов с текстом (`main_meta`, `main_faq`) — `null`.
+    const read = await auth(http().get(base(versionId))).expect(200);
+    const usageById = new Map(
+      (
+        read.body as { sections: Array<{ keywords: Array<{ id: string; usage: unknown }> }> }
+      ).sections
+        .flatMap((x) => x.keywords)
+        .map((k) => [k.id, k.usage] as const),
+    );
+    expect(usageById.get(sofa.id)).toMatchObject({ found: true, exact: 0, primary: true });
+    expect(usageById.get(absent.id)).toMatchObject({ found: false, primary: true });
+    expect(usageById.get(meta.id)).toBeNull();
+    expect(usageById.get(moved.id)).toBeNull();
 
     // тот же пересчёт без обёртки сбоя: ошибка базы здесь не глушится в лог
     await db.seoKeyword.updateMany({ where: { id: { in: cleared } }, data: { usage: stale } });

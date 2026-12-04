@@ -94,7 +94,13 @@ describe('ContentDraftTasksHandler (F06-3, F07-3a)', () => {
     },
   );
 
-  it.each(['summary_write', 'analysis_write', 'world_write', 'seo_core_write'] as const)(
+  it.each([
+    'summary_write',
+    'analysis_write',
+    'world_write',
+    'seo_core_write',
+    'seo_meta_write',
+  ] as const)(
     'a %s run row under a draft task - DRAFT_INPUT_MISSING, not discarded as retired',
     async (kind) => {
       const { handler, tx, drafts } = setup(draftRow({ kind }));
@@ -278,6 +284,19 @@ describe('ContentDraftTasksHandler: ход «Build SEO core» (F09-3)', () => {
     await expect(handler.resumeTasks({ id: 'op1' } as never)).resolves.toEqual([
       expect.objectContaining({
         kind: 'seo_core_write',
+        operationId: 'op1',
+        pairKey: 'op1:d1',
+        payload: { draftId: 'd1' },
+      }),
+    ]);
+  });
+
+  // F09-6: ход меты — свой вид задачи; без строки в RUN_TASK «Continue» поставил бы задачу заготовки.
+  it('«Continue» строящегося хода меты ставит задачу seo_meta_write', async () => {
+    const { handler } = setup(draftRow({ kind: 'seo_meta_write' }));
+    await expect(handler.resumeTasks({ id: 'op1' } as never)).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'seo_meta_write',
         operationId: 'op1',
         pairKey: 'op1:d1',
         payload: { draftId: 'd1' },
