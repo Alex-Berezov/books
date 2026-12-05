@@ -346,6 +346,31 @@ describe('BookService.getOverview', () => {
     });
   });
 
+  describe('пары FAQ версии (F09-7a)', () => {
+    it('отдаёт пары под именем editorialFaq, сырое имя связи faqItems наружу не уходит', async () => {
+      const faq = [{ question: 'Who is Stolz?', answer: 'A friend.', isSpoiler: false }];
+      prisma.book.findUnique.mockResolvedValue({ id: 'b1', slug: 'slug-1' });
+      prisma.bookVersion.findMany.mockResolvedValue([
+        {
+          id: 'v-en',
+          language: Language.en,
+          type: BookType.text,
+          isFree: true,
+          seoId: null,
+          slug: 'slug-1',
+          contributors: [],
+          faqItems: faq,
+          _count: { chapters: 1, audioChapters: 0, summaries: 0 },
+        },
+      ]);
+
+      const res = await service.getOverview('slug-1', Language.en);
+
+      expect(res.versions[0].editorialFaq).toEqual(faq);
+      expect(res.versions[0]).not.toHaveProperty('faqItems');
+    });
+  });
+
   /**
    * 🔴 LEGACY-006. Публичный адрес автора обзор книги не отдавал вовсе, и фронт
    * собирал его слагификацией отображаемого имени. Слаг бывает транслитерацией:

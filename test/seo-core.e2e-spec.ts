@@ -1040,7 +1040,7 @@ describe('SEO core e2e (F09-1)', () => {
   });
 
   // F09-5 круг 2 (S8): отметка покрытия на настоящей базе. Строка вне разделов с текстом (`main_meta`,
-  // перенесённая PATCH в `main_faq`) и строка удалённой сущности (`worldEntityId` снят `SetNull`)
+  // перенесённая PATCH в `excluded`; `main_faq` с `F09-7a` — раздел с текстом, пары FAQ `read`) и строка удалённой сущности (`worldEntityId` снят `SetNull`)
   // получают SQL NULL, а не JSON `null`; строка пересказа — отметку по принятому тексту.
   it('usage on the real base: SQL NULL outside text sections and for a deleted entity, the accepted summary marks its keys', async () => {
     const versionId = await version();
@@ -1115,14 +1115,14 @@ describe('SEO core e2e (F09-1)', () => {
       });
     };
 
-    // путь ручки: PATCH переносит строку в `main_faq`, пересчёт всех разделов идёт после записи
+    // путь ручки: PATCH переносит строку в `excluded`, пересчёт всех разделов идёт после записи
     await auth(http().patch(`/admin/seo-keywords/${moved.id}`))
-      .send({ target: 'main_faq' })
+      .send({ target: 'excluded' })
       .expect(200);
     await expectMarks();
 
     // F09-6 (решение `F09 | F09-5` Q8): отметка — в ответе ручки ядра для колонки «Usage»; вне
-    // разделов с текстом (`main_meta`, `main_faq`) — `null`.
+    // разделов с текстом (`main_meta`, `excluded`) — `null`.
     const read = await auth(http().get(base(versionId))).expect(200);
     const usageById = new Map(
       (

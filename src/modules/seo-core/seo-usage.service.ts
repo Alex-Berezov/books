@@ -18,6 +18,7 @@ import { normalizeSeoPhrase, seoBookNames, type SeoBookNames } from './seo-norma
 import { readerNameForms } from '../book-world/book-world-data';
 import { SUMMARY_SECTION_LIMITS } from '../book-summary/dto/create-book-summary-section.dto';
 import { BOOK_WORLD_LIMITS } from '../book-world/dto/book-world-blocks.dto';
+import { FAQ_ITEM_ORDER, FAQ_ITEMS_MAX, FAQ_PUBLIC_STATUS } from '../../shared/constants/faq';
 
 /** Отметка покрытия у строки ядра (`SeoKeyword.usage`, `F09-5`): по принятому тексту раздела. */
 export type SeoKeywordUsage = {
@@ -46,7 +47,8 @@ type Tx = Prisma.TransactionClient;
 
 /**
  * Раздел с принятым текстом, по которому считается отметка `usage`. `main_meta` — ключи промпта
- * меты (`F09-6`), но текста раздела у ядра нет: мета живёт в `Seo` версии.
+ * меты (`F09-6`), но текста раздела у ядра нет: мета живёт в `Seo` версии. `main_faq` — вопросы
+ * и ответы пар FAQ версии со статусом `read` (`F09-7a`, решение `F09 | F09-7a` Q10).
  */
 export type SeoUsageTarget = Exclude<SeoPromptTarget, 'main_meta'>;
 
@@ -60,6 +62,7 @@ const USAGE_TARGETS: readonly SeoUsageTarget[] = [
   'analysis',
   'world_entity',
   'main_description',
+  'main_faq',
 ];
 
 /**
@@ -212,7 +215,7 @@ export class SeoUsageService {
   /**
    * Пересчёт всех разделов версии — после записи сборки ядра и ручных правок строк (перенос,
    * исключение, добавление; решение `F09 | F09-5 круг 1` S8): строка, ушедшая в раздел без текста
-   * (`main_meta`, `main_faq`, `world`, `excluded`), теряет отметку, ранг «главного» пересчитан.
+   * (`main_meta`, `world`, `excluded`), теряет отметку, ранг «главного» пересчитан.
    */
   async refreshAll(versionId: string): Promise<void> {
     const book = await bookNames(this.prisma, versionId);
@@ -242,6 +245,14 @@ export class SeoUsageService {
     await this.quietly(`${target} of version ${versionId}`, () =>
       this.refresh(versionId, target, entityKeys),
     );
+  }
+
+  /**
+   * Пересчёт раздела `main_faq` после правки пар FAQ версии (ручки `book-faq`, ход `faq_write`):
+   * принятый текст — вопросы и ответы пар `read`, сбой — в лог, а не в ответ (`F09-7a` Q10).
+   */
+  async markFaqUsageQuietly(versionId: string): Promise<void> {
+    await this.refreshQuietly(versionId, 'main_faq');
   }
 
   /** `refreshAll` после записи ядра: сбой — в лог (S8). */
@@ -363,6 +374,17 @@ async function acceptedPages(
         select: { description: true },
       });
       return [{ key: undefined, pages: [pageText(version?.description ?? '')] }];
+    }
+    case 'main_faq': {
+      // Черновые пары на сайт не выходят — покрытие считается только по прочитанным.
+      const items = await tx.faqItem.findMany({
+        where: { bookVersionId: versionId, status: FAQ_PUBLIC_STATUS },
+        select: { question: true, answer: true },
+        orderBy: FAQ_ITEM_ORDER,
+        take: FAQ_ITEMS_MAX,
+      });
+      const text = items.map((i) => `${i.question}\n${i.answer}`).join('\n');
+      return [{ key: undefined, pages: [pageText(text)] }];
     }
   }
 }

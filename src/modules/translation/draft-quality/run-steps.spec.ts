@@ -1,4 +1,5 @@
-import { failRun, finishRun, stepGone } from './run-steps';
+import { Prisma } from '@prisma/client';
+import { failRun, finishRun, nextStep, persistStepData, stepGone } from './run-steps';
 
 /** Концы шага хода пересказа и анализа (`T178`): одна запись строки и одна операция на конец. */
 
@@ -48,6 +49,49 @@ describe('run steps', () => {
     expect(updateMany).toHaveBeenCalledWith({
       where: { id: 'd1', status: 'building' },
       data: { status: 'failed', failedReason: 'WHY' },
+    });
+  });
+
+  describe('persistStepData / nextStep (A8: one write of the step data for step runs)', () => {
+    const writer = (count: number) => ({
+      contentDraft: { updateMany: jest.fn(() => Promise.resolve({ count })) },
+    });
+    const tasks = () => ({
+      completeOperation: jest.fn(() => Promise.resolve()),
+      failOperation: jest.fn(() => Promise.resolve()),
+    });
+
+    it('writes only while the run is built by this operation and refreshes row.data', async () => {
+      const db = writer(1);
+      const row = { id: 'd1', operationId: 'op-1', data: null as Prisma.JsonValue };
+      await expect(persistStepData(db as never, row, { step: 2 })).resolves.toBe(true);
+      expect(db.contentDraft.updateMany).toHaveBeenCalledTimes(1);
+      expect(db.contentDraft.updateMany).toHaveBeenCalledWith({
+        where: { id: 'd1', status: 'building', operationId: 'op-1' },
+        data: { data: { step: 2 } },
+      });
+      expect(row.data).toEqual({ step: 2 });
+    });
+
+    it('a row that is gone keeps row.data', async () => {
+      const row = { id: 'd1', operationId: 'op-1', data: { step: 1 } as Prisma.JsonValue };
+      await expect(persistStepData(writer(0) as never, row, { step: 2 })).resolves.toBe(false);
+      expect(row.data).toEqual({ step: 1 });
+    });
+
+    it('nextStep continues after the write; a gone row closes the operation', async () => {
+      const row = { id: 'd1', operationId: 'op-1', data: null as Prisma.JsonValue };
+      const live = tasks();
+      await expect(nextStep(writer(1) as never, live as never, row, {})).resolves.toEqual({
+        kind: 'continue',
+      });
+      expect(live.completeOperation).not.toHaveBeenCalled();
+      const gone = tasks();
+      await expect(nextStep(writer(0) as never, gone as never, row, {})).resolves.toEqual({
+        kind: 'done',
+      });
+      expect(gone.completeOperation).toHaveBeenCalledTimes(1);
+      expect(gone.completeOperation).toHaveBeenCalledWith('op-1');
     });
   });
 });

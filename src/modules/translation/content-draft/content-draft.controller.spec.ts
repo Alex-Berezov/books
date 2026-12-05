@@ -5,6 +5,7 @@ import type { SummaryWriteService } from '../summary-write/summary-write.service
 import type { WorldWriteService } from '../world-write/world-write.service';
 import type { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
 import type { SeoMetaWriteService } from '../seo-meta-write/seo-meta-write.service';
+import type { FaqWriteService } from '../faq-write/faq-write.service';
 import { ContentDraftController } from './content-draft.controller';
 import type { ContentDraftService } from './content-draft.service';
 
@@ -19,7 +20,8 @@ type Kind =
   | 'analysis_write'
   | 'world_write'
   | 'seo_core_write'
-  | 'seo_meta_write';
+  | 'seo_meta_write'
+  | 'faq_write';
 const user = { user: { userId: 'u1' } };
 
 function setup(kind: Kind | Error) {
@@ -46,6 +48,12 @@ function setup(kind: Kind | Error) {
     estimate: jest.fn().mockResolvedValue({}),
     latest: jest.fn().mockResolvedValue({ draft: null }),
   };
+  const faq = {
+    ...methods(),
+    start: jest.fn().mockResolvedValue({}),
+    estimate: jest.fn().mockResolvedValue({}),
+    latest: jest.fn().mockResolvedValue({ draft: null }),
+  };
   const autoTextRead = {
     state: jest.fn().mockResolvedValue({ read: false }),
     mark: jest.fn().mockResolvedValue({ read: true }),
@@ -63,6 +71,7 @@ function setup(kind: Kind | Error) {
     seo as unknown as SeoCoreWriteService,
     meta as unknown as SeoMetaWriteService,
     autoTextRead as unknown as AutoTextReadService,
+    faq as unknown as FaqWriteService,
   );
   const calls = {
     accept: () => controller.accept('d1', 2, { confirmChapterChange: true, expectedPrint: 'p1' }),
@@ -71,7 +80,7 @@ function setup(kind: Kind | Error) {
     discardRun: () => controller.discardRun('d1'),
     acceptAll: () => controller.acceptAll('d1'),
   };
-  return { controller, summary, analysis, world, seo, meta, drafts, calls, autoTextRead };
+  return { controller, summary, analysis, world, seo, meta, faq, drafts, calls, autoTextRead };
 }
 
 const ROUTES = [
@@ -174,6 +183,46 @@ describe('ContentDraftController: the fork by the kind of the run (F07-1b)', () 
     expect(meta.latest).toHaveBeenCalledTimes(1);
     expect(meta.estimate).toHaveBeenCalledWith('v1');
     expect(meta.latest).toHaveBeenCalledWith('v1');
+  });
+
+  // F09-7a, решение арбитра `F09 | F09-7a` Q4: ход «Write FAQ» без предложений - отмена в его
+  // сервис, ручки предложений 404.
+  it('discardRun of an FAQ run goes to the FAQ service', async () => {
+    const { summary, analysis, world, seo, meta, faq, calls } = setup('faq_write');
+    await calls.discardRun();
+    expect(faq.discard).toHaveBeenCalledTimes(1);
+    expect(faq.discard).toHaveBeenCalledWith('d1');
+    for (const service of [summary, analysis, world, seo, meta]) {
+      expect(service.discard).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(ROUTES.filter(([route]) => route !== 'discardRun'))(
+    '%s of an FAQ run is 404: the run has no proposals, no service is touched',
+    async (route, method) => {
+      const { summary, analysis, world, seo, meta, faq, calls } = setup('faq_write');
+      await expect(calls[route]()).rejects.toBeInstanceOf(NotFoundException);
+      for (const service of [summary, analysis, world, seo, meta, faq]) {
+        expect(service[method]).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('the FAQ run routes: start passes the limit as a Decimal and the user', async () => {
+    const { controller, faq } = setup('faq_write');
+    await controller.faqStart('v1', { limitUsd: 0.4 } as never, user);
+    const [versionId, limit, userId] = faq.start.mock.calls[0] as [
+      string,
+      { toString(): string },
+      string,
+    ];
+    expect([versionId, limit.toString(), userId]).toEqual(['v1', '0.4', 'u1']);
+    await controller.faqStart('v1', {} as never, user);
+    expect(faq.start).toHaveBeenLastCalledWith('v1', undefined, 'u1');
+    await controller.faqEstimate('v1');
+    await controller.faqLatest('v1');
+    expect(faq.estimate).toHaveBeenCalledWith('v1');
+    expect(faq.latest).toHaveBeenCalledWith('v1');
   });
 
   it('the SEO core run routes: start passes the limit as a Decimal and the user, in this order', async () => {

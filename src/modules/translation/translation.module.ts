@@ -97,6 +97,9 @@ import {
 } from './seo-meta-write/seo-meta-write.constants';
 import { SeoMetaWriteHandler } from './seo-meta-write/seo-meta-write.handler';
 import { SeoMetaWriteService } from './seo-meta-write/seo-meta-write.service';
+import { FAQ_WRITE_TASK_KIND, registerFaqWriteStages } from './faq-write/faq-write.constants';
+import { FaqWriteHandler } from './faq-write/faq-write.handler';
+import { FaqWriteService } from './faq-write/faq-write.service';
 
 /**
  * Автоперевод книги (F05): исходник по D8, блоки главы, отпечаток текста, досье и глоссарий
@@ -122,7 +125,8 @@ import { SeoMetaWriteService } from './seo-meta-write/seo-meta-write.service';
     BookWorldModule,
     // Загрузка файла иллюстрации героя (`F08-11d-3`): файл кладёт `WorldImageService`.
     StorageModule,
-    // Запись хода «Build SEO core» `F09-3` - `SeoCoreService.writeBuild` под замком ядра.
+    // Запись хода «Build SEO core» `F09-3` - `SeoCoreService.writeBuild` под замком ядра;
+    // покрытие `main_faq` хода «Write FAQ» `F09-7a` - `SeoUsageService`.
     SeoCoreModule,
   ],
   controllers: [
@@ -171,6 +175,8 @@ import { SeoMetaWriteService } from './seo-meta-write/seo-meta-write.service';
     SeoCoreWriteService,
     SeoMetaWriteHandler,
     SeoMetaWriteService,
+    FaqWriteHandler,
+    FaqWriteService,
     ContentAutostartHandler,
     WorldImageService,
     WorldImageHandler,
@@ -191,6 +197,7 @@ export class TranslationModule implements OnModuleInit {
     private readonly worldWriteTasks: WorldWriteHandler,
     private readonly seoCoreWriteTasks: SeoCoreWriteHandler,
     private readonly seoMetaWriteTasks: SeoMetaWriteHandler,
+    private readonly faqWriteTasks: FaqWriteHandler,
     private readonly autostartTasks: ContentAutostartHandler,
     private readonly worldImageTasks: WorldImageHandler,
   ) {}
@@ -227,6 +234,9 @@ export class TranslationModule implements OnModuleInit {
     registerSeoMetaWriteStages(this.stages);
     // Ход «Generate meta from core» (`F09-6`): операция вида `draft` - «Continue» и отмена через `draftTasks`.
     this.handlers.register(SEO_META_WRITE_TASK_KIND, this.seoMetaWriteTasks.handler);
+    registerFaqWriteStages(this.stages);
+    // Ход «Write FAQ» (`F09-7a`): операция вида `draft` - «Continue» и отмена через `draftTasks`.
+    this.handlers.register(FAQ_WRITE_TASK_KIND, this.faqWriteTasks.handler);
     // Автозапуск раздела по `done` языка (`F06-5`): операция вида `draft` - «Continue» и отмена
     // идут через `draftTasks` (решение арбитра `F06 | F06-5`, Р4).
     this.handlers.register(CONTENT_AUTOSTART_TASK_KIND, this.autostartTasks.handler);

@@ -300,7 +300,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Discard a summary, analysis, world or SEO core run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks and the SEO core are not touched */
+    /** Discard a summary, analysis, world, SEO core, meta or FAQ run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks, the SEO core and the FAQ pairs already written are not touched */
     post: operations['ContentDraftController_discardRun'];
     delete?: never;
     options?: never;
@@ -424,6 +424,41 @@ export interface paths {
     get: operations['DossierController_glossary'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/faq-items/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Delete an FAQ item; positions of the rest are made dense */
+    delete: operations['BookFaqController_remove'];
+    options?: never;
+    head?: never;
+    /** Edit an FAQ item; status and origin stay as they are */
+    patch: operations['BookFaqController_update'];
+    trace?: never;
+  };
+  '/admin/faq-items/{id}/read': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Mark an FAQ item as read by the editor (idempotent) */
+    post: operations['BookFaqController_markRead'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2673,6 +2708,41 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/admin/versions/{bookVersionId}/faq': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** FAQ items of the version, every status, in display order */
+    get: operations['BookFaqController_list'];
+    put?: never;
+    /** Add an FAQ item by hand: read at once, at the end of the list */
+    post: operations['BookFaqController_create'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{bookVersionId}/faq/order': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Reorder the FAQ items of the version: the full set of ids */
+    put: operations['BookFaqController_reorder'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/admin/versions/{bookVersionId}/seo-core': {
     parameters: {
       query?: never;
@@ -2876,6 +2946,41 @@ export interface paths {
     };
     /** Upper cost estimate of the analysis run: steps 1-5, each reads the whole version text, plus the reviewer of each step, each step × 2 passes of the author and the reviewer */
     get: operations['ContentDraftController_analysisEstimate'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/drafts/faq_write': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The latest FAQ run that is not discarded, in any status: its steps, written and dropped pairs and spending; null - none */
+    get: operations['ContentDraftController_faqLatest'];
+    put?: never;
+    /** «Write FAQ»: question and answer pairs from the main_faq queries, each resting on a summary chapter or an analysis block with a verbatim quote, checked by code and by a reviewer model, in the background under its own operation; the draft pairs written by the previous run are replaced, read and manual pairs stay; at most 12 pairs per version; the previous run is discarded */
+    post: operations['ContentDraftController_faqStart'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/drafts/faq_write/estimate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Upper cost estimate of the FAQ run: the writer and the reviewer calls over the main_faq queries, the summary chapters and the analysis blocks, each × 2 */
+    get: operations['ContentDraftController_faqEstimate'];
     put?: never;
     post?: never;
     delete?: never;
@@ -6907,6 +7012,24 @@ export interface components {
       /** Format: date-time */
       updatedAt: string;
     };
+    BookFaqItemResponseDto: {
+      /** @description Plain text, no HTML */
+      answer: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      isSpoiler: boolean;
+      /** @description Ids of `SeoKeyword` rows of the `main_faq` section the pair answers */
+      keywordIds: string[];
+      origin: components['schemas']['FaqItemOrigin'];
+      /** @description Order within the version, from 0 */
+      position: number;
+      question: string;
+      status: components['schemas']['FaqItemStatus'];
+      /** Format: date-time */
+      updatedAt: string;
+    };
     BookListItemDto: {
       /** Format: date-time */
       createdAt: string;
@@ -7073,6 +7196,8 @@ export interface components {
       createdAt: string;
       description: string;
       editionPublishedYear?: number | null;
+      /** @description Editorial FAQ of the version (`FaqItem`, status read), by position, at most 12. Empty array when none. Not the Json `faq` column. */
+      editorialFaq: components['schemas']['EditorialFaqItemDto'][];
       /**
        * @description Json column. Shape held by `@ValidateNested({ each: true })` on `CreateBookVersionDto.faq`.
        * @example [
@@ -8996,6 +9121,19 @@ export interface components {
        */
       slug: string;
     };
+    CreateBookFaqItemDto: {
+      /**
+       * @description Plain text, no HTML
+       * @example Andrei Stolz is Oblomov's childhood friend.
+       */
+      answer: string;
+      /** @default false */
+      isSpoiler: boolean;
+      /** @description Ids of `SeoKeyword` rows of this version in the `main_faq` section */
+      keywordIds?: string[];
+      /** @example Who is Stolz? */
+      question: string;
+    };
     CreateBookFromClearanceDto: {
       /**
        * @description Attach the clearance to the existing book with this slug instead of creating one
@@ -10284,6 +10422,14 @@ export interface components {
       translationSourceLanguage: string | null;
       updatedAt: string;
     };
+    EditorialFaqItemDto: {
+      /** @description Plain text, no HTML */
+      answer: string;
+      /** @description true — show folded with a spoiler mark */
+      isSpoiler: boolean;
+      /** @example Who is Stolz? */
+      question: string;
+    };
     ExistingAuthorDto: {
       /**
        * @description Author UUID
@@ -10365,6 +10511,94 @@ export interface components {
       answer: string;
       /** @example What is this? */
       question: string;
+    };
+    /** @enum {string} */
+    FaqItemOrigin: 'llm' | 'editor';
+    /** @enum {string} */
+    FaqItemStatus: 'draft' | 'read';
+    FaqWriteDropResponseDto: {
+      question: string;
+      /**
+       * @description NO_SUPPORT, CHAPTER_OUTSIDE, BLOCK_UNKNOWN, QUOTE_NOT_VERBATIM - the support of the answer does not hold; FACT_UNSUPPORTED - a number outside the source and the verified external analysis blocks; NO_KEYWORDS - closes no main_faq query of the version; EMPTY, TOO_LONG - the question or the answer; TOO_MANY_SENTENCES - the answer has more than 4 sentences; WRONG_LANGUAGE - the question or the answer is not in the language of the version; DUPLICATE - the question repeats a read or manual pair of the version or a pair above it; REVIEW_DOUBT - the reviewer doubts it; LIMIT_FULL - over 12 pairs
+       * @enum {string}
+       */
+      reason:
+        | 'NO_SUPPORT'
+        | 'CHAPTER_OUTSIDE'
+        | 'BLOCK_UNKNOWN'
+        | 'QUOTE_NOT_VERBATIM'
+        | 'FACT_UNSUPPORTED'
+        | 'NO_KEYWORDS'
+        | 'EMPTY'
+        | 'TOO_LONG'
+        | 'TOO_MANY_SENTENCES'
+        | 'WRONG_LANGUAGE'
+        | 'DUPLICATE'
+        | 'REVIEW_DOUBT'
+        | 'LIMIT_FULL';
+    };
+    FaqWriteEstimateResponseDto: {
+      /** @description Analysis blocks sent to the model */
+      analysisBlocks: number;
+      /** @description Model calls: the writer (faq_write) and the reviewer (faq_review) */
+      calls: number;
+      /** @description Queries of the main_faq section sent to the model (at most 60, by frequency) */
+      keywords: number;
+      /**
+       * Format: decimal
+       * @description Upper estimate of the model: each call × 2 (a retry with a remark); the review with 8 pairs and all sources
+       * @example 100.00000000
+       */
+      stageUsd: string;
+      /**
+       * Format: decimal
+       * @description Default operation limit: stageUsd × 1.5
+       * @example 100.00000000
+       */
+      suggestedLimitUsd: string;
+      /** @description Summary chapters sent to the model */
+      summaryChapters: number;
+    };
+    FaqWriteResponseDto: {
+      /** Format: uuid */
+      bookVersionId: string;
+      /**
+       * Format: decimal
+       * @description Spent by the model calls of the run
+       * @example 100.00000000
+       */
+      costUsd: string;
+      /** Format: date-time */
+      createdAt: string;
+      dropped: components['schemas']['FaqWriteDropResponseDto'][];
+      /** @description Why the run failed: SEO_FAQ_INVALID_RESPONSE, SEO_FAQ_NO_KEYWORDS, SEO_FAQ_NO_SOURCE (the section or the sources were emptied after the start), SEO_FAQ_STEP_UNKNOWN, DRAFT_CANCELLED, STEP_ERROR */
+      failedReason: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      language: 'en' | 'es' | 'fr' | 'pt' | 'ru';
+      operation: components['schemas']['LlmOperationDto'];
+      /** @enum {string} */
+      status: 'building' | 'ready' | 'failed' | 'discarded';
+      steps: components['schemas']['FaqWriteStepResponseDto'][];
+      /** Format: date-time */
+      updatedAt: string;
+      /** @description Draft pairs written by the run; null - not written yet */
+      written: number | null;
+    };
+    FaqWriteStateResponseDto: {
+      draft: components['schemas']['FaqWriteResponseDto'] | null;
+    };
+    FaqWriteStepResponseDto: {
+      /** @enum {string} */
+      name: 'write' | 'review' | 'save';
+      /** @description none_passed - no pair passed the checks, the pairs of the version are not touched; on save - no pair kept a main_faq query of the version, the previous draft pairs of the model are removed and nothing is written; limit_full - the 12 pairs of the version are taken by read and manual pairs; SEO_FAQ_INVALID_RESPONSE - failed */
+      note: string | null;
+      /**
+       * @description skipped - review: no pair passed the code checks; failed - the model answer kept breaking the shape
+       * @enum {string}
+       */
+      status: 'pending' | 'done' | 'skipped' | 'failed';
     };
     GeoAccessCheckResultDto: {
       allowed: boolean;
@@ -12700,6 +12934,9 @@ export interface components {
       /** @description Ordered list of audio chapter ids. Number is reassigned by position (1-based). */
       audioChapterIds: string[];
     };
+    ReorderBookFaqDto: {
+      ids: string[];
+    };
     ReorderBookSummarySectionsDto: {
       /** @description Section ids in the order the editor saw */
       from: string[];
@@ -14297,7 +14534,7 @@ export interface components {
       target: components['schemas']['SeoTarget'];
       /** @description null: neither a measured volume nor an estimate */
       tier: components['schemas']['SeoVolumeTier'] | null;
-      /** @description null: the section has no checked text (main_meta, main_faq, world, excluded, or not written yet) */
+      /** @description null: the section has no checked text (main_meta, world, excluded, or not written yet) */
       usage: components['schemas']['SeoKeywordUsageResponseDto'] | null;
       /** @description Measured monthly searches */
       volume: number | null;
@@ -16183,6 +16420,14 @@ export interface components {
        * @example harry-potter-updated
        */
       slug?: string;
+    };
+    UpdateBookFaqItemDto: {
+      /** @description Plain text, no HTML */
+      answer?: string;
+      isSpoiler?: boolean;
+      /** @description Ids of `SeoKeyword` rows of this version in the `main_faq` section */
+      keywordIds?: string[];
+      question?: string;
     };
     UpdateBookSummaryBriefDto: {
       /** @description Very short summary (rich HTML, 3-5 min read); null or "" clears it */
@@ -18383,7 +18628,8 @@ export interface operations {
             | components['schemas']['AnalysisWriteDto']
             | components['schemas']['WorldWriteDto']
             | components['schemas']['SeoCoreWriteDto']
-            | components['schemas']['SeoMetaWriteResponseDto'];
+            | components['schemas']['SeoMetaWriteResponseDto']
+            | components['schemas']['FaqWriteResponseDto'];
         };
       };
       /** @description Run not found (a draft of another kind too) */
@@ -18751,6 +18997,100 @@ export interface operations {
         content: {
           'application/json': components['schemas']['GlossaryDto'];
         };
+      };
+    };
+  };
+  BookFaqController_remove: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deleted */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such FAQ item */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  BookFaqController_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateBookFaqItemDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookFaqItemResponseDto'];
+        };
+      };
+      /** @description keywordIds outside the main_faq section of the version */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such FAQ item */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  BookFaqController_markRead: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookFaqItemResponseDto'];
+        };
+      };
+      /** @description No such FAQ item */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };
@@ -22833,6 +23173,119 @@ export interface operations {
       };
     };
   };
+  BookFaqController_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookFaqItemResponseDto'][];
+        };
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  BookFaqController_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBookFaqItemDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookFaqItemResponseDto'];
+        };
+      };
+      /** @description keywordIds outside the main_faq section of the version */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The version already has 12 FAQ items */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  BookFaqController_reorder: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bookVersionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReorderBookFaqDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookFaqItemResponseDto'][];
+        };
+      };
+      /** @description ids is not the full set of FAQ items of the version */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such version */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   SeoCoreController_getCore: {
     parameters: {
       query?: never;
@@ -23306,6 +23759,108 @@ export interface operations {
         content?: never;
       };
       /** @description SOURCE_HAS_NO_CHAPTERS: the version or the dossier source has no chapter text; DOSSIER_STALE: the source changed after the dossier, rebuild it; RUN_LANGUAGE_UNFINISHED: the translation run is still writing this version; DRAFT_DOSSIER_MISSING: the run dossier of a translated version is gone; LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  ContentDraftController_faqLatest: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FaqWriteStateResponseDto'];
+        };
+      };
+    };
+  };
+  ContentDraftController_faqStart: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['StartContentDraftDto'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FaqWriteResponseDto'];
+        };
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description SEO_FAQ_NO_KEYWORDS: the main_faq section of the SEO core is empty; SEO_FAQ_NO_SOURCE: the version has neither a summary nor an analysis; DRAFT_IN_PROGRESS: an FAQ run is being built; LLM_CEILING_REACHED: the spending ceiling is reached; LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description LLM_DISABLED: no OpenRouter key */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  ContentDraftController_faqEstimate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FaqWriteEstimateResponseDto'];
+        };
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description SEO_FAQ_NO_KEYWORDS: the main_faq section of the SEO core is empty; SEO_FAQ_NO_SOURCE: the version has neither a summary nor an analysis; LLM_NO_PRICE; LLM_STAGE_DISABLED */
       409: {
         headers: {
           [name: string]: unknown;

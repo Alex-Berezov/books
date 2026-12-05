@@ -5,12 +5,15 @@ import {
   AuthorFaqDto,
   AuthorTranslationDto,
 } from '../../modules/author/dto/author-translation.dto';
+import { CreateBookFaqItemDto } from '../../modules/book-faq/dto/create-book-faq-item.dto';
+import { UpdateBookFaqItemDto } from '../../modules/book-faq/dto/update-book-faq-item.dto';
 import { UpdatePageDto } from '../../modules/pages/dto/update-page.dto';
 import { TagFaqDto } from '../../modules/tags/dto/create-tag-translation.dto';
 import { UpdateTagTranslationDto } from '../../modules/tags/dto/update-tag-translation.dto';
 import { FaqItemDto } from '../../shared/dto/faq-item.dto';
 
 // LEGACY-419: пары FAQ уходят в JSON-LD публичных страниц, длина без предела. Классов формы три — все под пределом.
+// F09-7a: пары `FaqItem` версии пишутся своими DTO записи (ручки `book-faq`) — под тем же пределом.
 const CASES: ReadonlyArray<[new () => object, 'question' | 'answer', number]> = [
   [FaqItemDto, 'question', FAQ_QUESTION_MAX_LENGTH],
   [FaqItemDto, 'answer', FAQ_ANSWER_MAX_LENGTH],
@@ -18,6 +21,10 @@ const CASES: ReadonlyArray<[new () => object, 'question' | 'answer', number]> = 
   [TagFaqDto, 'answer', FAQ_ANSWER_MAX_LENGTH],
   [AuthorFaqDto, 'question', FAQ_QUESTION_MAX_LENGTH],
   [AuthorFaqDto, 'answer', FAQ_ANSWER_MAX_LENGTH],
+  [CreateBookFaqItemDto, 'question', FAQ_QUESTION_MAX_LENGTH],
+  [CreateBookFaqItemDto, 'answer', FAQ_ANSWER_MAX_LENGTH],
+  [UpdateBookFaqItemDto, 'question', FAQ_QUESTION_MAX_LENGTH],
+  [UpdateBookFaqItemDto, 'answer', FAQ_ANSWER_MAX_LENGTH],
 ];
 
 function constraints(errors: ValidationError[]): string[] {

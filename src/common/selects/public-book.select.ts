@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { FAQ_ITEM_ORDER, FAQ_ITEMS_MAX, FAQ_PUBLIC_STATUS } from '../../shared/constants/faq';
 
 /**
  * Поля версии книги, которые можно показать анониму (`LEGACY-090`).
@@ -88,6 +89,15 @@ export const PUBLIC_BOOK_VERSION_OVERVIEW_SELECT = {
   faq: true,
   themes: true,
   symbols: true,
+  // F09-7a: блок «Вопросы о книге» — только пары, отмеченные редактором «прочитано», и только три
+  // поля (решение арбитра `F09 | F09-7a` Q1, Q3): ни `keywordIds`, ни `origin`, ни `id` наружу не
+  // уходят. Наружу связь уходит полем `editorialFaq` (`BookService.getOverview`); Json `faq` — прежний.
+  faqItems: {
+    where: { status: FAQ_PUBLIC_STATUS },
+    orderBy: FAQ_ITEM_ORDER,
+    take: FAQ_ITEMS_MAX,
+    select: { question: true, answer: true, isSpoiler: true },
+  },
 } satisfies Prisma.BookVersionSelect;
 
 /**

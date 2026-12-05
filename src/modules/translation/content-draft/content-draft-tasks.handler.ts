@@ -21,6 +21,7 @@ import {
 import { WorldWriteHandler, worldWriteTaskInput } from '../world-write/world-write.handler';
 import { seoCoreWriteTaskInput } from '../seo-core-write/seo-core-write.handler';
 import { seoMetaWriteTaskInput } from '../seo-meta-write/seo-meta-write.handler';
+import { faqWriteTaskInput } from '../faq-write/faq-write.handler';
 
 /** Задача хода своего вида (Л1 `F07-1a`): задача заготовки отбила бы строку чужого вида. */
 const RUN_TASK: Record<RunKind, typeof analysisWriteTaskInput> = {
@@ -29,6 +30,7 @@ const RUN_TASK: Record<RunKind, typeof analysisWriteTaskInput> = {
   world_write: worldWriteTaskInput,
   seo_core_write: seoCoreWriteTaskInput,
   seo_meta_write: seoMetaWriteTaskInput,
+  faq_write: faqWriteTaskInput,
 };
 
 /** Обработчик хода с перегенерациями: «Continue» и отмена её операции. */

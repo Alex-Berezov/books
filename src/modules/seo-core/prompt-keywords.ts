@@ -12,12 +12,16 @@ export const SEO_KEYWORDS_LABEL = 'SEO_KEYWORDS';
 
 /**
  * Разделы ядра, ключи которых идут в промпты (решение `F09 | F09-5` Q1: у `world` нет текста общей
- * страницы, ключи ждут её; `main_faq` — `F09-7`). `main_meta` и `main_description` — ход «Generate
- * meta from core» `F09-6`; перевод описания ключей не берёт (решение `F09 | F09-5` R1).
+ * страницы, ключи ждут её). `main_meta` и `main_description` — ход «Generate meta from core» `F09-6`;
+ * перевод описания ключей не берёт (решение `F09 | F09-5` R1). `main_faq` — ход «Write FAQ» и
+ * отметка покрытия пар FAQ (`F09-7a`, решение `F09 | F09-7a` Q10); ходы других разделов его ключей
+ * не читают: каждый зовёт `keywordsForTarget` со своим разделом. Исключение — `faq_write`: он читает
+ * только `rankedKeywords` раздела `main_faq` без деления на главные и дополнительные, потому что
+ * ключи для него — темы вопросов (блок `QUERIES` со ссылками `k1…` в промпте).
  */
 export type SeoPromptTarget = Extract<
   SeoTarget,
-  'summary' | 'analysis' | 'world_entity' | 'main_description' | 'main_meta'
+  'summary' | 'analysis' | 'world_entity' | 'main_description' | 'main_meta' | 'main_faq'
 >;
 
 /** Ключи раздела для промпта: главные и дополнительные фразы в порядке частоты. */

@@ -100,6 +100,7 @@ describe('ContentDraftTasksHandler (F06-3, F07-3a)', () => {
     'world_write',
     'seo_core_write',
     'seo_meta_write',
+    'faq_write',
   ] as const)(
     'a %s run row under a draft task - DRAFT_INPUT_MISSING, not discarded as retired',
     async (kind) => {
@@ -297,6 +298,19 @@ describe('ContentDraftTasksHandler: ход «Build SEO core» (F09-3)', () => {
     await expect(handler.resumeTasks({ id: 'op1' } as never)).resolves.toEqual([
       expect.objectContaining({
         kind: 'seo_meta_write',
+        operationId: 'op1',
+        pairKey: 'op1:d1',
+        payload: { draftId: 'd1' },
+      }),
+    ]);
+  });
+
+  // F09-7a: ход «Write FAQ» — свой вид задачи, как у меты.
+  it('«Continue» строящегося хода FAQ ставит задачу faq_write', async () => {
+    const { handler } = setup(draftRow({ kind: 'faq_write' }));
+    await expect(handler.resumeTasks({ id: 'op1' } as never)).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'faq_write',
         operationId: 'op1',
         pairKey: 'op1:d1',
         payload: { draftId: 'd1' },

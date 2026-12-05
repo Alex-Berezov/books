@@ -23,6 +23,7 @@ import { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.confi
 import { gscHits } from '../../seo-core/seo-gsc';
 import { normalizeSeoPhrase } from '../../seo-core/seo-normalize';
 import { SeoCoreService, type SeoBuildInput } from '../../seo-core/seo-core.service';
+import { ownsStepRun } from '../content-draft/step-run';
 import { draftRowOf, runTaskInput } from '../draft-quality/run-regen';
 import { failRun, finishRun, stepGone } from '../draft-quality/run-steps';
 import { callShaped } from '../llm-shaped-call';
@@ -81,18 +82,6 @@ export const seoCoreWriteTaskInput = (
   row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
   operationId: string,
 ): EnqueueTaskInput => runTaskInput(SEO_CORE_WRITE_TASK_KIND, row, operationId, null);
-
-/** Ход ещё строится этой операцией — строка хода под замком транзакции записи ядра. */
-async function ownsRun(
-  tx: Prisma.TransactionClient,
-  row: Pick<ContentDraft, 'id' | 'operationId'>,
-): Promise<boolean> {
-  const rows = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id" FROM "ContentDraft"
-    WHERE "id" = ${row.id} AND "status" = 'building' AND "operationId" = ${row.operationId}
-    FOR UPDATE`;
-  return rows.length > 0;
-}
 
 /**
  * Данные хода — целиком, траты DataForSEO — прибавкой своей разницы к значению в базе (решение
@@ -226,7 +215,7 @@ export class SeoCoreWriteHandler {
       data.rows,
       new Prisma.Decimal(data.costUsd),
       {
-        owns: (tx) => ownsRun(tx, row),
+        owns: (tx) => ownsStepRun(tx, row),
         // Отметка шага — той же записью, что `persist` (X2): траты DataForSEO прибавкой разницы,
         // прибавка прерванного шага другого исполнителя не затирается (ревью круг 6). Владение
         // ходом уже проверено `owns` под замком ядра в этой транзакции.

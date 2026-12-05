@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ContentDraft, LlmOperation, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { moneyUsd } from '../../llm/dto/llm-money';
@@ -9,9 +9,8 @@ import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.limits';
 import { SeoCoreService } from '../../seo-core/seo-core.service';
-import { DRAFT_LIMIT_FACTOR, DRAFT_TX_OPTIONS } from '../content-draft/content-draft.constants';
-import { startConflict } from '../content-draft/start-conflict';
-import { discardPrevious } from '../draft-quality/run-regen';
+import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
+import { StepRun } from '../content-draft/step-run';
 import {
   SeoCoreWriteDto,
   SeoCoreWriteEstimateDto,
@@ -52,15 +51,25 @@ const ESTIMATE_PHRASE = 'x'.repeat(60);
  */
 @Injectable()
 export class SeoCoreWriteService {
+  private readonly run: StepRun<SeoCoreWriteDto>;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly llm: LlmService,
     private readonly budget: LlmBudgetService,
-    private readonly tasks: LlmTaskService,
+    tasks: LlmTaskService,
     private readonly seoCore: SeoCoreService,
     private readonly handler: SeoCoreWriteHandler,
     private readonly providers: SeoProvidersConfig,
-  ) {}
+  ) {
+    this.run = new StepRun(prisma, tasks, {
+      kind: KIND,
+      notFound: 'SEO core run not found',
+      emptyData: () => seoWriteDataJson(emptySeoWriteData()),
+      taskInput: seoCoreWriteTaskInput,
+      toDto,
+    });
+  }
 
   async estimate(versionId: string): Promise<SeoCoreWriteEstimateDto> {
     return (await this.estimateOf(versionId)).dto;
@@ -87,67 +96,23 @@ export class SeoCoreWriteService {
       createdById,
       contentKind: KIND,
     });
-    let id: string;
-    try {
-      id = await this.prisma.$transaction(async (tx) => {
-        await discardPrevious(tx, versionId, KIND);
-        const op = await tx.llmOperation.create({ data: opData, select: { id: true } });
-        const row = await tx.contentDraft.create({
-          data: {
-            bookVersionId: versionId,
-            kind: KIND,
-            language: estimate.language,
-            operationId: op.id,
-            data: seoWriteDataJson(emptySeoWriteData()),
-          },
-        });
-        await this.tasks.enqueue(seoCoreWriteTaskInput(row, op.id), tx);
-        return row.id;
-      }, DRAFT_TX_OPTIONS);
-    } catch (error) {
-      throw startConflict(error, false, KIND);
-    }
-    return this.get(id);
+    return this.run.start(versionId, estimate.language, opData);
   }
 
-  async latest(versionId: string): Promise<SeoCoreWriteStateDto> {
-    const row = await this.prisma.contentDraft.findFirst({
-      where: { bookVersionId: versionId, kind: KIND, status: { not: 'discarded' } },
-      include: { operation: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    return { draft: row ? toDto(row) : null };
+  latest(versionId: string): Promise<SeoCoreWriteStateDto> {
+    return this.run.latest(versionId);
   }
 
-  async get(id: string): Promise<SeoCoreWriteDto> {
-    const row = await this.prisma.contentDraft.findUnique({
-      where: { id },
-      include: { operation: true },
-    });
-    if (!row || row.kind !== KIND) throw new NotFoundException('SEO core run not found');
-    return toDto(row);
+  get(id: string): Promise<SeoCoreWriteDto> {
+    return this.run.get(id);
   }
 
   /**
    * Отмена хода: строящийся — отмена операции с `discarded` одной транзакцией; готовый или упавший —
    * только `discarded`. Ядро не трогается: записанное ходом остаётся (правка обратима на вкладке).
    */
-  async discard(id: string): Promise<SeoCoreWriteDto> {
-    const row = await this.prisma.contentDraft.findUnique({ where: { id } });
-    if (!row || row.kind !== KIND) throw new NotFoundException('SEO core run not found');
-    if (row.status === 'building') {
-      await this.tasks.cancelOperation(row.operationId, async (tx) => {
-        await tx.contentDraft.updateMany({
-          where: { id, status: 'building' },
-          data: { status: 'discarded' },
-        });
-      });
-    }
-    await this.prisma.contentDraft.updateMany({
-      where: { id, status: { not: 'discarded' } },
-      data: { status: 'discarded' },
-    });
-    return this.get(id);
+  discard(id: string): Promise<SeoCoreWriteDto> {
+    return this.run.discard(id);
   }
 
   /**

@@ -4535,6 +4535,70 @@
         ],
         "type": "object"
       },
+      "BookFaqItemResponseDto": {
+        "properties": {
+          "answer": {
+            "description": "Plain text, no HTML",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "isSpoiler": {
+            "type": "boolean"
+          },
+          "keywordIds": {
+            "description": "Ids of `SeoKeyword` rows of the `main_faq` section the pair answers",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "origin": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaqItemOrigin"
+              }
+            ]
+          },
+          "position": {
+            "description": "Order within the version, from 0",
+            "type": "number"
+          },
+          "question": {
+            "type": "string"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaqItemStatus"
+              }
+            ]
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "position",
+          "question",
+          "answer",
+          "isSpoiler",
+          "status",
+          "origin",
+          "keywordIds",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "BookListItemDto": {
         "properties": {
           "createdAt": {
@@ -5112,6 +5176,13 @@
             "nullable": true,
             "type": "number"
           },
+          "editorialFaq": {
+            "description": "Editorial FAQ of the version (`FaqItem`, status read), by position, at most 12. Empty array when none. Not the Json `faq` column.",
+            "items": {
+              "$ref": "#/components/schemas/EditorialFaqItemDto"
+            },
+            "type": "array"
+          },
           "faq": {
             "description": "Json column. Shape held by `@ValidateNested({ each: true })` on `CreateBookVersionDto.faq`.",
             "example": [
@@ -5260,7 +5331,8 @@
           "_count",
           "worldKeys",
           "coverUrl",
-          "translators"
+          "translators",
+          "editorialFaq"
         ],
         "type": "object"
       },
@@ -11223,6 +11295,39 @@
         ],
         "type": "object"
       },
+      "CreateBookFaqItemDto": {
+        "properties": {
+          "answer": {
+            "description": "Plain text, no HTML",
+            "example": "Andrei Stolz is Oblomov's childhood friend.",
+            "maxLength": 10000,
+            "type": "string"
+          },
+          "isSpoiler": {
+            "default": false,
+            "type": "boolean"
+          },
+          "keywordIds": {
+            "description": "Ids of `SeoKeyword` rows of this version in the `main_faq` section",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "question": {
+            "example": "Who is Stolz?",
+            "maxLength": 1000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "answer"
+        ],
+        "type": "object"
+      },
       "CreateBookFromClearanceDto": {
         "properties": {
           "attachToExistingBook": {
@@ -14112,6 +14217,28 @@
         ],
         "type": "object"
       },
+      "EditorialFaqItemDto": {
+        "properties": {
+          "answer": {
+            "description": "Plain text, no HTML",
+            "type": "string"
+          },
+          "isSpoiler": {
+            "description": "true — show folded with a spoiler mark",
+            "type": "boolean"
+          },
+          "question": {
+            "example": "Who is Stolz?",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "answer",
+          "isSpoiler"
+        ],
+        "type": "object"
+      },
       "ExistingAuthorDto": {
         "properties": {
           "id": {
@@ -14245,6 +14372,227 @@
         "required": [
           "question",
           "answer"
+        ],
+        "type": "object"
+      },
+      "FaqItemOrigin": {
+        "enum": [
+          "llm",
+          "editor"
+        ],
+        "type": "string"
+      },
+      "FaqItemStatus": {
+        "enum": [
+          "draft",
+          "read"
+        ],
+        "type": "string"
+      },
+      "FaqWriteDropResponseDto": {
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "NO_SUPPORT, CHAPTER_OUTSIDE, BLOCK_UNKNOWN, QUOTE_NOT_VERBATIM - the support of the answer does not hold; FACT_UNSUPPORTED - a number outside the source and the verified external analysis blocks; NO_KEYWORDS - closes no main_faq query of the version; EMPTY, TOO_LONG - the question or the answer; TOO_MANY_SENTENCES - the answer has more than 4 sentences; WRONG_LANGUAGE - the question or the answer is not in the language of the version; DUPLICATE - the question repeats a read or manual pair of the version or a pair above it; REVIEW_DOUBT - the reviewer doubts it; LIMIT_FULL - over 12 pairs",
+            "enum": [
+              "NO_SUPPORT",
+              "CHAPTER_OUTSIDE",
+              "BLOCK_UNKNOWN",
+              "QUOTE_NOT_VERBATIM",
+              "FACT_UNSUPPORTED",
+              "NO_KEYWORDS",
+              "EMPTY",
+              "TOO_LONG",
+              "TOO_MANY_SENTENCES",
+              "WRONG_LANGUAGE",
+              "DUPLICATE",
+              "REVIEW_DOUBT",
+              "LIMIT_FULL"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "FaqWriteEstimateResponseDto": {
+        "properties": {
+          "analysisBlocks": {
+            "description": "Analysis blocks sent to the model",
+            "type": "number"
+          },
+          "calls": {
+            "description": "Model calls: the writer (faq_write) and the reviewer (faq_review)",
+            "type": "number"
+          },
+          "keywords": {
+            "description": "Queries of the main_faq section sent to the model (at most 60, by frequency)",
+            "type": "number"
+          },
+          "stageUsd": {
+            "description": "Upper estimate of the model: each call × 2 (a retry with a remark); the review with 8 pairs and all sources",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "suggestedLimitUsd": {
+            "description": "Default operation limit: stageUsd × 1.5",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "summaryChapters": {
+            "description": "Summary chapters sent to the model",
+            "type": "number"
+          }
+        },
+        "required": [
+          "keywords",
+          "summaryChapters",
+          "analysisBlocks",
+          "calls",
+          "stageUsd",
+          "suggestedLimitUsd"
+        ],
+        "type": "object"
+      },
+      "FaqWriteResponseDto": {
+        "properties": {
+          "bookVersionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "costUsd": {
+            "description": "Spent by the model calls of the run",
+            "example": "100.00000000",
+            "format": "decimal",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dropped": {
+            "items": {
+              "$ref": "#/components/schemas/FaqWriteDropResponseDto"
+            },
+            "type": "array"
+          },
+          "failedReason": {
+            "description": "Why the run failed: SEO_FAQ_INVALID_RESPONSE, SEO_FAQ_NO_KEYWORDS, SEO_FAQ_NO_SOURCE (the section or the sources were emptied after the start), SEO_FAQ_STEP_UNKNOWN, DRAFT_CANCELLED, STEP_ERROR",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "en",
+              "es",
+              "fr",
+              "pt",
+              "ru"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/LlmOperationDto"
+          },
+          "status": {
+            "enum": [
+              "building",
+              "ready",
+              "failed",
+              "discarded"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/FaqWriteStepResponseDto"
+            },
+            "type": "array"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "written": {
+            "description": "Draft pairs written by the run; null - not written yet",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "bookVersionId",
+          "status",
+          "language",
+          "failedReason",
+          "operation",
+          "steps",
+          "written",
+          "dropped",
+          "costUsd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "FaqWriteStateResponseDto": {
+        "properties": {
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaqWriteResponseDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "type": "object"
+      },
+      "FaqWriteStepResponseDto": {
+        "properties": {
+          "name": {
+            "enum": [
+              "write",
+              "review",
+              "save"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "none_passed - no pair passed the checks, the pairs of the version are not touched; on save - no pair kept a main_faq query of the version, the previous draft pairs of the model are removed and nothing is written; limit_full - the 12 pairs of the version are taken by read and manual pairs; SEO_FAQ_INVALID_RESPONSE - failed",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "description": "skipped - review: no pair passed the code checks; failed - the model answer kept breaking the shape",
+            "enum": [
+              "pending",
+              "done",
+              "skipped",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "note"
         ],
         "type": "object"
       },
@@ -21740,6 +22088,22 @@
         ],
         "type": "object"
       },
+      "ReorderBookFaqDto": {
+        "properties": {
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 12,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
       "ReorderBookSummarySectionsDto": {
         "properties": {
           "from": {
@@ -26878,7 +27242,7 @@
                 "$ref": "#/components/schemas/SeoKeywordUsageResponseDto"
               }
             ],
-            "description": "null: the section has no checked text (main_meta, main_faq, world, excluded, or not written yet)",
+            "description": "null: the section has no checked text (main_meta, world, excluded, or not written yet)",
             "nullable": true,
             "type": "object"
           },
@@ -32202,6 +32566,32 @@
         },
         "type": "object"
       },
+      "UpdateBookFaqItemDto": {
+        "properties": {
+          "answer": {
+            "description": "Plain text, no HTML",
+            "maxLength": 10000,
+            "type": "string"
+          },
+          "isSpoiler": {
+            "type": "boolean"
+          },
+          "keywordIds": {
+            "description": "Ids of `SeoKeyword` rows of this version in the `main_faq` section",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "question": {
+            "maxLength": 1000,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateBookSummaryBriefDto": {
         "properties": {
           "brief": {
@@ -37406,6 +37796,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/SeoMetaWriteResponseDto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FaqWriteResponseDto"
                     }
                   ]
                 }
@@ -37425,7 +37818,7 @@
             "bearer": []
           }
         ],
-        "summary": "Discard a summary, analysis, world or SEO core run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks and the SEO core are not touched",
+        "summary": "Discard a summary, analysis, world, SEO core, meta or FAQ run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks, the SEO core and the FAQ pairs already written are not touched",
         "tags": [
           "admin"
         ]
@@ -38000,6 +38393,130 @@
           }
         ],
         "summary": "Glossary of the dossier for a target language",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/faq-items/{id}": {
+      "delete": {
+        "operationId": "BookFaqController_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "No such FAQ item"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Delete an FAQ item; positions of the rest are made dense",
+        "tags": [
+          "admin"
+        ]
+      },
+      "patch": {
+        "operationId": "BookFaqController_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBookFaqItemDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookFaqItemResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "keywordIds outside the main_faq section of the version"
+          },
+          "404": {
+            "description": "No such FAQ item"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Edit an FAQ item; status and origin stay as they are",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/faq-items/{id}/read": {
+      "post": {
+        "operationId": "BookFaqController_markRead",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookFaqItemResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No such FAQ item"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Mark an FAQ item as read by the editor (idempotent)",
         "tags": [
           "admin"
         ]
@@ -46185,6 +46702,159 @@
         ]
       }
     },
+    "/admin/versions/{bookVersionId}/faq": {
+      "get": {
+        "operationId": "BookFaqController_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BookFaqItemResponseDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FAQ items of the version, every status, in display order",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "BookFaqController_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBookFaqItemDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookFaqItemResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "keywordIds outside the main_faq section of the version"
+          },
+          "404": {
+            "description": "No such version"
+          },
+          "409": {
+            "description": "The version already has 12 FAQ items"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add an FAQ item by hand: read at once, at the end of the list",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{bookVersionId}/faq/order": {
+      "put": {
+        "operationId": "BookFaqController_reorder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bookVersionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderBookFaqDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BookFaqItemResponseDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "description": "ids is not the full set of FAQ items of the version"
+          },
+          "404": {
+            "description": "No such version"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reorder the FAQ items of the version: the full set of ids",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/versions/{bookVersionId}/seo-core": {
       "get": {
         "operationId": "SeoCoreController_getCore",
@@ -46929,6 +47599,140 @@
           }
         ],
         "summary": "Upper cost estimate of the analysis run: steps 1-5, each reads the whole version text, plus the reviewer of each step, each step × 2 passes of the author and the reviewer",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/drafts/faq_write": {
+      "get": {
+        "operationId": "ContentDraftController_faqLatest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaqWriteStateResponseDto"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The latest FAQ run that is not discarded, in any status: its steps, written and dropped pairs and spending; null - none",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "ContentDraftController_faqStart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartContentDraftDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaqWriteResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "Book version not found"
+          },
+          "409": {
+            "description": "SEO_FAQ_NO_KEYWORDS: the main_faq section of the SEO core is empty; SEO_FAQ_NO_SOURCE: the version has neither a summary nor an analysis; DRAFT_IN_PROGRESS: an FAQ run is being built; LLM_CEILING_REACHED: the spending ceiling is reached; LLM_NO_PRICE; LLM_STAGE_DISABLED"
+          },
+          "503": {
+            "description": "LLM_DISABLED: no OpenRouter key"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "«Write FAQ»: question and answer pairs from the main_faq queries, each resting on a summary chapter or an analysis block with a verbatim quote, checked by code and by a reviewer model, in the background under its own operation; the draft pairs written by the previous run are replaced, read and manual pairs stay; at most 12 pairs per version; the previous run is discarded",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/versions/{id}/drafts/faq_write/estimate": {
+      "get": {
+        "operationId": "ContentDraftController_faqEstimate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaqWriteEstimateResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "Book version not found"
+          },
+          "409": {
+            "description": "SEO_FAQ_NO_KEYWORDS: the main_faq section of the SEO core is empty; SEO_FAQ_NO_SOURCE: the version has neither a summary nor an analysis; LLM_NO_PRICE; LLM_STAGE_DISABLED"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Upper cost estimate of the FAQ run: the writer and the reviewer calls over the main_faq queries, the summary chapters and the analysis blocks, each × 2",
         "tags": [
           "admin"
         ]

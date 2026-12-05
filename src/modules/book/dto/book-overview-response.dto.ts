@@ -44,6 +44,21 @@ export class BookOverviewWorldKeyDto {
 }
 
 /**
+ * Editorial FAQ pair of a published version (F09-7a): only pairs the editor marked as read, in
+ * display order, at most 12; no id, origin or keyword ids.
+ */
+export class EditorialFaqItemDto {
+  @ApiProperty({ type: String, example: 'Who is Stolz?' })
+  question!: string;
+
+  @ApiProperty({ type: String, description: 'Plain text, no HTML' })
+  answer!: string;
+
+  @ApiProperty({ type: Boolean, description: 'true — show folded with a spoiler mark' })
+  isSpoiler!: boolean;
+}
+
+/**
  * A published version on the book page: the `PUBLIC_BOOK_VERSION_OVERVIEW_SELECT`
  * whitelist (`src/common/selects/public-book.select.ts`) — the card whitelist plus the
  * editorial fields the page renders — with the content counters and the `coverUrl`
@@ -161,6 +176,13 @@ export class BookOverviewVersionDto extends PublicBookVersionDto {
       'Translators of the book text (role `TRANSLATOR`), at most 10, in display order. Name on the request language (`:lang`), `Person.canonicalName` when that translation is missing; duplicate names are dropped. Empty array when none.',
   })
   translators!: BookOverviewTranslatorDto[];
+
+  @ApiProperty({
+    type: [EditorialFaqItemDto],
+    description:
+      'Editorial FAQ of the version (`FaqItem`, status read), by position, at most 12. Empty array when none. Not the Json `faq` column.',
+  })
+  editorialFaq!: EditorialFaqItemDto[];
 }
 
 /** `Category` with its translations plus the live per-language book count. */

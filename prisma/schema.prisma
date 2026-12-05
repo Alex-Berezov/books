@@ -102,6 +102,8 @@ model BookVersion {
   contentDrafts       ContentDraft[]
   /// SEO-ядро версии (F09): одна запись на версию, наружу не отдаётся ни одной публичной ручкой.
   seoCore             SeoCore?
+  /// Пары блока «Вопросы о книге» (`F09-7`): наружу только `read` у опубликованной версии, поле `editorialFaq`.
+  faqItems            FaqItem[]
   chapters        Chapter[]
   audioChapters   AudioChapter[]
   bookshelf       Bookshelf[]
@@ -408,6 +410,38 @@ enum SeoKeywordOrigin {
   dataforseo
   gsc
   manual
+}
+
+/// Статус пары FAQ (`F09-7`): `read` - отмечена редактором, видна на сайте у опубликованной версии.
+enum FaqItemStatus {
+  draft
+  read
+}
+
+/// Кто написал пару FAQ (`F09-7`; решение арбитра `F09 | F09-7a` Q8).
+enum FaqItemOrigin {
+  llm
+  editor
+}
+
+/// Пара блока «Вопросы о книге» версии (`F09-7`, `features/F09-seo-core/tech.md` §8). Не больше 12 на версию.
+model FaqItem {
+  id            String        @id @default(uuid())
+  bookVersionId String
+  bookVersion   BookVersion   @relation(fields: [bookVersionId], references: [id], onDelete: Cascade)
+  position      Int
+  question      String
+  /// Простой текст, без HTML.
+  answer        String
+  isSpoiler     Boolean       @default(false)
+  status        FaqItemStatus @default(draft)
+  origin        FaqItemOrigin
+  /// Какие запросы ядра раздела `main_faq` закрывает пара: id `SeoKeyword`.
+  keywordIds    String[]
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([bookVersionId, position])
 }
 
 /// Группа частоты (F09, `product.md` §2).
@@ -4930,6 +4964,8 @@ enum ContentDraftKind {
   seo_core_write
   /// Ход «Generate meta from core» на версии (`F09-6`): предложение меты главной и описания по ключам ядра; в версию не пишет.
   seo_meta_write
+  /// Ход «Write FAQ» на версии (`F09-7`): пары «вопрос - ответ» из ключей `main_faq` с опорой на пересказ и анализ; пишет `FaqItem` в `draft`.
+  faq_write
 }
 
 /// `failed` - операция кончилась насовсем; пауза операции заготовку не меняет: она `building`,

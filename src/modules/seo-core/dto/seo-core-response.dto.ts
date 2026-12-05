@@ -96,7 +96,7 @@ export class SeoKeywordResponseDto {
     type: SeoKeywordUsageResponseDto,
     nullable: true,
     description:
-      'null: the section has no checked text (main_meta, main_faq, world, excluded, or not written yet)',
+      'null: the section has no checked text (main_meta, world, excluded, or not written yet)',
   })
   usage!: SeoKeywordUsageResponseDto | null;
 }

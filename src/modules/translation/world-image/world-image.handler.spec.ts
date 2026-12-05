@@ -5,6 +5,11 @@ import { LlmTaskHandlerRegistry } from '../../llm-worker/llm-task-handler.regist
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { LlmTaskContext } from '../../llm-worker/llm-task.types';
 import { TranslationModule } from '../translation.module';
+import {
+  FAQ_REVIEW_STAGE,
+  FAQ_WRITE_STAGE,
+  FAQ_WRITE_TASK_KIND,
+} from '../faq-write/faq-write.constants';
 import { WORLD_IMAGE_GENERATION_REMOVED, WORLD_IMAGE_TASK_KIND } from './world-image.constants';
 import { WorldImageHandler } from './world-image.handler';
 import {
@@ -85,6 +90,7 @@ describe('TranslationModule.onModuleInit (F08-11d-1)', () => {
       other,
       other,
       other,
+      other,
       drain,
     ).onModuleInit();
 
@@ -95,5 +101,9 @@ describe('TranslationModule.onModuleInit (F08-11d-1)', () => {
     // а задача висела бы без обработчика.
     expect(stages.get(SEO_META_WRITE_STAGE)?.stage).toBe(SEO_META_WRITE_STAGE);
     expect(handlers.get(SEO_META_WRITE_TASK_KIND)).toBe(stub.handler);
+    // F09-7a: ход «Write FAQ» — оба этапа (автор и проверяющая) и обработчик своего вида задачи.
+    expect(stages.get(FAQ_WRITE_STAGE)?.stage).toBe(FAQ_WRITE_STAGE);
+    expect(stages.get(FAQ_REVIEW_STAGE)?.stage).toBe(FAQ_REVIEW_STAGE);
+    expect(handlers.get(FAQ_WRITE_TASK_KIND)).toBe(stub.handler);
   });
 });

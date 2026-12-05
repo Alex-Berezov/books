@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { ContentDraft, LlmTask, Prisma } from '@prisma/client';
+import { ContentDraft, LlmTask } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { htmlToParagraphs } from '../content-draft/content-draft.text';
 import { LlmService } from '../../llm/llm.service';
@@ -7,7 +7,7 @@ import { EnqueueTaskInput, LlmTaskService } from '../../llm-worker/llm-task.serv
 import { LlmTaskContext, LlmTaskHandler, LlmTaskStepResult } from '../../llm-worker/llm-task.types';
 import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { draftRowOf, runTaskInput } from '../draft-quality/run-regen';
-import { failRun, finishRun, stepGone } from '../draft-quality/run-steps';
+import { failRun, finishRun, nextStep, stepGone } from '../draft-quality/run-steps';
 import { callShaped } from '../llm-shaped-call';
 import { pauseOnFailure } from '../pause-by-failure';
 import {
@@ -230,20 +230,8 @@ export class SeoMetaWriteHandler {
     );
   }
 
-  /** Данные шага в строку хода — только пока ход строится этой операцией. */
-  private async persist(row: ContentDraft, data: SeoMetaData): Promise<boolean> {
-    const { count } = await this.prisma.contentDraft.updateMany({
-      where: { id: row.id, status: 'building', operationId: row.operationId },
-      data: { data: seoMetaDataJson(data) },
-    });
-    if (count > 0) row.data = seoMetaDataJson(data) as Prisma.JsonValue;
-    return count > 0;
-  }
-
   /** Шаг записан — следующий шаг следующей задачей; строка ушла — операция закрывается. */
-  private async save(row: ContentDraft, data: SeoMetaData): Promise<LlmTaskStepResult> {
-    return (await this.persist(row, data))
-      ? { kind: 'continue' }
-      : stepGone(this.tasks, row.operationId);
+  private save(row: ContentDraft, data: SeoMetaData): Promise<LlmTaskStepResult> {
+    return nextStep(this.prisma, this.tasks, row, seoMetaDataJson(data));
   }
 }

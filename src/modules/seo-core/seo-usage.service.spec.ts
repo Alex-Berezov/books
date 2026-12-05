@@ -65,6 +65,7 @@ describe('SeoUsageService (F09-5)', () => {
       blocks: unknown;
     }>;
     description?: string | null;
+    faq?: Array<{ question: string; answer: string; status: 'draft' | 'read' }>;
     language?: 'en' | 'ru';
     names?: Array<{
       key: string;
@@ -123,6 +124,15 @@ describe('SeoUsageService (F09-5)', () => {
         }),
       },
       bookSummarySection: { findMany: jest.fn().mockResolvedValue(opts.sections ?? []) },
+      faqItem: {
+        findMany: jest.fn((args: { where: { status?: string } }) =>
+          Promise.resolve(
+            (opts.faq ?? [])
+              .filter((f) => args.where.status === undefined || f.status === args.where.status)
+              .map(({ question, answer }) => ({ question, answer })),
+          ),
+        ),
+      },
       bookAnalysis: {
         findUnique: jest.fn().mockResolvedValue(opts.analysis === undefined ? null : opts.analysis),
       },
@@ -194,7 +204,7 @@ describe('SeoUsageService (F09-5)', () => {
     ]);
   });
 
-  it.each(['summary', 'analysis', 'main_description'] as const)(
+  it.each(['summary', 'analysis', 'main_description', 'main_faq'] as const)(
     '%s: keywords of the own section of the version, in rank order, every row of the core',
     async (target) => {
       const { service, tx } = setup();
@@ -479,6 +489,62 @@ describe('SeoUsageService (F09-5)', () => {
 
   // Круг 6 (арбитр): название версии доходит до покрытия — слово названия, совпавшее с маркером,
   // остаётся обязательным.
+  // F09-7a (Q10): текст раздела `main_faq` — вопросы и ответы пар `read`; черновые пары не считаются.
+  describe('main_faq', () => {
+    const faq = [
+      {
+        question: 'Why does Oblomov lie on the sofa?',
+        answer: 'He is afraid of life.',
+        status: 'read',
+      },
+      { question: 'Who is Stolz?', answer: 'A friend of Oblomov.', status: 'draft' },
+    ] as const;
+    const keywords = {
+      main_faq: [keyword('s', 'oblomov sofa', 10), keyword('z', 'stolz', 5)],
+    };
+
+    it('read pairs only: a keyword of a draft pair is not found', async () => {
+      const { service, tx } = setup({ keywords, faq: [...faq] });
+      await service.refresh('v1', 'main_faq');
+      expect(tx.faqItem.findMany).toHaveBeenCalledWith({
+        where: { bookVersionId: 'v1', status: 'read' },
+        select: { question: true, answer: true },
+        orderBy: [{ position: 'asc' }, { id: 'asc' }],
+        take: 12,
+      });
+      expect(usageWrites(tx)).toEqual([
+        { ids: ['s'], usage: usage(true, 0) },
+        { ids: ['z'], usage: usage(false, 0) },
+      ]);
+    });
+
+    it('the draft pair once read counts', async () => {
+      const { service, tx } = setup({
+        keywords,
+        faq: faq.map((f) => ({ ...f, status: 'read' as const })),
+      });
+      await service.refresh('v1', 'main_faq');
+      expect(usageWrites(tx)).toEqual([
+        { ids: ['s'], usage: usage(true, 0) },
+        { ids: ['z'], usage: usage(true, 1) },
+      ]);
+    });
+
+    it('markFaqUsageQuietly recounts main_faq and swallows a failure into the log', async () => {
+      const ok = setup({ keywords, faq: [...faq] });
+      await ok.service.markFaqUsageQuietly('v1');
+      expect(ok.tx.faqItem.findMany).toHaveBeenCalledTimes(1);
+      expect(usageWrites(ok.tx)).toHaveLength(2);
+
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const failing = setup({ keywords, faq: [...faq] });
+      failing.prisma.$transaction.mockRejectedValueOnce(new Error('pool timeout'));
+      await expect(failing.service.markFaqUsageQuietly('v1')).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('main_faq');
+    });
+  });
+
   it('refresh: a title word that is a lexicon marker is still required', async () => {
     const phrase = 'the plot against america summary';
     const run = async (text: string) => {
@@ -530,7 +596,7 @@ describe('SeoUsageService (F09-5)', () => {
   });
 
   describe('refreshAll (S8)', () => {
-    it('drops usage outside the sections with text and refreshes all four in one transaction', async () => {
+    it('drops usage outside the sections with text and refreshes all five in one transaction', async () => {
       const { service, tx, prisma, order } = setup({
         description: 'Oblomov.',
         keywords: { main_description: [keyword('d', 'oblomov', 1)] },
@@ -545,7 +611,9 @@ describe('SeoUsageService (F09-5)', () => {
       expect(calls[0][0]).toEqual({
         where: {
           core: { bookVersionId: 'v1' },
-          target: { notIn: ['summary', 'analysis', 'world_entity', 'main_description'] },
+          target: {
+            notIn: ['summary', 'analysis', 'world_entity', 'main_description', 'main_faq'],
+          },
           NOT: { usage: { equals: Prisma.AnyNull } },
         },
         data: { usage: Prisma.DbNull },
@@ -560,7 +628,13 @@ describe('SeoUsageService (F09-5)', () => {
       const targets = (
         tx.seoKeyword.findMany.mock.calls as Array<[{ where: { target: string } }]>
       ).map(([a]) => a.where.target);
-      expect(targets).toEqual(['summary', 'analysis', 'world_entity', 'main_description']);
+      expect(targets).toEqual([
+        'summary',
+        'analysis',
+        'world_entity',
+        'main_description',
+        'main_faq',
+      ]);
       expect(tx.bookSummary.findUnique).toHaveBeenCalledTimes(1);
       expect(tx.bookAnalysis.findUnique).toHaveBeenCalledTimes(1);
       expect(tx.bookWorldEntity.findMany).toHaveBeenCalledTimes(1);

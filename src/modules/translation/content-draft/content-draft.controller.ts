@@ -69,6 +69,12 @@ import {
   SeoMetaWriteStateResponseDto,
 } from '../dto/seo-meta-write-response.dto';
 import { SeoMetaWriteService } from '../seo-meta-write/seo-meta-write.service';
+import {
+  FaqWriteEstimateResponseDto,
+  FaqWriteResponseDto,
+  FaqWriteStateResponseDto,
+} from '../dto/faq-write-response.dto';
+import { FaqWriteService } from '../faq-write/faq-write.service';
 import { isProposalRunKind, type ProposalRunKind, type RunKind } from '../draft-quality/run-regen';
 import { MarkAutoTextReadDto } from '../dto/auto-text-read-request.dto';
 import { AutoTextReadDto } from '../dto/auto-text-read-response.dto';
@@ -162,6 +168,17 @@ const SEO_META_START_CONFLICTS = [
   STAGE_CONFLICTS,
 ].join('; ');
 
+/** Отказы до операции хода «Write FAQ» (решение `F09 | F09-7a` Q7, Q9): оценка и старт. */
+const FAQ_SOURCE_CONFLICTS =
+  'SEO_FAQ_NO_KEYWORDS: the main_faq section of the SEO core is empty; SEO_FAQ_NO_SOURCE: the version has neither a summary nor an analysis';
+
+const FAQ_START_CONFLICTS = [
+  FAQ_SOURCE_CONFLICTS,
+  'DRAFT_IN_PROGRESS: an FAQ run is being built',
+  'LLM_CEILING_REACHED: the spending ceiling is reached',
+  STAGE_CONFLICTS,
+].join('; ');
+
 const WORLD_ITEM_CONFLICTS =
   'WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated';
 
@@ -176,7 +193,7 @@ const RUN_RESPONSE = {
   },
 };
 
-/** Отмена хода: ходы «Build SEO core» (`F09-3`) и «Generate meta from core» (`F09-6`) тоже. */
+/** Отмена хода: ходы «Build SEO core» (`F09-3`), «Generate meta from core» (`F09-6`) и «Write FAQ» (`F09-7a`) тоже. */
 const DISCARD_RUN_RESPONSE = {
   schema: {
     oneOf: [
@@ -185,6 +202,7 @@ const DISCARD_RUN_RESPONSE = {
       { $ref: getSchemaPath(WorldWriteDto) },
       { $ref: getSchemaPath(SeoCoreWriteDto) },
       { $ref: getSchemaPath(SeoMetaWriteResponseDto) },
+      { $ref: getSchemaPath(FaqWriteResponseDto) },
     ],
   },
 };
@@ -195,7 +213,8 @@ type DiscardedRun =
   | AnalysisWriteDto
   | WorldWriteDto
   | SeoCoreWriteDto
-  | SeoMetaWriteResponseDto;
+  | SeoMetaWriteResponseDto
+  | FaqWriteResponseDto;
 
 /** Ответ «Accept all»: ход анализа - со списком пропущенных пунктов (решение арбитра `F07 | F07-3`, п.7). */
 const ACCEPT_ALL_RESPONSE = {
@@ -250,6 +269,7 @@ const ANALYSIS_ITEM_CONFLICTS =
   WorldWriteValueDto,
   SeoCoreWriteDto,
   SeoMetaWriteResponseDto,
+  FaqWriteResponseDto,
 )
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.Admin)
@@ -263,6 +283,7 @@ export class ContentDraftController {
     private readonly seoCoreWrite: SeoCoreWriteService,
     private readonly seoMetaWrite: SeoMetaWriteService,
     private readonly autoTextRead: AutoTextReadService,
+    private readonly faqWrite: FaqWriteService,
   ) {}
 
   /**
@@ -386,6 +407,57 @@ export class ContentDraftController {
     @Req() req: { user: RequestUser },
   ): Promise<SeoMetaWriteResponseDto> {
     return this.seoMetaWrite.start(
+      id,
+      dto.limitUsd != null ? new Prisma.Decimal(dto.limitUsd) : undefined,
+      req.user.userId,
+    );
+  }
+
+  // Ход «Write FAQ» (`F09-7a`, `features/F09-seo-core/tech.md` §8; решение арбитра `F09 | F09-7a`
+  // Q4): маршруты как у меты, только `admin`; пары ход пишет сам статусом `draft`, отмена - общая
+  // `content-drafts/:id/discard-run`.
+
+  @Get('versions/:id/drafts/faq_write/estimate')
+  @ApiOperation({
+    summary:
+      'Upper cost estimate of the FAQ run: the writer and the reviewer calls over the main_faq queries, the summary chapters and the analysis blocks, each × 2',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: FaqWriteEstimateResponseDto })
+  @ApiNotFoundResponse({ description: 'Book version not found' })
+  @ApiConflictResponse({ description: `${FAQ_SOURCE_CONFLICTS}; ${STAGE_CONFLICTS}` })
+  faqEstimate(@Param('id', ParseUUIDPipe) id: string): Promise<FaqWriteEstimateResponseDto> {
+    return this.faqWrite.estimate(id);
+  }
+
+  @Get('versions/:id/drafts/faq_write')
+  @ApiOperation({
+    summary:
+      'The latest FAQ run that is not discarded, in any status: its steps, written and dropped pairs and spending; null - none',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: FaqWriteStateResponseDto })
+  faqLatest(@Param('id', ParseUUIDPipe) id: string): Promise<FaqWriteStateResponseDto> {
+    return this.faqWrite.latest(id);
+  }
+
+  @Post('versions/:id/drafts/faq_write')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary:
+      '«Write FAQ»: question and answer pairs from the main_faq queries, each resting on a summary chapter or an analysis block with a verbatim quote, checked by code and by a reviewer model, in the background under its own operation; the draft pairs written by the previous run are replaced, read and manual pairs stay; at most 12 pairs per version; the previous run is discarded',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiAcceptedResponse({ type: FaqWriteResponseDto })
+  @ApiNotFoundResponse({ description: 'Book version not found' })
+  @ApiConflictResponse({ description: FAQ_START_CONFLICTS })
+  @ApiServiceUnavailableResponse({ description: 'LLM_DISABLED: no OpenRouter key' })
+  faqStart(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: StartContentDraftDto,
+    @Req() req: { user: RequestUser },
+  ): Promise<FaqWriteResponseDto> {
+    return this.faqWrite.start(
       id,
       dto.limitUsd != null ? new Prisma.Decimal(dto.limitUsd) : undefined,
       req.user.userId,
@@ -735,7 +807,7 @@ export class ContentDraftController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'Discard a summary, analysis, world or SEO core run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks and the SEO core are not touched',
+      'Discard a summary, analysis, world, SEO core, meta or FAQ run: one being built cancels its operation; the regenerations of its texts or blocks are cancelled; the fields, the blocks, the SEO core and the FAQ pairs already written are not touched',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse(DISCARD_RUN_RESPONSE)
@@ -751,6 +823,7 @@ export class ContentDraftController {
       world_write: () => this.worldWrite.discard(id),
       seo_core_write: () => this.seoCoreWrite.discard(id),
       seo_meta_write: () => this.seoMetaWrite.discard(id),
+      faq_write: () => this.faqWrite.discard(id),
     });
   }
 

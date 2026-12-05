@@ -8,9 +8,8 @@ import { toOperationDto } from '../../llm-worker/llm-operation.mapper';
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { keywordsForTarget } from '../../seo-core/prompt-keywords';
-import { DRAFT_LIMIT_FACTOR, DRAFT_TX_OPTIONS } from '../content-draft/content-draft.constants';
-import { startConflict } from '../content-draft/start-conflict';
-import { discardPrevious } from '../draft-quality/run-regen';
+import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
+import { StepRun } from '../content-draft/step-run';
 import {
   SeoMetaWriteResponseDto,
   SeoMetaWriteEstimateResponseDto,
@@ -48,13 +47,23 @@ const PASSES = SEO_META_REMARKS + 1;
  */
 @Injectable()
 export class SeoMetaWriteService {
+  private readonly run: StepRun<SeoMetaWriteResponseDto>;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly llm: LlmService,
     private readonly budget: LlmBudgetService,
-    private readonly tasks: LlmTaskService,
+    tasks: LlmTaskService,
     private readonly handler: SeoMetaWriteHandler,
-  ) {}
+  ) {
+    this.run = new StepRun(prisma, tasks, {
+      kind: KIND,
+      notFound: 'Meta run not found',
+      emptyData: () => seoMetaDataJson(emptySeoMetaData()),
+      taskInput: seoMetaWriteTaskInput,
+      toDto,
+    });
+  }
 
   async estimate(versionId: string): Promise<SeoMetaWriteEstimateResponseDto> {
     return (await this.estimateOf(versionId)).dto;
@@ -81,64 +90,20 @@ export class SeoMetaWriteService {
       createdById,
       contentKind: KIND,
     });
-    let id: string;
-    try {
-      id = await this.prisma.$transaction(async (tx) => {
-        await discardPrevious(tx, versionId, KIND);
-        const op = await tx.llmOperation.create({ data: opData, select: { id: true } });
-        const row = await tx.contentDraft.create({
-          data: {
-            bookVersionId: versionId,
-            kind: KIND,
-            language: estimate.language,
-            operationId: op.id,
-            data: seoMetaDataJson(emptySeoMetaData()),
-          },
-        });
-        await this.tasks.enqueue(seoMetaWriteTaskInput(row, op.id), tx);
-        return row.id;
-      }, DRAFT_TX_OPTIONS);
-    } catch (error) {
-      throw startConflict(error, false, KIND);
-    }
-    return this.get(id);
+    return this.run.start(versionId, estimate.language, opData);
   }
 
-  async latest(versionId: string): Promise<SeoMetaWriteStateResponseDto> {
-    const row = await this.prisma.contentDraft.findFirst({
-      where: { bookVersionId: versionId, kind: KIND, status: { not: 'discarded' } },
-      include: { operation: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    return { draft: row ? toDto(row) : null };
+  latest(versionId: string): Promise<SeoMetaWriteStateResponseDto> {
+    return this.run.latest(versionId);
   }
 
-  async get(id: string): Promise<SeoMetaWriteResponseDto> {
-    const row = await this.prisma.contentDraft.findUnique({
-      where: { id },
-      include: { operation: true },
-    });
-    if (!row || row.kind !== KIND) throw new NotFoundException('Meta run not found');
-    return toDto(row);
+  get(id: string): Promise<SeoMetaWriteResponseDto> {
+    return this.run.get(id);
   }
 
   /** Отмена хода: строящийся — отмена операции с `discarded`; иначе только `discarded`. */
-  async discard(id: string): Promise<SeoMetaWriteResponseDto> {
-    const row = await this.prisma.contentDraft.findUnique({ where: { id } });
-    if (!row || row.kind !== KIND) throw new NotFoundException('Meta run not found');
-    if (row.status === 'building') {
-      await this.tasks.cancelOperation(row.operationId, async (tx) => {
-        await tx.contentDraft.updateMany({
-          where: { id, status: 'building' },
-          data: { status: 'discarded' },
-        });
-      });
-    }
-    await this.prisma.contentDraft.updateMany({
-      where: { id, status: { not: 'discarded' } },
-      data: { status: 'discarded' },
-    });
-    return this.get(id);
+  discard(id: string): Promise<SeoMetaWriteResponseDto> {
+    return this.run.discard(id);
   }
 
   /**

@@ -748,8 +748,10 @@ export class BookService {
       primaryCategory,
       // Что выбрано, то и отдано: `versions` собран по белому списку и вычитать
       // из него ничего не нужно (`LEGACY-090`).
-      versions: versions.map(({ contributors, worldEntities, ...v }) => ({
+      versions: versions.map(({ contributors, worldEntities, faqItems, ...v }) => ({
         ...v,
+        // F09-7a: пары FAQ версии под своим именем, сырое имя связи наружу не уходит.
+        editorialFaq: faqItems,
         // F08-1: сырое имя связи наружу не уходит — только `worldKeys`.
         worldKeys: worldEntities,
         coverUrl: v.coverImageUrl, // compatibility alias

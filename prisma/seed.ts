@@ -3,6 +3,7 @@ import { PrismaClient, Language, BookType, CategoryType, RoleName } from '@prism
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { seedAnalysisAcceptance } from './seed-analyses';
+import { seedFaqSample } from './seed-faq';
 import { seedPageAuthors } from './seed-authors';
 import { addRoleForEmails } from './seed-staff-roles';
 import { seedSummaryAcceptance } from './seed-summaries';
@@ -957,6 +958,9 @@ async function main() {
       }),
     ),
   );
+
+  // F09-7a: пары «Вопросы о книге» на английской версии сидовой книги (две `read`, одна `draft`).
+  await seedFaqSample(prisma, baseVersion.id);
 
   await seedSeoCatalog();
   // F02-5: авторы приёмки страницы автора (Верн, Дюма, Киплинг, Стивенсон); книги каталога
