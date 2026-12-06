@@ -38469,6 +38469,9 @@
           },
           "404": {
             "description": "No such FAQ item"
+          },
+          "409": {
+            "description": "SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item"
           }
         },
         "security": [
@@ -38509,6 +38512,9 @@
           },
           "404": {
             "description": "No such FAQ item"
+          },
+          "409": {
+            "description": "SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item"
           }
         },
         "security": [

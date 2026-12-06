@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
-import { FAQ_ITEMS_MAX } from '../../shared/constants/faq';
+import { FAQ_ITEMS_MAX, SEO_FAQ_RUN_BUILDING } from '../../shared/constants/faq';
 import type { SeoUsageService } from '../seo-core/seo-usage.service';
 import { BOOK_FAQ_TX_OPTIONS } from './book-faq.lock';
 import { BookFaqService } from './book-faq.service';
@@ -43,7 +43,14 @@ const item = (id: string, position: number, over: Partial<Item> = {}): Item => (
  * после каждой записи — тихий пересчёт покрытия `main_faq`. База — память, транзакция — та же память.
  */
 describe('BookFaqService (F09-7a)', () => {
-  function setup(opts: { items?: Item[]; versions?: string[]; keywords?: string[] } = {}) {
+  function setup(
+    opts: {
+      items?: Item[];
+      versions?: string[];
+      keywords?: string[];
+      run?: { status: string; step: number };
+    } = {},
+  ) {
     let rows = [...(opts.items ?? [])];
     const versions = new Set(opts.versions ?? [V1]);
     const mainFaqKeywords = new Set(opts.keywords ?? []);
@@ -112,9 +119,38 @@ describe('BookFaqService (F09-7a)', () => {
         Promise.resolve(versions.has(args.where.id) ? { id: args.where.id } : null),
       ),
     };
-    const tx = { faqItem, seoKeyword, bookVersion, $queryRaw: jest.fn().mockResolvedValue([]) };
+    // Ход `faq_write` версии V1 (F09-7b круг 3): статус и номер шага — из `opts.run`, нет — хода нет.
+    // Шаги хода: 1 write, 2 review, 3 save; 4 — запись пройдена (`withFaqStepDone`).
+    const contentDraft = {
+      findFirst: jest.fn(
+        (args: {
+          where: { bookVersionId: string; kind: string; status: string };
+          select: { data: true };
+        }) =>
+          Promise.resolve(
+            opts.run &&
+              args.where.bookVersionId === V1 &&
+              args.where.kind === 'faq_write' &&
+              // Без фильтра по статусу (`where.status` пуст) ход виден любым — тест краснеет.
+              (args.where.status === undefined || args.where.status === opts.run.status)
+              ? { data: { step: opts.run.step, steps: [], costUsd: '0' } }
+              : null,
+          ),
+      ),
+    };
+    const tx = {
+      faqItem,
+      seoKeyword,
+      bookVersion,
+      contentDraft,
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
     const prisma = {
       ...tx,
+      // Поиск хода мимо транзакции (мимо замка пар) — ошибка теста, а не молчаливый проход.
+      contentDraft: {
+        findFirst: jest.fn(() => Promise.reject(new Error('run lookup outside the transaction'))),
+      },
       $transaction: jest.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
     };
     const usage = { markFaqUsageQuietly: jest.fn().mockResolvedValue(undefined) };
@@ -374,6 +410,87 @@ describe('BookFaqService (F09-7a)', () => {
       await expect(service.markRead('a')).resolves.toMatchObject({ status: 'read' });
       expect(tx.faqItem.update).toHaveBeenCalledTimes(0);
       expect(usage.markFaqUsageQuietly).not.toHaveBeenCalled();
+    });
+  });
+
+  // Решение арбитра `F09 | F09-7b` круг 3: шаг записи хода заменяет черновые пары модели, поэтому
+  // их правка и «прочитано» во время хода — 409, а не молчаливая потеря. Проверка — под замком.
+  describe('a «Write FAQ» run in progress', () => {
+    const building = (step: number) => ({ status: 'building', step });
+    const refused = (p: Promise<unknown>) =>
+      expect(p).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: SEO_FAQ_RUN_BUILDING }),
+      });
+
+    it.each([1, 2, 3])(
+      'step %i ahead of save: edit of a model draft is 409, nothing written',
+      async (step) => {
+        const { service, tx, usage } = setup({ items: [item('a', 0)], run: building(step) });
+        await refused(service.update('a', { question: 'New?' }));
+        expect(tx.faqItem.update).not.toHaveBeenCalled();
+        expect(usage.markFaqUsageQuietly).not.toHaveBeenCalled();
+      },
+    );
+
+    it('«read» of a model draft is 409 and nothing is written', async () => {
+      const { service, tx } = setup({ items: [item('a', 0)], run: building(1) });
+      await refused(service.markRead('a'));
+      expect(tx.faqItem.update).not.toHaveBeenCalled();
+    });
+
+    it('the run is looked up once, in the transaction, after the lock of the pairs', async () => {
+      const { service, tx, prisma } = setup({ items: [item('a', 0)], run: building(1) });
+      await refused(service.update('a', { question: 'New?' }));
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.contentDraft.findFirst).not.toHaveBeenCalled();
+      expect(tx.contentDraft.findFirst).toHaveBeenCalledTimes(1);
+      expect(tx.contentDraft.findFirst).toHaveBeenCalledWith({
+        where: { bookVersionId: V1, kind: 'faq_write', status: 'building' },
+        select: { data: true },
+      });
+      const [lockAt] = tx.$queryRaw.mock.invocationCallOrder;
+      const [lookupAt] = tx.contentDraft.findFirst.mock.invocationCallOrder;
+      expect(lockAt).toBeLessThan(lookupAt);
+    });
+
+    // Ход стоит после записи (пауза до `finishRun`): пары он уже не заменит — правка не теряется.
+    it('save already passed (step 4): a model draft is edited and marked read', async () => {
+      const { service } = setup({ items: [item('a', 0)], run: building(4) });
+      await expect(service.update('a', { question: 'New?' })).resolves.toMatchObject({
+        question: 'New?',
+      });
+      await expect(service.markRead('a')).resolves.toMatchObject({ status: 'read' });
+    });
+
+    it.each([
+      ['an editor pair', { origin: 'editor' as const, status: 'read' as const }],
+      ['a read model pair', { origin: 'llm' as const, status: 'read' as const }],
+      ['an editor draft', { origin: 'editor' as const, status: 'draft' as const }],
+    ])('%s is edited as usual', async (_name, over) => {
+      const { service, tx } = setup({ items: [item('a', 0, over)], run: building(1) });
+      await expect(service.update('a', { question: 'New?' })).resolves.toMatchObject({
+        question: 'New?',
+      });
+      expect(tx.contentDraft.findFirst).not.toHaveBeenCalled();
+    });
+
+    it.each(['ready', 'failed', 'discarded', undefined])(
+      'run %s: a model draft is edited and marked read',
+      async (status) => {
+        const run = status === undefined ? undefined : { status, step: 1 };
+        const { service } = setup({ items: [item('a', 0)], run });
+        await expect(service.update('a', { question: 'New?' })).resolves.toMatchObject({
+          question: 'New?',
+        });
+        await expect(service.markRead('a')).resolves.toMatchObject({ status: 'read' });
+      },
+    );
+
+    it('delete and reorder are not refused', async () => {
+      const { service } = setup({ items: [item('a', 0), item('b', 1)], run: building(1) });
+      await expect(service.reorder(V1, { ids: ['b', 'a'] })).resolves.toHaveLength(2);
+      await expect(service.remove('a')).resolves.toBeUndefined();
     });
   });
 

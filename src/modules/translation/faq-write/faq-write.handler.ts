@@ -34,6 +34,7 @@ import {
   FAQ_LIMIT_FULL_NOTE,
   FAQ_NONE_PASSED_NOTE,
   FAQ_STEPS,
+  faqSaveAhead,
   faqStepName,
   faqWriteDataJson,
   readFaqWriteData,
@@ -100,7 +101,12 @@ export class FaqWriteHandler {
       return stepGone(this.tasks, task.operationId);
     }
     const data = readFaqWriteData(row.data);
-    if (data.step === FAQ_STEPS.length + 1) return finishRun(this.tasks, row);
+    if (data.step === FAQ_STEPS.length + 1) {
+      // Запись пройдена, ход не закрыт (попытка умерла после записи): покрытие `main_faq` — заново,
+      // пересчёт повторяемый (F09-7b круг 8).
+      await this.usage.markFaqUsageQuietly(row.bookVersionId);
+      return finishRun(this.tasks, row);
+    }
     const name = faqStepName(data.step);
     if (name === null) return failRun(this.tasks, row, SEO_FAQ_STEP_UNKNOWN);
     switch (name) {
@@ -195,6 +201,14 @@ export class FaqWriteHandler {
       if (!(await ownsStepRun(tx, row))) return null;
       // Та же очередь, что у ручных правок пар (`book-faq`): предел 12 и позиции — не по устаревшему снимку.
       await lockBookFaq(tx, row.bookVersionId);
+      // Запись уже сделана другой попыткой этой задачи (аренда истекла): после неё редактор вправе
+      // править черновики (решение `F09 | F09-7b круг 4`), второй `writeLlmDrafts` стёр бы правку.
+      // Шаг читается под замком строки хода (`ownsStepRun`, FOR UPDATE), а не из снимка до транзакции.
+      const fresh = await tx.contentDraft.findUnique({
+        where: { id: row.id },
+        select: { data: true },
+      });
+      if (!faqSaveAhead(fresh?.data)) return 'passed' as const;
       const result = await writeLlmDrafts(
         tx,
         row.bookVersionId,
@@ -233,7 +247,8 @@ export class FaqWriteHandler {
       return result.written;
     }, BOOK_FAQ_TX_OPTIONS);
     if (written === null) return stepGone(this.tasks, row.operationId);
-    // Покрытие раздела `main_faq` (решение `F09 | F09-7a` Q10): сбой учёта пары не отменяет.
+    // Покрытие раздела `main_faq` (решение `F09 | F09-7a` Q10): сбой учёта пары не отменяет. И при
+    // 'passed': первая попытка могла умереть после записи, не пересчитав покрытие (пересчёт повторяемый).
     await this.usage.markFaqUsageQuietly(row.bookVersionId);
     return finishRun(this.tasks, row);
   }

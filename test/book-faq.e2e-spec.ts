@@ -323,6 +323,82 @@ describe('Book FAQ e2e (F09-7a)', () => {
       expect(stored.keywordIds).toEqual([]);
     });
 
+    // F09-7b круг 3: шаг записи хода заменяет черновики модели — их правка и «прочитано», пока запись
+    // впереди, 409 с кодом; ход после записи (шаг 4) и ручные пары не мешают.
+    it('a Write FAQ run ahead of save: PATCH and read of a model draft are 409 SEO_FAQ_RUN_BUILDING', async () => {
+      const { ids } = await book([{ language: Language.en, published: true }]);
+      const draft = await pair(ids.en, 0, { status: 'draft' });
+      const read = await pair(ids.en, 1);
+      let op: { id: string } | undefined;
+      let run: { id: string } | undefined;
+      try {
+        op = await db.llmOperation.create({
+          data: { kind: 'draft', limitUsd: 1, status: 'active', contentKind: 'faq_write' },
+        });
+        const steps = ['write', 'review', 'save'].map((name) => ({
+          name,
+          status: 'pending',
+          note: null,
+        }));
+        run = await db.contentDraft.create({
+          data: {
+            bookVersionId: ids.en,
+            kind: 'faq_write',
+            status: 'building',
+            language: 'en',
+            operationId: op.id,
+            data: { step: 1, steps, candidates: [], dropped: [], written: null, costUsd: '0' },
+          },
+        });
+
+        const patched = await auth(http().patch(`/admin/faq-items/${draft.id}`), 'cm')
+          .send({ answer: 'Edited.' })
+          .expect(409);
+        expect(patched.body).toMatchObject({ code: 'SEO_FAQ_RUN_BUILDING' });
+        const marked = await auth(http().post(`/admin/faq-items/${draft.id}/read`)).expect(409);
+        expect(marked.body).toMatchObject({ code: 'SEO_FAQ_RUN_BUILDING' });
+        expect(await db.faqItem.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({
+          answer: 'Answer 0.',
+          status: 'draft',
+        });
+        await auth(http().patch(`/admin/faq-items/${read.id}`))
+          .send({ answer: 'Read edited.' })
+          .expect(200);
+        const editorDraft = await db.faqItem.create({
+          data: {
+            bookVersionId: ids.en,
+            position: 2,
+            question: 'Editor draft?',
+            answer: 'Draft.',
+            isSpoiler: false,
+            status: 'draft',
+            origin: 'editor',
+            keywordIds: [],
+          },
+        });
+        await auth(http().patch(`/admin/faq-items/${editorDraft.id}`), 'cm')
+          .send({ answer: 'Editor edited.' })
+          .expect(200);
+
+        await db.contentDraft.update({
+          where: { id: run.id },
+          data: { data: { step: 4, steps, candidates: [], dropped: [], written: 0, costUsd: '0' } },
+        });
+        await auth(http().patch(`/admin/faq-items/${draft.id}`))
+          .send({ answer: 'Edited.' })
+          .expect(200);
+        await auth(http().post(`/admin/faq-items/${draft.id}/read`)).expect(200);
+      } finally {
+        // Общая база e2e: строящийся ход и живая операция не остаются другим спекам.
+        if (run) {
+          await db.contentDraft.update({ where: { id: run.id }, data: { status: 'discarded' } });
+        }
+        if (op) {
+          await db.llmOperation.update({ where: { id: op.id }, data: { status: 'cancelled' } });
+        }
+      }
+    });
+
     it('draft pair -> read -> in editorialFaq; DELETE of the read pair -> gone from it', async () => {
       const { slug, ids } = await book([{ language: Language.en, published: true }]);
       const draft = await pair(ids.en, 0, { status: 'draft', question: 'Why the sofa?' });

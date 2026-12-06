@@ -19064,6 +19064,13 @@ export interface operations {
         };
         content?: never;
       };
+      /** @description SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
     };
   };
   BookFaqController_markRead: {
@@ -19087,6 +19094,13 @@ export interface operations {
       };
       /** @description No such FAQ item */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item */
+      409: {
         headers: {
           [name: string]: unknown;
         };

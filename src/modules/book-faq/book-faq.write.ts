@@ -3,6 +3,15 @@ import { FAQ_ITEM_ORDER, FAQ_ITEMS_MAX } from '../../shared/constants/faq';
 
 type Tx = Prisma.TransactionClient;
 
+/**
+ * Пары, которые заменяет шаг записи хода `faq_write` (Q2): черновики модели. Одно условие на запись
+ * (`writeLlmDrafts`) и на отказ их правки во время хода (`BookFaqService`, F09-7b круг 3).
+ */
+export const LLM_DRAFT = { origin: 'llm', status: 'draft' } as const satisfies Pick<
+  Prisma.FaqItemWhereInput,
+  'origin' | 'status'
+>;
+
 /** Пара хода `faq_write` к записи черновиком. */
 export interface FaqDraftInput {
   question: string;
@@ -92,7 +101,7 @@ export async function writeLlmDrafts(
   bookVersionId: string,
   pairs: readonly FaqDraftInput[],
 ): Promise<FaqDraftWriteResult> {
-  await tx.faqItem.deleteMany({ where: { bookVersionId, origin: 'llm', status: 'draft' } });
+  await tx.faqItem.deleteMany({ where: { bookVersionId, ...LLM_DRAFT } });
   await compactFaqPositions(tx, bookVersionId);
   const tail = await faqTail(tx, bookVersionId);
   const own = await ownFaqKeywordIds(

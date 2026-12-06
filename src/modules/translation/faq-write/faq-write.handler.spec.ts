@@ -19,6 +19,7 @@ import {
   FAQ_LIMIT_FULL_NOTE,
   FAQ_NONE_PASSED_NOTE,
   readFaqWriteData,
+  withFaqStepDone,
   type FaqCandidate,
   type FaqWriteData,
 } from './faq-write.data';
@@ -481,6 +482,49 @@ describe('FaqWriteHandler (F09-7a)', () => {
         ['Q2', 3, 'draft', 'llm'],
       ]);
       expect(t.saved()).toMatchObject({ written: 2, step: 4 });
+      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledWith('v1');
+      expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
+    });
+
+    // Код-ревью F09-7b круг 6: вторая попытка задачи save (аренда истекла) после записи первой не
+    // пишет пары заново - иначе стёрла бы правку редактора, разрешённую после записи (круг 4).
+    it('save already done by another attempt: no pairs rewritten, the run is finished', async () => {
+      const t = setup(atStep(3, [candidate(1)]), existing);
+      const done = withFaqStepDone(atStep(3, [candidate(1)]), 'save', 'done', { written: 1 });
+      (t.db.contentDraft.findUnique as jest.Mock)
+        .mockImplementationOnce(() =>
+          Promise.resolve({
+            id: 'd1',
+            kind: 'faq_write',
+            status: 'building',
+            operationId: 'op-1',
+            bookVersionId: 'v1',
+            language: 'ru',
+            data: atStep(3, [candidate(1)]),
+          }),
+        )
+        .mockImplementation(() => Promise.resolve({ data: done }));
+      await t.run();
+      expect(t.db.faqItem.deleteMany).not.toHaveBeenCalled();
+      expect(t.db.faqItem.createMany).not.toHaveBeenCalled();
+      expect(t.table.items.map((r) => r.id)).toEqual(['r1', 'e1', 'l1']);
+      expect(t.db.contentDraft.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ data: expect.anything() }) }),
+      );
+      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledTimes(1);
+      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledWith('v1');
+      expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
+    });
+
+    it('a run read already past save: coverage recounted once, the run finished, no pairs written', async () => {
+      const t = setup(
+        withFaqStepDone(atStep(3, [candidate(1)]), 'save', 'done', { written: 1 }),
+        existing,
+      );
+      await t.run();
+      expect(t.db.$transaction).not.toHaveBeenCalled();
+      expect(t.db.faqItem.deleteMany).not.toHaveBeenCalled();
+      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledTimes(1);
       expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledWith('v1');
       expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
     });

@@ -167,6 +167,14 @@ export const faqWriteDataJson = (data: FaqWriteData): Prisma.InputJsonValue =>
 /** Имя шага по номеру; номер вне хода — `null`. */
 export const faqStepName = (step: number): FaqStepName | null => FAQ_STEPS[step - 1] ?? null;
 
+/**
+ * Шаг записи (`save`) хода ещё впереди: строящийся ход заменит черновики модели версии. Пройден —
+ * ход только закрывается (`finishRun`) или стоит на паузе после записи, заменять ему нечего.
+ * Данные не по форме читаются как начало хода — запись впереди.
+ */
+export const faqSaveAhead = (raw: unknown): boolean =>
+  readFaqWriteData(raw).step <= FAQ_STEPS.indexOf('save') + 1;
+
 /** Шаг `name` закрыт; следующий — по порядку. */
 export function withFaqStepDone(
   data: FaqWriteData,

@@ -7,9 +7,17 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SeoUsageService } from '../seo-core/seo-usage.service';
-import { FAQ_ITEM_ORDER, FAQ_ITEMS_MAX } from '../../shared/constants/faq';
+import { FAQ_ITEM_ORDER, FAQ_ITEMS_MAX, SEO_FAQ_RUN_BUILDING } from '../../shared/constants/faq';
+import { codedConflict } from '../../shared/errors/coded-conflict';
 import { BOOK_FAQ_TX_OPTIONS, lockBookFaq } from './book-faq.lock';
-import { compactFaqPositions, faqTail, ownFaqKeywordIds, renumberFaqItems } from './book-faq.write';
+import { faqSaveAhead } from '../translation/faq-write/faq-write.data';
+import {
+  compactFaqPositions,
+  faqTail,
+  LLM_DRAFT,
+  ownFaqKeywordIds,
+  renumberFaqItems,
+} from './book-faq.write';
 import type { BookFaqItemResponseDto } from './dto/book-faq-item-response.dto';
 import type { CreateBookFaqItemDto } from './dto/create-book-faq-item.dto';
 import type { ReorderBookFaqDto } from './dto/reorder-book-faq.dto';
@@ -80,6 +88,7 @@ export class BookFaqService {
     const updated = await this.write(item.bookVersionId, async (tx) => {
       // Пару могли удалить, пока ждали замок.
       const current = await this.findItem(tx, id);
+      await this.ensureNotReplacedByRun(tx, item.bookVersionId, current);
       const keywordIds =
         dto.keywordIds === undefined
           ? undefined
@@ -136,7 +145,8 @@ export class BookFaqService {
     const item = await this.findItem(this.prisma, id);
     if (item.status === 'read') return this.one(id);
     const updated = await this.write(item.bookVersionId, async (tx) => {
-      await this.findItem(tx, id);
+      const current = await this.findItem(tx, id);
+      await this.ensureNotReplacedByRun(tx, item.bookVersionId, current);
       return tx.faqItem.update({
         where: { id },
         data: { status: 'read' },
@@ -199,6 +209,34 @@ export class BookFaqService {
     });
   }
 
+  /**
+   * Черновую пару модели заменит шаг записи строящегося хода `faq_write` (`book-faq.write.ts`):
+   * её правка и отметка «прочитано» — 409 `SEO_FAQ_RUN_BUILDING`, а не молчаливая потеря (решение
+   * арбитра `F09 | F09-7b` круг 3). Отказ — только пока шаг записи хода впереди: ход, стоящий после
+   * записи (пауза до `finishRun`), пары уже не заменит. Проверка — в транзакции под замком пар
+   * версии: шаг записи берёт тот же замок и отмечает себя пройденным в той же транзакции. Ручные
+   * и прочитанные пары ход не трогает — для них отказа нет.
+   */
+  private async ensureNotReplacedByRun(
+    tx: Tx,
+    bookVersionId: string,
+    item: { origin: 'llm' | 'editor'; status: 'draft' | 'read' },
+  ): Promise<void> {
+    if (item.origin !== LLM_DRAFT.origin || item.status !== LLM_DRAFT.status) return;
+    // Строящийся ход у версии один (частичный уникальный индекс `ContentDraft_building_key`).
+    const run = await tx.contentDraft.findFirst({
+      where: { bookVersionId, kind: 'faq_write', status: 'building' },
+      select: { data: true },
+    });
+    // Ход на паузе до записи тоже отказывает: после «Continue» запись заменит пары (круг 6).
+    if (run && faqSaveAhead(run.data)) {
+      throw codedConflict(
+        SEO_FAQ_RUN_BUILDING,
+        'A «Write FAQ» run of the version (running or paused before its save step) replaces the model draft items: finish or discard it first',
+      );
+    }
+  }
+
   private async one(id: string): Promise<BookFaqItemResponseDto> {
     const item = await this.prisma.faqItem.findUnique({ where: { id }, select: FAQ_ITEM_SELECT });
     if (!item) throw new NotFoundException('FAQ item not found');
@@ -208,10 +246,15 @@ export class BookFaqService {
   private async findItem(
     db: Pick<Tx, 'faqItem'>,
     id: string,
-  ): Promise<{ bookVersionId: string; status: 'draft' | 'read'; keywordIds: string[] }> {
+  ): Promise<{
+    bookVersionId: string;
+    status: 'draft' | 'read';
+    origin: 'llm' | 'editor';
+    keywordIds: string[];
+  }> {
     const item = await db.faqItem.findUnique({
       where: { id },
-      select: { bookVersionId: true, status: true, keywordIds: true },
+      select: { bookVersionId: true, status: true, origin: true, keywordIds: true },
     });
     if (!item) throw new NotFoundException('FAQ item not found');
     return item;

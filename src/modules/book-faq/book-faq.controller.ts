@@ -28,7 +28,7 @@ import { Role, Roles } from '../../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { BookFaqService } from './book-faq.service';
-import { FAQ_ITEMS_MAX } from '../../shared/constants/faq';
+import { FAQ_ITEMS_MAX, SEO_FAQ_RUN_BUILDING } from '../../shared/constants/faq';
 import { BookFaqItemResponseDto } from './dto/book-faq-item-response.dto';
 import { CreateBookFaqItemDto } from './dto/create-book-faq-item.dto';
 import { ReorderBookFaqDto } from './dto/reorder-book-faq.dto';
@@ -91,6 +91,9 @@ export class BookFaqController {
   @ApiOkResponse({ type: BookFaqItemResponseDto })
   @ApiBadRequestResponse({ description: 'keywordIds outside the main_faq section of the version' })
   @ApiNotFoundResponse({ description: 'No such FAQ item' })
+  @ApiConflictResponse({
+    description: `${SEO_FAQ_RUN_BUILDING}: a «Write FAQ» run of the version will replace this model draft item`,
+  })
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateBookFaqItemDto,
@@ -114,6 +117,9 @@ export class BookFaqController {
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ type: BookFaqItemResponseDto })
   @ApiNotFoundResponse({ description: 'No such FAQ item' })
+  @ApiConflictResponse({
+    description: `${SEO_FAQ_RUN_BUILDING}: a «Write FAQ» run of the version will replace this model draft item`,
+  })
   markRead(@Param('id', new ParseUUIDPipe()) id: string): Promise<BookFaqItemResponseDto> {
     return this.faq.markRead(id);
   }

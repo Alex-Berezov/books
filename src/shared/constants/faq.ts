@@ -19,5 +19,12 @@ export const FAQ_ITEM_ORDER: Prisma.FaqItemOrderByWithRelationInput[] = [
   { id: 'asc' },
 ];
 
+/**
+ * Отказ правки и отметки «прочитано» черновой пары модели (`llm` + `draft`), пока ход `faq_write`
+ * версии строится: его шаг записи заменит такие пары, и правка пропала бы молча (решение арбитра
+ * `F09 | F09-7b` круг 3).
+ */
+export const SEO_FAQ_RUN_BUILDING = 'SEO_FAQ_RUN_BUILDING';
+
 /** Наружу (обзор книги, покрытие `main_faq`) выходят только пары, отмеченные редактором «прочитано». */
 export const FAQ_PUBLIC_STATUS = 'read' satisfies FaqItemStatus;
