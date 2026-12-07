@@ -3,7 +3,7 @@ import { ApiProperty } from '@nestjs/swagger';
 /**
  * Полная форма главы, как её возвращает `ChapterService` — методы сервиса читают
  * `prisma.chapter` без `select`, то есть отдают все колонки модели `Chapter`
- * (`prisma/schema.prisma`). У модели нет `updatedAt` — только `createdAt`.
+ * (`prisma/schema.prisma`). `updatedAt` админка шлёт в `expectedUpdatedAt`.
  */
 export class ChapterResponseDto {
   @ApiProperty({ type: String })
@@ -23,4 +23,7 @@ export class ChapterResponseDto {
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt!: Date;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  updatedAt!: Date;
 }

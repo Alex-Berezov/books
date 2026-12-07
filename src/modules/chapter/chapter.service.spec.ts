@@ -443,6 +443,54 @@ describe('ChapterService', () => {
     expect(res.number).toBe(2);
   });
 
+  /** LEGACY-501: сверка `expectedUpdatedAt` с главой под замком. */
+  describe('update: expectedUpdatedAt', () => {
+    const seen = '2026-12-08T10:00:00.000Z';
+    const stored = (updatedAt: string) => ({
+      id: 'c1',
+      bookVersionId: 'v1',
+      number: 1,
+      content: 'a',
+      updatedAt: new Date(updatedAt),
+    });
+    const findUnique = () => prisma.chapter.findUnique as jest.Mock;
+
+    it('главу изменили после чтения до замка — 409 RECORD_CHANGED, записи нет', async () => {
+      findUnique()
+        .mockResolvedValueOnce(stored(seen))
+        .mockResolvedValueOnce(stored('2026-12-08T10:00:00.001Z'));
+      await expect(
+        service.update('c1', { title: 'T', expectedUpdatedAt: seen }),
+      ).rejects.toMatchObject({ status: 409, response: { code: 'RECORD_CHANGED' } });
+      expect(prisma.chapter.update).not.toHaveBeenCalled();
+    });
+
+    it('совпало — запись идёт, поле сверки в неё не попадает', async () => {
+      findUnique().mockResolvedValue(stored(seen));
+      (prisma.chapter.update as jest.Mock).mockResolvedValue({ id: 'c1' });
+      await service.update('c1', { title: 'T', expectedUpdatedAt: seen });
+      expect((prisma.chapter.update as jest.Mock).mock.calls).toEqual([
+        [{ where: { id: 'c1' }, data: { title: 'T' } }],
+      ]);
+    });
+
+    it('главу перенумеровали, её прежний номер занят — 409, а не «номер занят»', async () => {
+      findUnique().mockResolvedValue({ ...stored('2026-12-08T11:00:00.000Z'), number: 5 });
+      (prisma.chapter.findFirst as jest.Mock).mockResolvedValue({ id: 'c2' });
+      await expect(
+        service.update('c1', { number: 1, expectedUpdatedAt: seen }),
+      ).rejects.toMatchObject({ status: 409, response: { code: 'RECORD_CHANGED' } });
+    });
+
+    it('глава пропала до замка — 404', async () => {
+      findUnique().mockResolvedValueOnce(stored(seen)).mockResolvedValueOnce(null);
+      await expect(
+        service.update('c1', { title: 'T', expectedUpdatedAt: seen }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.chapter.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('removes chapter', async () => {
     (prisma.chapter.findUnique as jest.Mock).mockResolvedValue({ id: 'c1' });
     (prisma.chapter.delete as jest.Mock).mockResolvedValue({ id: 'c1' });

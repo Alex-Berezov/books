@@ -119,7 +119,9 @@ export class ChapterController {
   }
 
   @Patch('chapters/:id')
-  @ApiOperation({ summary: 'Update chapter by id' })
+  @ApiOperation({
+    summary: 'Update chapter by id; 409 RECORD_CHANGED when expectedUpdatedAt is stale',
+  })
   @ApiOkResponse({ type: ChapterResponseDto })
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)

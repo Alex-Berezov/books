@@ -146,8 +146,8 @@ interface ChapterCheck {
   known: Map<number, boolean>;
   verbatim: Map<string, boolean>;
   /**
-   * Отпечаток текста прочитанной главы (`md5` базы). У `Chapter` нет `updatedAt`, поэтому правку
-   * главы между проверкой и записью видно по отпечатку (`revalidateChapters`).
+   * Отпечаток текста прочитанной главы (`md5` базы): по нему видно правку текста между
+   * проверкой и записью (`revalidateChapters`). `Chapter.updatedAt` меняется и без правки текста.
    */
   digest: Map<number, string>;
 }

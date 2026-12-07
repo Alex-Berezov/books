@@ -4063,7 +4063,7 @@ export interface paths {
     delete: operations['ChapterController_remove'];
     options?: never;
     head?: never;
-    /** Update chapter by id */
+    /** Update chapter by id; 409 RECORD_CHANGED when expectedUpdatedAt is stale */
     patch: operations['ChapterController_update'];
     trace?: never;
   };
@@ -8711,6 +8711,8 @@ export interface components {
       id: string;
       number: number;
       title: string;
+      /** Format: date-time */
+      updatedAt: string;
     };
     ChapterTitleDto: {
       number: number;
@@ -16787,6 +16789,11 @@ export interface components {
     UpdateChapterDto: {
       /** @description Chapter content */
       content?: string;
+      /**
+       * Format: date-time
+       * @description updatedAt of the chapter the editor opened; the chapter changed since - 409 RECORD_CHANGED
+       */
+      expectedUpdatedAt?: string;
       /**
        * @description Chapter order number
        * @example 2

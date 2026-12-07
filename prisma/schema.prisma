@@ -559,6 +559,8 @@ model Chapter {
   title         String
   content       String
   createdAt     DateTime    @default(now())
+  /// Сверка ручной правки (`expectedUpdatedAt`, LEGACY-501); в sitemap и публичных страницах не используется.
+  updatedAt     DateTime    @default(now()) @updatedAt
   bookVersion   BookVersion @relation(fields: [bookVersionId], references: [id], onDelete: Cascade)
   comments      Comment[]
   /// Главы перевода, записанные в эту главу (F05-6).

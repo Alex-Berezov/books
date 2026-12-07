@@ -10188,6 +10188,10 @@
           },
           "title": {
             "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
@@ -10196,7 +10200,8 @@
           "number",
           "title",
           "content",
-          "createdAt"
+          "createdAt",
+          "updatedAt"
         ],
         "type": "object"
       },
@@ -33388,6 +33393,11 @@
             "description": "Chapter content",
             "type": "string"
           },
+          "expectedUpdatedAt": {
+            "description": "updatedAt of the chapter the editor opened; the chapter changed since - 409 RECORD_CHANGED",
+            "format": "date-time",
+            "type": "string"
+          },
           "number": {
             "description": "Chapter order number",
             "example": 2,
@@ -51885,7 +51895,7 @@
             "bearer": []
           }
         ],
-        "summary": "Update chapter by id",
+        "summary": "Update chapter by id; 409 RECORD_CHANGED when expectedUpdatedAt is stale",
         "tags": [
           "chapters"
         ]

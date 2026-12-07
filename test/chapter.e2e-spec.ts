@@ -97,6 +97,35 @@ describe('Chapters e2e', () => {
       .expect(403);
   });
 
+  it('a save over a chapter changed meanwhile is refused and writes nothing (LEGACY-501)', async () => {
+    const created = await request(http())
+      .post(`/versions/${versionId}/chapters`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .send({ number: 50, title: 'Ch50', content: 'Opened' })
+      .expect(201);
+    const id = created.body.id as string;
+    const opened = created.body.updatedAt as string;
+    const patch = (body: object) =>
+      request(http())
+        .patch(`/chapters/${id}`)
+        .set('Authorization', `Bearer ${adminAccess}`)
+        .send(body);
+
+    // No field - no check: a tab with the previous bundle keeps saving.
+    const other = await patch({ content: 'By another editor' }).expect(200);
+    expect(other.body.updatedAt).not.toBe(opened);
+
+    const refused = await patch({ content: 'Mine', expectedUpdatedAt: opened }).expect(409);
+    expect(refused.body.code).toBe('RECORD_CHANGED');
+    const row = await prisma.chapter.findUniqueOrThrow({ where: { id } });
+    expect(row.content).toBe('By another editor');
+
+    await patch({ content: 'Mine', expectedUpdatedAt: other.body.updatedAt as string }).expect(200);
+    await patch({ content: 'Mine', expectedUpdatedAt: 'yesterday' }).expect(400);
+    await patch({ content: 'Mine', expectedUpdatedAt: null }).expect(400);
+    await prisma.chapter.delete({ where: { id } });
+  });
+
   it('admin can create/list/get/update/delete chapter and pagination works', async () => {
     // Create
     const created = await request(http())

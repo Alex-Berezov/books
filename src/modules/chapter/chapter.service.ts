@@ -8,6 +8,7 @@ import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service'
 import { Prisma, AdminAuditAction, AdminAuditTargetType, type Chapter } from '@prisma/client';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
 import { GeoBlockScope } from '../geo-block/dto/geo-block.dto';
+import { assertRowAsExpected } from '../../shared/dto/expected-row.util';
 import { markWorldMentionsDirty } from '../book-world/world-mentions-queue';
 import {
   paginated,
@@ -17,6 +18,8 @@ import {
 
 // Предохранитель списка названий глав: глав в версии на порядки меньше.
 const CHAPTER_TITLES_MAX = 5_000;
+
+const CHAPTER_CHANGED = 'The chapter was changed after it was opened';
 
 /** Запись главы внутри `rewriteLocked`: все обращения - через транзакцию под замком прав. */
 export interface LockedChapterWriter {
@@ -254,9 +257,15 @@ export class ChapterService {
     return chapter;
   }
 
-  async update(id: string, dto: UpdateChapterDto) {
+  /**
+   * `expectedUpdatedAt` — `updatedAt`, который видел редактор; главу успели изменить — 409
+   * `RECORD_CHANGED`, ничего не записано (LEGACY-501). Сверка — под замком, в запись поле не идёт.
+   */
+  async update(id: string, { expectedUpdatedAt, ...dto }: UpdateChapterDto) {
     const chapter = await this.prisma.chapter.findUnique({ where: { id } });
     if (!chapter) throw new NotFoundException('Chapter not found');
+    // До проверки номера: иначе перенумерованная соседом глава ответит «номер занят», а не 409.
+    assertRowAsExpected(chapter, { expectedUpdatedAt }, CHAPTER_CHANGED);
 
     if (dto.number !== undefined && dto.number !== chapter.number) {
       const dup = await this.prisma.chapter.findFirst({
@@ -272,13 +281,18 @@ export class ChapterService {
         // Текст и номер главы — вход подсчёта присутствия мира книги (F08-2); правка одного
         // названия пересчёта не ставит и главу не перечитывает (решение арбитра `F08 | F08-2` R4).
         // Сравнение — с главой, перечитанной под замком: чтение до него не видит правку соседа.
+        // Со сверкой `expectedUpdatedAt` глава перечитывается всегда, и при одном названии.
         const before =
-          dto.content !== undefined || dto.number !== undefined
+          dto.content !== undefined || dto.number !== undefined || expectedUpdatedAt !== undefined
             ? await tx.chapter.findUnique({
                 where: { id },
-                select: { content: true, number: true },
+                select: { content: true, number: true, updatedAt: true },
               })
             : null;
+        if (expectedUpdatedAt !== undefined) {
+          if (!before) throw new NotFoundException('Chapter not found');
+          assertRowAsExpected(before, { expectedUpdatedAt }, CHAPTER_CHANGED);
+        }
         const result = await tx.chapter.update({ where: { id }, data: dto });
         const needsRecount =
           (dto.content !== undefined && dto.content !== before?.content) ||
