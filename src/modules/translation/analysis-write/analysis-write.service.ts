@@ -22,8 +22,15 @@ import { allChapters } from '../chapter-pages';
 import {
   DRAFT_DOSSIER_MISSING,
   DRAFT_LIMIT_FACTOR,
+  AUTO_TEXT_READ_REQUIRED,
   DRAFT_LIMIT_TOO_LOW,
 } from '../content-draft/content-draft.constants';
+import { AUTO_TEXT_NOT_READ_CODE } from '../../book-version/publication-gate.constants';
+import {
+  AcceptAllConfirm,
+  AcceptConfirm,
+  shownProposals,
+} from '../content-draft/auto-text-landing';
 import { ContentDraftService, contextLimits } from '../content-draft/content-draft.service';
 import { withChapterText } from '../content-draft/content-draft.text';
 import { DOSSIER_TOO_LONG } from '../dossier/dossier.constants';
@@ -330,13 +337,13 @@ export class AnalysisWriteService {
   }
 
   /** «Accept» предложения: в блок, если блок не меняли после предложения (`tech.md` §5). */
-  async accept(id: string, index: number, expectedPrint?: string): Promise<AnalysisWriteDto> {
+  async accept(id: string, index: number, confirm: AcceptConfirm = {}): Promise<AnalysisWriteDto> {
     const row = await this.row(id);
     const item = this.itemOf(row, readAnalysisData(row.data), index);
     if (item.regen) {
       throw llmTaskConflict(ANALYSIS_REGEN_IN_PROGRESS, 'This block is being regenerated');
     }
-    await this.fields.accept(row, index, expectedPrint);
+    await this.fields.accept(row, index, confirm);
     return this.get(id);
   }
 
@@ -369,8 +376,11 @@ export class AnalysisWriteService {
    * обрывает его только 409 хода (ход больше не `ready`) и прочие отказы - с тем, что уже записано
    * (`acceptedIndexes`). Пропущенные пункты с кодом своего 409 уходят в ответ (`skipped`, решение
    * арбитра `F07 | F07-3`, п.7): иначе вкладка не знает, почему пункт остался предложением.
+   * `confirm.items` (`T196`): принимаются только показанные предложения - связи, рождённые в этом
+   * проходе, редактор не видел, они остаются. 409 о подтверждении и отметке «прочитано» - про
+   * версию, а не про пункт: проход обрывается.
    */
-  async acceptAll(id: string): Promise<AnalysisAcceptAllDto> {
+  async acceptAll(id: string, confirm: AcceptAllConfirm = {}): Promise<AnalysisAcceptAllDto> {
     const row = await this.row(id);
     if (row.status !== 'ready') {
       throw llmTaskConflict(ANALYSIS_WRITE_NOT_READY, 'The analysis run is not ready');
@@ -379,7 +389,7 @@ export class AnalysisWriteService {
     const reasons: AnalysisAcceptAllSkippedDto[] = [];
     let wrote = false;
     try {
-      await this.acceptEach(id, row, skipped, reasons, () => (wrote = true));
+      await this.acceptEach(id, row, confirm, skipped, reasons, () => (wrote = true));
     } finally {
       // Сводка хода и пересчёт ядра - один раз на проход, и при обрыве - по уже записанному.
       if (wrote) await this.fields.noteSeo(row, analysisReadyGate);
@@ -391,10 +401,12 @@ export class AnalysisWriteService {
   private async acceptEach(
     id: string,
     row: ContentDraft,
+    confirm: AcceptAllConfirm,
     skipped: Set<number>,
     reasons: AnalysisAcceptAllSkippedDto[],
     onWrite: () => void,
   ): Promise<void> {
+    const shown = shownProposals(confirm);
     await acceptInTurn(
       async (accepted) => {
         const next = readAnalysisData((await this.row(id)).data)
@@ -403,6 +415,7 @@ export class AnalysisWriteService {
             ({ item, index }) =>
               item.outcome === 'proposed' &&
               !item.regen &&
+              shown.has(index) &&
               !accepted.includes(index) &&
               !skipped.has(index),
           )
@@ -411,7 +424,7 @@ export class AnalysisWriteService {
       },
       async (index) => {
         try {
-          await this.fields.accept(row, index, undefined, false);
+          await this.fields.accept(row, index, shown.of(index), false);
           onWrite();
           return true;
         } catch (error) {
@@ -423,8 +436,11 @@ export class AnalysisWriteService {
               skipped: reasons,
             });
           }
-          skipped.add(index);
           const code = httpCode(error);
+          if (code === AUTO_TEXT_READ_REQUIRED || code === AUTO_TEXT_NOT_READ_CODE) {
+            throw llmTaskConflict(code, error.message, { skipped: reasons });
+          }
+          skipped.add(index);
           const known = ACCEPT_ALL_SKIP_CODES.find((c) => c === code);
           // Пункт уже не предложение (его принял другой запрос) - причины показывать нечего;
           // иной 409 пункта - не из закрытого списка причин: в журнал, чтобы не потерять молча.

@@ -7,6 +7,7 @@ import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { ContentDraftService } from '../content-draft/content-draft.service';
 import { PREVIOUS_BATCH } from '../draft-quality/run-regen';
+import { proposalPrint, readWriteData } from './summary-write.data';
 import { SummaryWriteFields } from './summary-write.fields';
 import { SummaryWriteHandler } from './summary-write.handler';
 import { SummaryWriteService } from './summary-write.service';
@@ -24,6 +25,10 @@ const proposed = (number: number) => ({
   verdict: 'ok',
   regen: null,
 });
+
+/** Отпечаток раздела так, как его видит сервис, - после чтения данных хода. */
+const printOf = (number: number) =>
+  proposalPrint(readWriteData({ items: [proposed(number)] }).items[0]);
 
 function setup() {
   const row = {
@@ -48,7 +53,7 @@ function setup() {
     fields as unknown as SummaryWriteFields,
     {} as SummaryWriteHandler,
   );
-  return { service, fields };
+  return { service, fields, row };
 }
 
 async function refusal(service: SummaryWriteService): Promise<Record<string, unknown>> {
@@ -90,6 +95,7 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
       expect.objectContaining({ id: 'd1' }),
       0,
       false,
+      {},
       false,
     );
     expect(fields.accept).toHaveBeenNthCalledWith(
@@ -97,6 +103,7 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
       expect.objectContaining({ id: 'd1' }),
       1,
       false,
+      {},
       false,
     );
     expect(fields.noteSeo).toHaveBeenCalledTimes(1);
@@ -108,6 +115,53 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
     expect(fields.noteSeo.mock.invocationCallOrder[0]).toBeGreaterThan(
       fields.accept.mock.invocationCallOrder[1],
     );
+  });
+
+  it('список показанных: принимается только он, с отпечатком и читателем (T196)', async () => {
+    const { service, fields } = setup();
+    jest.spyOn(service, 'get').mockResolvedValue({} as never);
+    const print = printOf(2);
+    await service.acceptAll('d1', { items: [{ index: 1, print }], readerId: 'u1' });
+    expect(fields.accept).toHaveBeenCalledTimes(1);
+    expect(fields.accept).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1' }),
+      1,
+      false,
+      { expectedPrint: print, readerId: 'u1' },
+      false,
+    );
+  });
+
+  it('устаревший отпечаток в конце списка - 409 до первой записи (T196)', async () => {
+    const { service, fields } = setup();
+    const items = [
+      { index: 0, print: printOf(1) },
+      { index: 1, print: 'stale' },
+    ];
+    await expect(service.acceptAll('d1', { items, readerId: 'u1' })).rejects.toMatchObject({
+      response: { code: 'SUMMARY_PROPOSAL_CHANGED' },
+    });
+    expect(fields.accept).not.toHaveBeenCalled();
+  });
+
+  it('ждущий раздел вне списка не решается, смена глав - только по списку; чужой отпечаток - 409 до записи (T196)', async () => {
+    const { service, fields, row } = setup();
+    jest.spyOn(service, 'get').mockResolvedValue({} as never);
+    row.data.items[0].outcome = 'waiting';
+    await service.acceptAll('d1', { items: [{ index: 1, print: printOf(2) }], readerId: 'u1' });
+    expect(fields.settle).not.toHaveBeenCalled();
+    const [[, , shown]] = fields.chapterChanges.mock.calls as [
+      [unknown, unknown, (i: number) => boolean],
+    ];
+    expect([shown(0), shown(1)]).toEqual([false, true]);
+    const changed = { response: { code: 'SUMMARY_PROPOSAL_CHANGED' } };
+    await expect(
+      service.acceptAll('d1', { items: [{ index: 0, print: 'stale' }] }),
+    ).rejects.toMatchObject(changed);
+    await expect(service.accept('d1', 0, false, { expectedPrint: 'stale' })).rejects.toMatchObject(
+      changed,
+    );
+    expect(fields.settle).not.toHaveBeenCalled();
   });
 
   it('отказ после принятого - учёт всё равно один раз: принятый текст уже в поле', async () => {

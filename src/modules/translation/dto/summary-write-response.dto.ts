@@ -124,6 +124,13 @@ export class SummaryWriteItemDto {
   @ApiProperty({ type: String, description: 'Rich HTML of the text; empty when it failed' })
   html!: string;
 
+  @ApiProperty({
+    type: String,
+    description:
+      'Print of the text (title, text, reader chapter): expectedPrint of accept, print of accept-all',
+  })
+  print!: string;
+
   @ApiProperty({ type: Number, enum: [1, 2], description: '2 - the text of the one redo' })
   attempt!: number;
 

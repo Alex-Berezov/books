@@ -28,6 +28,11 @@ import {
 } from '../content-draft/content-draft.service';
 import { htmlToParagraphs } from '../content-draft/content-draft.text';
 import {
+  AcceptAllConfirm,
+  AcceptConfirm,
+  shownProposals,
+} from '../content-draft/auto-text-landing';
+import {
   acceptInTurn,
   cancelRegens,
   discardPrevious,
@@ -57,6 +62,7 @@ import {
   emptyWriteData,
   fieldPrint,
   hasText,
+  proposalPrint,
   readWriteData,
   SummaryWriteData,
   toJson,
@@ -64,7 +70,7 @@ import {
   WriteItem,
 } from './summary-write.data';
 import { savedFull, sectionChapters } from './summary-sources';
-import { readyGate, SummaryWriteFields } from './summary-write.fields';
+import { assertSeen, readyGate, SummaryWriteFields } from './summary-write.fields';
 import { summaryWriteTaskInput, SummaryWriteHandler } from './summary-write.handler';
 import {
   briefPart,
@@ -302,7 +308,12 @@ export class SummaryWriteService {
   }
 
   /** «Accept» предложения: в поле, если поле не меняли после предложения (`tech.md` §5). */
-  async accept(id: string, index: number, confirmChapterChange: boolean): Promise<SummaryWriteDto> {
+  async accept(
+    id: string,
+    index: number,
+    confirmChapterChange: boolean,
+    confirm: AcceptConfirm = {},
+  ): Promise<SummaryWriteDto> {
     const row = await this.row(id);
     const item = this.itemOf(row, readWriteData(row.data), index);
     if (item.regen) {
@@ -311,6 +322,7 @@ export class SummaryWriteService {
     // Ждущий раздел (Р1) сначала решается: записан прямо - «Accept» исполнен; ждёт дальше - 409
     // с причиной, а не «не предложение».
     if (item.outcome === 'waiting') {
+      assertSeen(item, confirm);
       const outcome = await this.fields.settle(row, readyGate, index);
       if (outcome === 'written') return this.get(id);
       if (outcome === 'waiting') {
@@ -320,24 +332,33 @@ export class SummaryWriteService {
         );
       }
     }
-    await this.fields.accept(row, index, confirmChapterChange);
+    await this.fields.accept(row, index, confirmChapterChange, confirm);
     return this.get(id);
   }
 
   /**
    * «Accept all» (`tech.md` §5): те же правила по одному, разделы по возрастанию номера; на версии
-   * с иным делением глав - 409 `ACCEPT_ALL_CHAPTER_CHANGE` до первой записи.
+   * с иным делением глав - 409 `ACCEPT_ALL_CHAPTER_CHANGE` до первой записи. `confirm.items` -
+   * принимаются только показанные предложения, прочие остаются (`T196`).
    */
-  async acceptAll(id: string): Promise<SummaryWriteDto> {
+  async acceptAll(id: string, confirm: AcceptAllConfirm = {}): Promise<SummaryWriteDto> {
+    const shown = shownProposals(confirm);
     const row = await this.row(id);
     if (row.status !== 'ready') {
       throw llmTaskConflict(SUMMARY_WRITE_NOT_READY, 'The summary run is not ready');
     }
-    for (const [i, item] of readWriteData(row.data).items.entries()) {
+    // Отпечатки всего списка - до первой записи: устаревший текст не оставляет принятой половину
+    // пересказа (`T196`). Перегенерируемое решает её итог, не этот проход.
+    const listed = [...readWriteData(row.data).items.entries()].filter(
+      ([i, item]) =>
+        shown.has(i) && !item.regen && (item.outcome === 'waiting' || item.outcome === 'proposed'),
+    );
+    for (const [i, item] of listed) assertSeen(item, shown.of(i));
+    for (const [i, item] of listed) {
       if (item.outcome === 'waiting') await this.fields.settle(row, readyGate, i);
     }
     const data = readWriteData((await this.row(id)).data);
-    const changes = await this.fields.chapterChanges(row, data);
+    const changes = await this.fields.chapterChanges(row, data, shown.has);
     if (changes.length > 0) {
       throw llmTaskConflict(
         ACCEPT_ALL_CHAPTER_CHANGE,
@@ -346,7 +367,7 @@ export class SummaryWriteService {
     }
     const order = data.items
       .map((item, index) => ({ item, index }))
-      .filter(({ item }) => item.outcome === 'proposed' && !item.regen)
+      .filter(({ item, index }) => item.outcome === 'proposed' && !item.regen && shown.has(index))
       .sort(
         (a, b) =>
           TARGET_ORDER[a.item.target] - TARGET_ORDER[b.item.target] ||
@@ -360,7 +381,7 @@ export class SummaryWriteService {
       await acceptInTurn(
         (accepted) => order[accepted.length]?.index ?? null,
         async (index) => {
-          await this.fields.accept(row, index, false, false);
+          await this.fields.accept(row, index, false, shown.of(index), false);
           taken++;
         },
       );
@@ -600,6 +621,7 @@ function itemDto(
     title: item.title,
     readerChapter: item.readerChapter,
     html: item.verdict === 'failed' ? '' : summaryHtml(item.text),
+    print: proposalPrint(item),
     attempt: item.attempt,
     verdict: item.verdict,
     remarks: item.remarks,

@@ -18,18 +18,24 @@ import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { SUMMARY_FOUND_PAGES, summaryPages, SummaryTexts } from '../../seo-core/seo-pages';
 import { withSeoCoverage } from '../../seo-core/seo-coverage';
-import { saveNotingAutoText } from '../content-draft/auto-text-landing';
+import {
+  AcceptConfirm,
+  acceptReader,
+  saveNotingAutoText,
+} from '../content-draft/auto-text-landing';
 import { summaryHtml } from './summary-html';
 import {
   SUMMARY_CHAPTER_CHANGE,
   SUMMARY_FIELD_CHANGED,
   SUMMARY_ITEM_NOT_PROPOSED,
   SUMMARY_FULL_UNFINISHED,
+  SUMMARY_PROPOSAL_CHANGED,
   SUMMARY_REGEN_IN_PROGRESS,
   SUMMARY_WRITE_REFUSED,
 } from './summary-write.constants';
 import {
   fieldPrint,
+  proposalPrint,
   readWriteData,
   sectionPrint,
   SummaryWriteData,
@@ -505,15 +511,17 @@ export class SummaryWriteFields {
    * предложения - не совпало, 409 `SUMMARY_FIELD_CHANGED` с содержимым поля. Раздел - замена
    * раздела того же номера (нумерация не меняется; иной охват глав - только с
    * `confirmChapterChange`, иначе 409 `SUMMARY_CHAPTER_CHANGE`) или «в конец» ровно под номером
-   * плана, когда перед ним уже N-1 разделов (решение арбитра, круг 1, В1).
+   * плана, когда перед ним уже N-1 разделов (решение арбитра, круг 1, В1). Опубликованная версия -
+   * только с подтверждением «прочитано» (`acceptReader`, `T196`).
    */
   async accept(
     row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
     index: number,
     confirmChapterChange: boolean,
+    confirm: AcceptConfirm = {},
     seo = true,
   ): Promise<void> {
-    await this.acceptWrite(row, index, confirmChapterChange);
+    await this.acceptWrite(row, index, confirmChapterChange, confirm);
     // Принятый текст - в поле версии: сводка хода и отметка ядра (`F09-5`) после коммита записи.
     // «Accept all» зовёт `noteSeo` один раз после всех пунктов (`seo: false`).
     if (seo) await this.noteSeo(row, readyGate, true);
@@ -523,6 +531,7 @@ export class SummaryWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
     index: number,
     confirmChapterChange: boolean,
+    confirm: AcceptConfirm,
   ): Promise<void> {
     const gate = readyGate;
     const before = await this.read(row, gate);
@@ -530,6 +539,8 @@ export class SummaryWriteFields {
     if (!item || item.outcome !== 'proposed' || item.fieldHash === null) {
       throw llmTaskConflict(SUMMARY_ITEM_NOT_PROPOSED, 'The text is not a proposal');
     }
+    // Текст записи взят до замка, поэтому отпечаток сверяется и здесь, и под замком (`T196`).
+    if (!item.regen) assertSeen(item, confirm);
     // Под замком: то же предложение и перегенерация его не идёт (L-019).
     const proposed = (current: SummaryWriteData | undefined): SummaryWriteData => {
       const it = current?.items[index];
@@ -539,18 +550,26 @@ export class SummaryWriteFields {
       if (it.regen) {
         throw llmTaskConflict(SUMMARY_REGEN_IN_PROGRESS, 'This text is being regenerated');
       }
+      assertSeen(it, confirm);
       return current;
+    };
+    // Поля под замком строки версии и кто отмечает принятое прочитанным (`T196`).
+    let readerId: string | null = null;
+    const lockedState = async (tx: Db): Promise<FieldState> => {
+      const state = await this.state(tx, row.bookVersionId, true);
+      readerId = await acceptReader(tx, row.bookVersionId, 'summary', state.published, confirm);
+      return state;
     };
     const accepted = async (tx: Db) => {
       const current = await this.locked(tx, row.id, gate);
       if (!current) throw llmTaskConflict(SUMMARY_ITEM_NOT_PROPOSED, 'The text is not a proposal');
-      await this.save(tx, row.id, withItem(current.data, index, { outcome: 'accepted' }));
+      await this.save(tx, row.id, withItem(current.data, index, { outcome: 'accepted' }), readerId);
     };
     if (item.target === 'section') {
       const written = await this.sections.writeGuarded(row.bookVersionId, sectionContent(item), {
         decide: async (tx) => {
           const data = proposed((await this.locked(tx, row.id, gate))?.data);
-          const state = await this.state(tx, row.bookVersionId, true);
+          const state = await lockedState(tx);
           const number = item.number as number;
           const own = state.sections.find((s) => s.number === number);
           if (item.fieldMode === 'replace') {
@@ -575,7 +594,7 @@ export class SummaryWriteFields {
       {
         allow: async (tx) => {
           proposed((await this.locked(tx, row.id, gate))?.data);
-          const state = await this.state(tx, row.bookVersionId, true);
+          const state = await lockedState(tx);
           const value = fieldValue(state, target);
           if (fieldPrint(value) !== item.fieldHash) throw fieldChanged({ text: value });
           // «Очень кратко» без полного с текстом не пишется (`upsertBrief`) - своя причина, а не
@@ -595,13 +614,16 @@ export class SummaryWriteFields {
   /**
    * Иное деление у разделов-предложений замены (`tech.md` §5, В3): «Accept all» на такой версии -
    * 409 `ACCEPT_ALL_CHAPTER_CHANGE` до первой записи. Одна функция с `accept` - `chapterChanged`.
+   * `shown` - пункты, которые «Accept all» берёт (`T196`).
    */
   async chapterChanges(
     row: Pick<ContentDraft, 'bookVersionId'>,
     data: SummaryWriteData,
+    shown: (index: number) => boolean = () => true,
   ): Promise<number[]> {
     const state = await this.state(this.prisma, row.bookVersionId);
-    return data.items.flatMap((item) =>
+    return data.items.flatMap((item, index) =>
+      shown(index) &&
       item.target === 'section' &&
       item.outcome === 'proposed' &&
       item.fieldMode === 'replace' &&
@@ -623,10 +645,23 @@ export class SummaryWriteFields {
   }
 
   /** Данные хода - и время вклада модели в поля версии, если запись его означает (`T184`). */
-  private async save(tx: Db, id: string, data: SummaryWriteData): Promise<void> {
-    await saveNotingAutoText(tx, id, 'summary', data, readWriteData, async () => {
+  private async save(
+    tx: Db,
+    id: string,
+    data: SummaryWriteData,
+    readerId: string | null = null,
+  ): Promise<void> {
+    const write = async () => {
       await tx.contentDraft.update({ where: { id }, data: { data: toJson(data) } });
-    });
+    };
+    await saveNotingAutoText(tx, id, 'summary', data, readWriteData, write, readerId);
+  }
+}
+
+/** Текст тот же, что видел редактор; отпечатка в запросе нет - не сверяется (`T196`). */
+export function assertSeen(item: WriteItem, { expectedPrint }: AcceptConfirm): void {
+  if (expectedPrint !== undefined && proposalPrint(item) !== expectedPrint) {
+    throw llmTaskConflict(SUMMARY_PROPOSAL_CHANGED, 'The proposal changed: read it again');
   }
 }
 

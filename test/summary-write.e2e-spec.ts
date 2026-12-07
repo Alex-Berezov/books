@@ -291,6 +291,7 @@ describe('Summary run «Write Summary» (e2e)', () => {
     title: string | null;
     readerChapter: number | null;
     html: string;
+    print: string;
     attempt: number;
     verdict: string;
     remarks: Array<{ code: string; by: string }>;
@@ -551,21 +552,66 @@ describe('Summary run «Write Summary» (e2e)', () => {
     expect(await sectionsOf(versionId)).toHaveLength(0);
     expect(await summaryOf(versionId)).toBeNull();
 
+    // `T196`: принятый текст опубликованной версии сразу на сайте - без «прочитано» не принимается.
+    const marksOf = () =>
+      prisma.bookVersion.findUniqueOrThrow({
+        where: { id: versionId },
+        select: { summaryAutoTextAt: true, summaryReadAt: true, summaryReadById: true },
+      });
+    const accept = (item: Item, body: object) =>
+      auth(http().post(itemPath(run, item, 'accept'))).send(body);
+    const read = (item: Item) => ({ readConfirmed: true, expectedPrint: item.print });
+    const first = itemOf(run, 'section', 1);
+    for (const body of [{}, { readConfirmed: true }, { expectedPrint: first.print }]) {
+      expect((await accept(first, body).expect(409)).body.code).toBe('AUTO_TEXT_READ_REQUIRED');
+    }
+    const stale = await accept(first, { ...read(first), expectedPrint: '0'.repeat(64) }).expect(
+      409,
+    );
+    expect(stale.body.code).toBe('SUMMARY_PROPOSAL_CHANGED');
+    const allPath = `/admin/content-drafts/${run.id}/accept-all`;
+    // Без тела вовсе - как шлёт прежний фронт.
+    const bare = await auth(http().post(allPath)).expect(409);
+    expect(bare.body).toMatchObject({ code: 'AUTO_TEXT_READ_REQUIRED', acceptedIndexes: [] });
+    await auth(http().post(allPath))
+      .send({ items: [{ index: 0 }] })
+      .expect(400);
+    await auth(http().post(allPath)).send({ items: null }).expect(400);
+    expect(await sectionsOf(versionId)).toHaveLength(0);
+    expect(await marksOf()).toMatchObject({ summaryAutoTextAt: null, summaryReadAt: null });
+
     // «В конец» - строго под номером плана: раздел 3 раньше раздела 1 не принимается (В1).
-    const early = await auth(http().post(itemPath(run, itemOf(run, 'section', 3), 'accept')))
-      .send({})
-      .expect(409);
+    const third = itemOf(run, 'section', 3);
+    const early = await accept(third, read(third)).expect(409);
     expect(early.body).toMatchObject({ code: 'SUMMARY_FIELD_CHANGED', expectedNumber: 1 });
     // «Очень кратко» без полного с текстом - не «поле изменили», а своя причина (круг 2).
-    const briefFirst = await auth(http().post(itemPath(run, itemOf(run, 'brief'), 'accept')))
-      .send({})
-      .expect(409);
+    const brief = itemOf(run, 'brief');
+    const briefFirst = await accept(brief, read(brief)).expect(409);
     expect(briefFirst.body.code).toBe('SUMMARY_FULL_UNFINISHED');
-    await auth(http().post(itemPath(run, itemOf(run, 'section', 1), 'accept')))
-      .send({})
+    await accept(first, read(first)).expect(200);
+    const marks = await marksOf();
+    expect(marks.summaryAutoTextAt).not.toBeNull();
+    expect(marks.summaryReadAt).toEqual(marks.summaryAutoTextAt);
+    expect(marks.summaryReadById).not.toBeNull();
+
+    // Прежний текст модели не прочитан: подтверждение одного предложения вкладку не отмечает.
+    const second = itemOf(run, 'section', 2);
+    await auth(http().delete(`${base(versionId)}/read`)).expect(204);
+    expect((await accept(second, read(second)).expect(409)).body.code).toBe('AUTO_TEXT_NOT_READ');
+    await auth(http().post(`${base(versionId)}/read`))
+      .send({ autoTextAt: marks.summaryAutoTextAt?.toISOString() })
       .expect(200);
-    // «Accept all» - остальные по одному: разделы по номеру, затем полный и «Очень кратко».
-    const all = await auth(http().post(`/admin/content-drafts/${run.id}/accept-all`)).expect(200);
+
+    // «Accept all»: только показанные; затем остальные - разделы по номеру, полный и «Очень кратко».
+    const listOf = (items: Item[]) => ({
+      readConfirmed: true,
+      items: items.map(({ index, print }) => ({ index, print })),
+    });
+    const one = await auth(http().post(allPath))
+      .send(listOf([second]))
+      .expect(200);
+    expect((one.body.items as Item[]).filter((i) => i.outcome === 'accepted')).toHaveLength(2);
+    const all = await auth(http().post(allPath)).send(listOf(run.items)).expect(200);
     expect((all.body.items as Item[]).map((i) => i.outcome)).toEqual(Array(5).fill('accepted'));
     expect((await sectionsOf(versionId)).map((x) => [x.number, x.title])).toEqual([
       [1, 'The Road'],
@@ -573,6 +619,8 @@ describe('Summary run «Write Summary» (e2e)', () => {
       [3, 'Chapter 3'],
     ]);
     expect(await summaryOf(versionId)).toMatchObject({ hasText: true, briefHasText: true });
+    const last = await marksOf();
+    expect(last.summaryReadAt).toEqual(last.summaryAutoTextAt);
   });
 
   it('the very short of a run is built from the full of the run: with the editor full in the field both are proposals; Accept of the full, then of the very short - 200; after an editor change - 409 with the field', async () => {

@@ -313,8 +313,8 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     const { service, fields } = setup(rowOf([item('themes'), item('characters')]));
     await service.acceptAll('d1');
     expect(fields.accept).toHaveBeenCalledTimes(2);
-    expect(fields.accept).toHaveBeenNthCalledWith(1, expect.anything(), 0, undefined, false);
-    expect(fields.accept).toHaveBeenNthCalledWith(2, expect.anything(), 1, undefined, false);
+    expect(fields.accept).toHaveBeenNthCalledWith(1, expect.anything(), 0, {}, false);
+    expect(fields.accept).toHaveBeenNthCalledWith(2, expect.anything(), 1, {}, false);
     expect(fields.noteSeo).toHaveBeenCalledTimes(1);
     expect(fields.noteSeo).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'd1' }),
@@ -437,7 +437,44 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     await expect(t.service.acceptAll('d1')).rejects.toBe(boom);
   });
 
-  it.each(['ANALYSIS_WRITE_REFUSED', 'ANALYSIS_BLOCK_CHANGED', 'ANALYSIS_REGEN_IN_PROGRESS'])(
+  it('with the shown list only the listed proposals are accepted, each with its print and the reader (T196)', async () => {
+    const s = setup(rowOf([item('themes'), item('characters'), item('keyQuotes')]));
+    const items = [
+      { index: 0, print: 'a' },
+      { index: 2, print: 'c' },
+    ];
+    await s.service.acceptAll('d1', { items, readerId: 'u1' });
+    expect(s.fields.accept.mock.calls.map((call: unknown[]) => [call[1], call[2]])).toEqual([
+      [0, { expectedPrint: 'a', readerId: 'u1' }],
+      [2, { expectedPrint: 'c', readerId: 'u1' }],
+    ]);
+  });
+
+  it.each(['AUTO_TEXT_READ_REQUIRED', 'AUTO_TEXT_NOT_READ'])(
+    'a 409 %s is about the version, not the block: the pass stops and keeps the reasons (T196)',
+    async (code) => {
+      const s = setup(rowOf([item('themes'), item('characters'), item('keyQuotes')]));
+      s.fields.accept
+        .mockRejectedValueOnce(llmTaskConflict('ANALYSIS_BLOCK_CHANGED', 'changed'))
+        .mockRejectedValueOnce(llmTaskConflict(code, 'read it'));
+      const error = await s.service.acceptAll('d1').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getResponse()).toMatchObject({
+        code,
+        acceptedIndexes: [],
+        stoppedIndex: 1,
+        skipped: [{ index: 0, code: 'ANALYSIS_BLOCK_CHANGED' }],
+      });
+      expect(s.fields.accept).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    'ANALYSIS_WRITE_REFUSED',
+    'ANALYSIS_BLOCK_CHANGED',
+    'ANALYSIS_REGEN_IN_PROGRESS',
+    'ANALYSIS_PROPOSAL_CHANGED',
+  ])(
     'a 409 %s of the proposal itself skips it, the rest of the pass goes on; the answer names it in skipped (/fix 2 blocker 5, /fix 3 blocker 2; F07-3a)',
     async (code) => {
       const s = setup(rowOf([item('themes'), item('characters'), item('keyQuotes')]));
@@ -541,7 +578,7 @@ describe('AnalysisWriteService: the item routes (F07-1b)', () => {
     await service.discardItem('d1', 0);
     const row = rowOf([item('characters')]);
     expect(fields.accept).toHaveBeenCalledTimes(1);
-    expect(fields.accept).toHaveBeenCalledWith(row, 0, undefined);
+    expect(fields.accept).toHaveBeenCalledWith(row, 0, {});
     expect(fields.discardItem).toHaveBeenCalledTimes(1);
     expect(fields.discardItem).toHaveBeenCalledWith(row, 0);
     const regen = { operationId: 'op2', remark: null, pending: null, previous: null };
@@ -558,9 +595,9 @@ describe('AnalysisWriteService.accept: the print of the proposal (T174, p.2)', (
     const { service, fields } = setup(row);
     const { print } = await service.proposal('d1', 0);
     expect(print).toMatch(/^[0-9a-f]{64}$/);
-    await service.accept('d1', 0, print);
+    await service.accept('d1', 0, { expectedPrint: print });
     expect(fields.accept).toHaveBeenCalledTimes(1);
-    expect(fields.accept).toHaveBeenCalledWith(row, 0, print);
+    expect(fields.accept).toHaveBeenCalledWith(row, 0, { expectedPrint: print });
   });
 });
 

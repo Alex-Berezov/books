@@ -19,7 +19,11 @@ import { analysisPage } from '../../seo-core/seo-pages';
 import { withSeoCoverage } from '../../seo-core/seo-coverage';
 import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { analysisImportErrors } from './analysis-import';
-import { saveNotingAutoText } from '../content-draft/auto-text-landing';
+import {
+  AcceptConfirm,
+  acceptReader,
+  saveNotingAutoText,
+} from '../content-draft/auto-text-landing';
 import { codeRemark } from '../draft-quality/text-checks';
 import { blockOfPath, coreRemark } from './analysis-checks';
 import {
@@ -312,6 +316,36 @@ export function withThemeLinks(
   return linkBlock(target, value, links, themeKeys, cut) ?? value;
 }
 
+/** Связи тем, которые уже лежат в анализе, - по ключу героя и отпечатку цитаты (`T196`). */
+const storedLinks = (stored: StoredBookAnalysis): ThemeLinks => ({
+  characters: Object.fromEntries((stored.characters ?? []).map((c) => [c.key, c.themeKeys ?? []])),
+  keyQuotes: Object.fromEntries(
+    (stored.keyQuotes ?? []).map((q) => [quotePrint(q.text), q.themeKeys ?? []]),
+  ),
+});
+
+const themeKeysOf = (themes: unknown): Set<string> =>
+  new Set(((themes ?? []) as Array<{ key: string }>).map((theme) => theme.key));
+
+/**
+ * Темы, связи с которыми «Accept» героев и цитат опубликованной версии переносит с сайта: ключ
+ * темы, которую убирает ждущее предложение тем хода, не переносится - иначе анализ отбивал бы эти
+ * темы висячей ссылкой (решение арбитра 07.12.2026 `T196 | LEGACY-505`).
+ */
+function keptThemeKeys(data: AnalysisWriteData, stored: StoredBookAnalysis): Set<string> {
+  const saved = themeKeysOf(stored.themes);
+  const next = data.items.find(
+    (item) =>
+      item.target === 'themes' &&
+      !item.links &&
+      (item.outcome === 'proposed' || item.outcome === 'waiting') &&
+      Array.isArray(item.value),
+  );
+  if (!next) return saved;
+  const coming = themeKeysOf(next.value);
+  return new Set([...saved].filter((key) => coming.has(key)));
+}
+
 /**
  * Решение по ждущим блокам шага (`tech.md` §5): блок, который ход вправе писать, - в тело импорта;
  * остальное - предложение. `themeKeys` шага 3 (`tech.md` §2) вливаются в сохранённые `characters`
@@ -474,6 +508,8 @@ interface AcceptPlan {
   cut: StepFix[];
   /** Запись несёт новые `sources` (блок шага 5 из перегенерации), и ход владеет ими. */
   sourcesOwned: boolean;
+  /** Опубликованная версия: новые связи тем не вливаются в принятое, а остаются предложением (`T196`). */
+  published: boolean;
 }
 
 /**
@@ -482,7 +518,9 @@ interface AcceptPlan {
  * темам, что есть в анализе сейчас (А3); блок связей (`links`) уже собран из сохранённого.
  * Принятая тема (решение арбитра `F07 | F07-1b`, Б; `tech.md` §2:35-36) вливает свои ключи в
  * героев и цитаты, которыми ход ещё владеет, той же записью; в прочие - предложениями
- * (`applyAccept`).
+ * (`applyAccept`). Опубликованная версия (`T196`): пишется только то, что редактор видел в
+ * предложении, - новые связи тем хода в героев и цитаты не вливаются, а становятся предложением;
+ * связи, которые уже на сайте у того же героя или той же цитаты, остаются (`keptThemeKeys`).
  */
 function acceptPlan(
   data: AnalysisWriteData,
@@ -496,8 +534,8 @@ function acceptPlan(
     : withThemeLinks(
         item.target,
         item.value,
-        data.themeLinks,
-        new Set((state.stored.themes ?? []).map((theme) => theme.key)),
+        state.published ? storedLinks(state.stored) : data.themeLinks,
+        state.published ? keptThemeKeys(data, state.stored) : themeKeysOf(state.stored.themes),
         cut,
       );
   const dto = importBodyOf(item.target, value, state.stored, language) as unknown as Record<
@@ -520,6 +558,7 @@ function acceptPlan(
     linked,
     cut,
     sourcesOwned: own.adds && writable(data, 'sources', state),
+    published: state.published,
   };
 }
 
@@ -616,6 +655,7 @@ function applyAccept(
   };
   // `sources` записаны «Accept» блока шага 5 или самого `sources`: соседи сверяют записанное.
   if (plan.sourcesOwned) next = afterSourcesWrite(next, saved, index);
+  if (item.links) next = afterLinksAccept(next, item, saved);
   // Принятые темы перегенерации уже вошли в связи хода (`withRegenTaken`).
   const links = next.themeLinks;
   if (!links) return next;
@@ -624,9 +664,43 @@ function applyAccept(
   }
   if (isLinkBlock(item.target) && !plan.linked.includes(item.target)) {
     const themeKeys = new Set((saved.themes ?? []).map((theme) => theme.key));
-    next = syncLinks(next, item.target, saved, links, themeKeys, index, false);
+    // Последние связи блока редактор отбросил: «Accept» героев и цитат их заново не предлагает (`T196`).
+    const last = next.items.filter((other) => other.links && other.target === item.target).pop();
+    const create = plan.published && !item.links && last?.outcome !== 'discarded';
+    next = syncLinks(next, item.target, saved, links, themeKeys, index, create);
   }
   return next;
+}
+
+/**
+ * Принято предложение связей: блок изменил сам ход, и обычное предложение того же блока сверяется
+ * с записанным, иначе его «Accept» отбивался бы 409 до новой перегенерации. Только при том же
+ * хэше, что у принятых связей: он сверен под замком, значит, правки редактора между ними не было
+ * (решение арбитра 07.12.2026 `T196 | LEGACY-505`).
+ */
+function afterLinksAccept(
+  data: AnalysisWriteData,
+  links: AnalysisItem,
+  saved: StoredBookAnalysis,
+): AnalysisWriteData {
+  const hash = blockPrint(targetValue(saved, links.target));
+  return {
+    ...data,
+    items: data.items.map((other) => {
+      if (other.links || other.target !== links.target) return other;
+      if (other.outcome === 'proposed') {
+        return other.hash === links.hash ? { ...other, hash } : other;
+      }
+      const previous = other.regen?.previous;
+      return other.outcome === 'waiting' &&
+        other.regen &&
+        previous?.outcome === 'proposed' &&
+        !previous.links &&
+        previous.hash === links.hash
+        ? { ...other, regen: { ...other.regen, previous: { ...previous, hash } } }
+        : other;
+    }),
+  };
 }
 
 /**
@@ -855,13 +929,15 @@ export class AnalysisWriteFields {
    * не `updatedAt` анализа: ход пишет другие блоки, и это «Accept» не мешает. Не совпало - 409
    * `ANALYSIS_BLOCK_CHANGED` с текущим содержимым. Героям и цитатам вливаются `themeKeys` из связей
    * тем хода (А3). Ссылки не сошлись на слитом объекте - 409 `ANALYSIS_WRITE_REFUSED`.
+   * Опубликованная версия - только с подтверждением «прочитано» (`acceptReader`, `T196`).
    */
   async accept(
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
     index: number,
-    expectedPrint?: string,
+    confirm: AcceptConfirm = {},
     seo = true,
   ): Promise<void> {
+    const { expectedPrint } = confirm;
     const gate = analysisReadyGate;
     // Предложение уже не то, что видел редактор (`T174`, п.2): `hash` - про блок, а не про него.
     const seen = (candidate: AnalysisItem) =>
@@ -882,6 +958,7 @@ export class AnalysisWriteFields {
       const plan = acceptPlan(data, item, state, row.language);
       const dto = plan.dto;
       const again = { retry: false };
+      let readerId: string | null = null;
       try {
         const written = await this.analyses.saveGuarded(row.bookVersionId, dto, {
           allow: async (tx, before) => {
@@ -903,6 +980,7 @@ export class AnalysisWriteFields {
             // Тело зависит от прочих блоков (подполя `facts`, темы, право хода на блоки связей):
             // изменились - пересобрать.
             const published = (await this.state(tx, row.bookVersionId, true)).published;
+            readerId = await acceptReader(tx, row.bookVersionId, 'analysis', published, confirm);
             const replanned = acceptPlan(
               current,
               proposal,
@@ -918,7 +996,7 @@ export class AnalysisWriteFields {
           done: async (tx, saved) => {
             const current = await this.locked(tx, row.id, gate);
             if (!current) throw notProposed();
-            await this.save(tx, row.id, gate, applyAccept(current, index, plan, saved));
+            await this.save(tx, row.id, gate, applyAccept(current, index, plan, saved), readerId);
           },
         });
         if (written) {
@@ -1164,9 +1242,14 @@ export class AnalysisWriteFields {
   }
 
   /** Данные хода - условием своей операции и `building`: не совпало - откат транзакции. */
-  private async save(tx: Db, id: string, gate: AnalysisGate, data: AnalysisWriteData) {
-    // Вклад модели в поля версии - по прежним данным под замком анализа (`T184`).
-    await saveNotingAutoText(tx, id, 'analysis', data, readAnalysisData, async () => {
+  private async save(
+    tx: Db,
+    id: string,
+    gate: AnalysisGate,
+    data: AnalysisWriteData,
+    readerId: string | null = null,
+  ) {
+    const write = async () => {
       const { count } = await tx.contentDraft.updateMany({
         where:
           gate.status === 'building'
@@ -1175,7 +1258,9 @@ export class AnalysisWriteFields {
         data: { data: analysisDataJson(data) },
       });
       if (count !== 1) throw new AnalysisRunGone();
-    });
+    };
+    // Вклад модели в поля версии - по прежним данным под замком анализа (`T184`).
+    await saveNotingAutoText(tx, id, 'analysis', data, readAnalysisData, write, readerId);
   }
 }
 

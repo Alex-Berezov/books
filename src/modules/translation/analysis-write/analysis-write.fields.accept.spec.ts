@@ -4,6 +4,7 @@ import type {
   BookAnalysisService,
   BookAnalysisWriteGuard,
 } from '../../book-analysis/book-analysis.service';
+import { checkAnalysisRefs } from '../../book-analysis/book-analysis-refs';
 import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import type { UpdateBookAnalysisDto } from '../../book-analysis/dto/update-book-analysis.dto';
 import type { PrismaService } from '../../../prisma/prisma.service';
@@ -249,7 +250,7 @@ describe('AnalysisWriteFields.accept (F07-1b)', () => {
     it('the same proposal is accepted; without a print there is no check', async () => {
       const shown = proposal(stored);
       const h = harness(runData([shown]), stored);
-      await h.fields.accept(ROW, 0, proposalPrint(shown));
+      await h.fields.accept(ROW, 0, { expectedPrint: proposalPrint(shown) });
       expect(h.run().items[0].outcome).toBe('accepted');
       const old = harness(runData([proposal(stored)]), stored);
       await old.fields.accept(ROW, 0);
@@ -258,7 +259,9 @@ describe('AnalysisWriteFields.accept (F07-1b)', () => {
 
     it('another proposal at the read: 409 ANALYSIS_PROPOSAL_CHANGED, nothing is written', async () => {
       const h = harness(runData([proposal(stored, [ANNA])]), stored);
-      const body = await h.codeOf(h.fields.accept(ROW, 0, proposalPrint(proposal(stored))));
+      const body = await h.codeOf(
+        h.fields.accept(ROW, 0, { expectedPrint: proposalPrint(proposal(stored)) }),
+      );
       expect(body.code).toBe('ANALYSIS_PROPOSAL_CHANGED');
       expect(h.saveGuarded).not.toHaveBeenCalled();
       expect(h.run().items[0].outcome).toBe('proposed');
@@ -276,7 +279,7 @@ describe('AnalysisWriteFields.accept (F07-1b)', () => {
           JSON.stringify(analysisDataJson(runData([{ ...shown, pendingSources }]))),
         ) as unknown;
       });
-      const body = await h.codeOf(h.fields.accept(ROW, 0, proposalPrint(shown)));
+      const body = await h.codeOf(h.fields.accept(ROW, 0, { expectedPrint: proposalPrint(shown) }));
       expect(body.code).toBe('ANALYSIS_PROPOSAL_CHANGED');
       expect(h.db.stored.characters).toEqual(EDITED);
       expect(h.written).toHaveLength(0);
@@ -300,14 +303,256 @@ describe('AnalysisWriteFields.accept (F07-1b)', () => {
         runData([item('characters', { hash: 'h', outcome: 'accepted' })]),
         stored,
       );
-      expect((await decided.codeOf(decided.fields.accept(ROW, 0, 'stale'))).code).toBe(
-        'ANALYSIS_ITEM_NOT_PROPOSED',
-      );
+      expect(
+        (await decided.codeOf(decided.fields.accept(ROW, 0, { expectedPrint: 'stale' }))).code,
+      ).toBe('ANALYSIS_ITEM_NOT_PROPOSED');
       const regen = { operationId: 'op2', remark: null, pending: null, previous: null };
       const busy = harness(runData([{ ...proposal(stored), regen }]), stored);
-      expect((await busy.codeOf(busy.fields.accept(ROW, 0, 'stale'))).code).toBe(
+      expect((await busy.codeOf(busy.fields.accept(ROW, 0, { expectedPrint: 'stale' }))).code).toBe(
         'ANALYSIS_REGEN_IN_PROGRESS',
       );
+    });
+  });
+
+  describe('theme links accepted before the block proposal (T196, arbiter after round 3)', () => {
+    const themed = {
+      ...EMPTY_BOOK_ANALYSIS,
+      themes: [theme('loss'), theme('home')],
+      characters: [ANNA, BORIS],
+    } as StoredBookAnalysis;
+    const linkedValue = [
+      { ...ANNA, themeKeys: ['loss', 'home'] },
+      { ...BORIS, themeKeys: ['home'] },
+    ];
+    const NEXT = { ...ANNA, description: 'regenerated' };
+    const linksOf = (patch: Partial<AnalysisItem> = {}) =>
+      item('characters', {
+        links: true,
+        step: 3,
+        hash: blockPrint(themed.characters),
+        value: linkedValue,
+        ...patch,
+      });
+    const confirmOf = (it: AnalysisItem) => ({ expectedPrint: proposalPrint(it), readerId: 'u1' });
+
+    it.each([true, false])(
+      'published %s: the characters are accepted after the links, the links stay',
+      async (published) => {
+        const h = harness(runData([proposal(themed, [NEXT, BORIS]), linksOf()]), themed);
+        h.db.published = published;
+        await h.fields.accept(ROW, 1, confirmOf(h.run().items[1]));
+        await h.fields.accept(ROW, 0, confirmOf(h.run().items[0]));
+        expect(h.run().items[0].outcome).toBe('accepted');
+        expect(h.db.stored.characters).toEqual([
+          { ...NEXT, themeKeys: ['loss', 'home'] },
+          { ...BORIS, themeKeys: ['home'] },
+        ]);
+      },
+    );
+
+    it('the editor changed the block before the links were born: the old proposal is still 409', async () => {
+      const old = item('characters', { hash: 'before-the-edit', value: [NEXT] });
+      const h = harness(runData([old, linksOf()]), themed);
+      await h.fields.accept(ROW, 1, confirmOf(h.run().items[1]));
+      expect((await h.codeOf(h.fields.accept(ROW, 0))).code).toBe('ANALYSIS_BLOCK_CHANGED');
+    });
+
+    it.each([
+      ['the same hash', blockPrint(themed.characters), true],
+      ['another hash', 'before-the-edit', false],
+    ])('the proposal kept under a regeneration, %s', async (_name, hash, moved) => {
+      const previous = { ...proposal(themed, [NEXT]), hash };
+      const waiting = item('characters', {
+        outcome: 'waiting',
+        value: [NEXT],
+        regen: { operationId: 'op2', remark: null, pending: null, previous },
+      });
+      const h = harness(runData([waiting, linksOf()]), themed);
+      await h.fields.accept(ROW, 1, confirmOf(h.run().items[1]));
+      expect(h.run().items[0].regen?.previous?.hash).toBe(
+        moved ? blockPrint(h.db.stored.characters) : hash,
+      );
+    });
+
+    it('discarded links are not proposed again by Accept of the characters, a new theme proposes them', async () => {
+      const themes = item('themes', {
+        step: 3,
+        hash: blockPrint(themed.themes),
+        value: [theme('loss'), theme('home')],
+      });
+      const h = harness(
+        runData([proposal(themed, [NEXT, BORIS]), linksOf({ outcome: 'discarded' }), themes]),
+        themed,
+      );
+      h.db.published = true;
+      const pendingLinks = () =>
+        h.run().items.filter((it) => it.links && it.outcome === 'proposed').length;
+      await h.fields.accept(ROW, 0, confirmOf(h.run().items[0]));
+      expect(pendingLinks()).toBe(0);
+      await h.fields.accept(ROW, 2, confirmOf(h.run().items[2]));
+      expect(pendingLinks()).toBe(1);
+    });
+
+    it('links discarded once, then proposed by a theme and accepted: a new character gets a proposal', async () => {
+      const live = {
+        ...EMPTY_BOOK_ANALYSIS,
+        themes: [theme('loss')],
+        characters: [ANNA],
+      } as StoredBookAnalysis;
+      const themes = item('themes', {
+        step: 3,
+        hash: blockPrint(live.themes),
+        value: [theme('loss'), theme('home')],
+      });
+      const h = harness(
+        runData([proposal(live, [NEXT, BORIS]), linksOf({ outcome: 'discarded' }), themes]),
+        live,
+      );
+      h.db.published = true;
+      for (const index of [2, 3, 0]) {
+        await h.fields.accept(ROW, index, confirmOf(h.run().items[index]));
+      }
+      expect(h.run().items[4]).toMatchObject({
+        target: 'characters',
+        links: true,
+        outcome: 'proposed',
+        value: [
+          { key: 'anna', themeKeys: ['loss', 'home'] },
+          { key: 'boris', themeKeys: ['home'] },
+        ],
+      });
+    });
+  });
+
+  describe('a published version takes a proposal only with the «read» confirmation (T196)', () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
+    const shown = proposal(stored);
+    const print = proposalPrint(shown);
+    // Публикация - между чтением без замка и замком: ловит только проверка под замком.
+    const published = () =>
+      harness(runData([shown]), stored, (db) => {
+        db.published = true;
+      });
+
+    it('earlier model text of the tab is not read - 409, nothing is written', async () => {
+      const h = published();
+      h.tx.bookVersion.findUnique.mockResolvedValue({
+        status: 'published',
+        analysisAutoTextAt: new Date(2),
+        analysisReadAt: new Date(1),
+      } as never);
+      const accept = h.fields.accept(ROW, 0, { expectedPrint: print, readerId: 'u1' });
+      expect((await h.codeOf(accept)).code).toBe('AUTO_TEXT_NOT_READ');
+      expect(h.run().items[0].outcome).toBe('proposed');
+      expect(h.tx.bookVersion.update).not.toHaveBeenCalled();
+    });
+
+    it('theme links the editor was not shown are not written: they become a proposal', async () => {
+      const themed = { ...stored, themes: [theme('loss'), theme('home')] } as StoredBookAnalysis;
+      const h = harness(runData([shown]), themed, (db) => {
+        db.published = true;
+      });
+      await h.fields.accept(ROW, 0, { expectedPrint: print, readerId: 'u1' });
+      expect(h.db.stored.characters).toEqual(shown.value);
+      expect(h.run().items[1]).toMatchObject({
+        target: 'characters',
+        links: true,
+        outcome: 'proposed',
+      });
+    });
+
+    it('theme links already on the site stay with the same character', async () => {
+      const linked = {
+        ...stored,
+        themes: [theme('loss')],
+        characters: [{ ...EDITED[0], themeKeys: ['loss', 'gone'] }],
+      } as StoredBookAnalysis;
+      const next = proposal(linked);
+      const h = harness(runData([next], { characters: {}, keyQuotes: {} }), linked, (db) => {
+        db.published = true;
+      });
+      await h.fields.accept(ROW, 0, { expectedPrint: proposalPrint(next), readerId: 'u1' });
+      expect(h.db.stored.characters).toEqual([{ ...ANNA, themeKeys: ['loss'] }, BORIS]);
+    });
+
+    describe.each([
+      ['characters' as const, { ...ANNA, description: 'live' }, ANNA],
+      ['keyQuotes' as const, { ...QUOTE, interpretation: 'live' }, QUOTE],
+    ])('the run drops a theme of the site: %s', (block, live, next) => {
+      const site = {
+        ...EMPTY_BOOK_ANALYSIS,
+        themes: [theme('guilt'), theme('home')],
+        [block]: [{ ...live, themeKeys: ['guilt', 'home'] }],
+      } as StoredBookAnalysis;
+      const text = item(block, { hash: blockPrint(site[block]), value: [next] });
+      const themes = (patch: Partial<AnalysisItem> = {}) =>
+        item('themes', {
+          step: 3,
+          hash: blockPrint(site.themes),
+          value: [theme('home'), theme('loss')],
+          ...patch,
+        });
+      const accepted = async (items: AnalysisItem[]) => {
+        const h = harness(runData(items, { characters: {}, keyQuotes: {} }), site);
+        h.db.published = true;
+        const accept = (index: number) =>
+          h.fields.accept(ROW, index, {
+            expectedPrint: proposalPrint(h.run().items[index]),
+            readerId: 'u1',
+          });
+        await accept(0);
+        return { h, accept };
+      };
+
+      it('the proposed themes are accepted after it, the link to the kept theme stays', async () => {
+        const { h, accept } = await accepted([text, themes()]);
+        expect(h.db.stored[block]).toEqual([{ ...next, themeKeys: ['home'] }]);
+        await accept(1);
+        expect(h.run().items[1].outcome).toBe('accepted');
+        expect(checkAnalysisRefs(h.db.stored)).toEqual([]);
+      });
+
+      it('themes waiting for the decision count by their new value', async () => {
+        const previous = themes({ value: site.themes });
+        const regen = { operationId: 'op2', remark: null, pending: null, previous };
+        const { h } = await accepted([text, themes({ outcome: 'waiting', regen })]);
+        expect(h.db.stored[block]).toEqual([{ ...next, themeKeys: ['home'] }]);
+      });
+
+      it.each([
+        ['discarded', [themes({ outcome: 'discarded' })]],
+        ['absent', []],
+      ])('themes %s: every link of the site stays', async (_name, rest) => {
+        const { h } = await accepted([text, ...rest]);
+        expect(h.db.stored[block]).toEqual([{ ...next, themeKeys: ['guilt', 'home'] }]);
+      });
+    });
+
+    it('with the confirmation and the print the text is accepted and marked read by one write', async () => {
+      const h = published();
+      await h.fields.accept(ROW, 0, { expectedPrint: print, readerId: 'u1' });
+      expect(h.run().items[0].outcome).toBe('accepted');
+      expect(h.tx.bookVersion.update).toHaveBeenCalledTimes(1);
+      const [[{ data }]] = h.tx.bookVersion.update.mock.calls as unknown as [
+        [{ data: Record<string, unknown> }],
+      ];
+      expect(data).toEqual({
+        analysisAutoTextAt: expect.any(Date) as Date,
+        analysisReadAt: data.analysisAutoTextAt,
+        analysisReadById: 'u1',
+      });
+    });
+
+    it.each([
+      ['nothing', {}],
+      ['no confirmation', { expectedPrint: print }],
+      ['no print', { readerId: 'u1' }],
+    ])('%s: 409 AUTO_TEXT_READ_REQUIRED, nothing is written', async (_name, confirm) => {
+      const h = published();
+      const body = await h.codeOf(h.fields.accept(ROW, 0, confirm));
+      expect(body.code).toBe('AUTO_TEXT_READ_REQUIRED');
+      expect(h.written).toHaveLength(0);
+      expect(h.run().items[0].outcome).toBe('proposed');
     });
   });
 

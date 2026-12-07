@@ -50,6 +50,8 @@ export const AUTO_TEXT_RUN_BUILDING = 'AUTO_TEXT_RUN_BUILDING';
 export const AUTO_TEXT_NONE = 'AUTO_TEXT_NONE';
 /** `T184`: после показа вкладки лёг новый текст модели - редактор его не видел. */
 export const AUTO_TEXT_CHANGED = 'AUTO_TEXT_CHANGED';
+/** `T196`: «Accept» на опубликованной версии пришёл без подтверждения «прочитано» или отпечатка. */
+export const AUTO_TEXT_READ_REQUIRED = 'AUTO_TEXT_READ_REQUIRED';
 
 /** `T184`: вид хода, который пишет автотекст вида, - одна таблица на ручки отметки и её сервис. */
 export const AUTO_TEXT_RUN_KINDS = {

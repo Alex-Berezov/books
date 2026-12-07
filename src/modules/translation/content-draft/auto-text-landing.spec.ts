@@ -1,4 +1,70 @@
-import { autoTextLanded, LandingData, noteAutoText, saveNotingAutoText } from './auto-text-landing';
+import { ConflictException } from '@nestjs/common';
+import {
+  acceptReader,
+  autoTextLanded,
+  LandingData,
+  noteAutoText,
+  saveNotingAutoText,
+  shownProposals,
+} from './auto-text-landing';
+
+describe('acceptReader (T196): Accept on a published version', () => {
+  const at = new Date('2026-12-07T10:00:00Z');
+  const later = new Date('2026-12-07T11:00:00Z');
+  const NONE = {
+    summaryAutoTextAt: null,
+    summaryReadAt: null,
+    analysisAutoTextAt: null,
+    analysisReadAt: null,
+  };
+  const CONFIRM = { expectedPrint: 'p', readerId: 'u1' };
+  const reader = (
+    kind: 'summary' | 'analysis',
+    marks: Partial<Record<keyof typeof NONE, Date>>,
+    published = true,
+  ) =>
+    acceptReader(
+      {
+        bookVersion: { findUnique: jest.fn().mockResolvedValue({ ...NONE, ...marks }) },
+      } as never,
+      'v1',
+      kind,
+      published,
+      CONFIRM,
+    );
+
+  it('no earlier model text or a valid mark: the reader; unpublished: nobody', async () => {
+    await expect(reader('summary', {})).resolves.toBe('u1');
+    await expect(reader('summary', { summaryAutoTextAt: at, summaryReadAt: at })).resolves.toBe(
+      'u1',
+    );
+    await expect(reader('summary', { summaryAutoTextAt: at }, false)).resolves.toBeNull();
+  });
+
+  it.each(['summary', 'analysis'] as const)(
+    '%s: earlier text of the same tab is not read - 409 AUTO_TEXT_NOT_READ; the other tab does not matter',
+    async (kind) => {
+      const other = kind === 'summary' ? 'analysis' : 'summary';
+      const error: unknown = await reader(kind, {
+        [`${kind}AutoTextAt`]: later,
+        [`${kind}ReadAt`]: at,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getResponse()).toMatchObject({
+        code: 'AUTO_TEXT_NOT_READ',
+      });
+      await expect(reader(kind, { [`${other}AutoTextAt`]: later })).resolves.toBe('u1');
+    },
+  );
+
+  it('shownProposals: without a list any item is taken, with a list - only the listed ones', () => {
+    expect(shownProposals({}).has(5)).toBe(true);
+    const shown = shownProposals({ items: [{ index: 1, print: 'p' }], readerId: 'u1' });
+    expect([shown.has(0), shown.has(1)]).toEqual([false, true]);
+    expect(shown.of(1)).toEqual(CONFIRM);
+    expect(shownProposals({ items: [] }).has(0)).toBe(false);
+  });
+});
 
 /** `T184`: запись данных хода, после которой текст модели лежит в полях версии. */
 describe('autoTextLanded (T184)', () => {

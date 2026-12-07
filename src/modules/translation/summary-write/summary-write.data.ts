@@ -154,6 +154,10 @@ export function fieldPrint(...parts: Array<string | number | null>): string {
 export const sectionPrint = (s: { title: string; text: string; readerChapter: number | null }) =>
   fieldPrint(s.title, s.text, s.readerChapter);
 
+/** Отпечаток предложения: всё, что вносит его «Accept»; судьба текста (`outcome`) не входит (`T196`). */
+export const proposalPrint = (item: Pick<WriteItem, 'title' | 'text' | 'readerChapter'>): string =>
+  fieldPrint(item.title, item.text, item.readerChapter);
+
 const remarksOf = remarksReader(SUMMARY_REMARK_CODES);
 
 const reviewOf = reviewReader(REVIEW_KINDS);

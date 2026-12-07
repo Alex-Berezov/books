@@ -97,7 +97,8 @@ export function registerSummaryWriteStages(stages: LlmStageRegistry): void {
  * текст не предложение; `SUMMARY_REGEN_IN_PROGRESS` - перегенерация этого текста уже идёт;
  * `SUMMARY_WRITE_NOT_READY` - ход ещё строится или кончился; `SUMMARY_SECTIONS_UNFINISHED` - не у всех
  * разделов плана есть текст (полный); `SUMMARY_FULL_UNFINISHED` - нет полного с текстом («Очень кратко»);
- * `SUMMARY_ITEM_UNKNOWN` - у хода нет текста с таким номером.
+ * `SUMMARY_ITEM_UNKNOWN` - у хода нет текста с таким номером; `SUMMARY_PROPOSAL_CHANGED` - «Accept»
+ * с отпечатком предложения, которое уже не то (перегенерация после показа).
  */
 export const SUMMARY_FIELD_CHANGED = 'SUMMARY_FIELD_CHANGED';
 export const SUMMARY_CHAPTER_CHANGE = 'SUMMARY_CHAPTER_CHANGE';
@@ -108,6 +109,7 @@ export const SUMMARY_WRITE_NOT_READY = 'SUMMARY_WRITE_NOT_READY';
 export const SUMMARY_SECTIONS_UNFINISHED = 'SUMMARY_SECTIONS_UNFINISHED';
 export const SUMMARY_FULL_UNFINISHED = 'SUMMARY_FULL_UNFINISHED';
 export const SUMMARY_ITEM_UNKNOWN = 'SUMMARY_ITEM_UNKNOWN';
+export const SUMMARY_PROPOSAL_CHANGED = 'SUMMARY_PROPOSAL_CHANGED';
 /** Текст хода не лёг в поле: сервис пересказа отказал (номер занят, версии нет, 200 разделов). */
 export const SUMMARY_WRITE_REFUSED = 'SUMMARY_WRITE_REFUSED';
 

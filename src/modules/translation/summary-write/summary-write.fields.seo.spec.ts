@@ -6,7 +6,7 @@ import {
 } from '../../book-summary/book-summary-sections.service';
 import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { readWriteData } from './summary-write.data';
+import { proposalPrint, readWriteData } from './summary-write.data';
 import { draftTexts, readyGate, runGate, SummaryWriteFields } from './summary-write.fields';
 
 /**
@@ -233,7 +233,7 @@ describe('SummaryWriteFields: SEO coverage of the run (F09-5)', () => {
       item: sectionItem('proposed', { fieldMode: 'append', fieldHash: 'h', fieldBase: [] }),
       coverage: COVERAGE,
     });
-    await s.fields.accept({ id: 'd1', bookVersionId: 'v1' }, 0, false, false);
+    await s.fields.accept({ id: 'd1', bookVersionId: 'v1' }, 0, false, {}, false);
     expect(s.data().items[0].outcome).toBe('accepted');
     expect(s.seo.draftCoverage).not.toHaveBeenCalled();
     expect(s.seo.refreshQuietly).not.toHaveBeenCalled();
@@ -297,6 +297,83 @@ describe('SummaryWriteFields: SEO coverage of the run (F09-5)', () => {
     const data = readWriteData({ items: [], seoCoverage: COVERAGE });
     expect(data.seoCoverage).toEqual(COVERAGE);
     expect('seoCoverage' in readWriteData({ items: [], seoCoverage: { keywords: 1 } })).toBe(false);
+  });
+});
+
+/** `T196`: до замка версия и текст прежние, решает только то, что прочитано под замком. */
+describe('SummaryWriteFields.accept: a published version (T196)', () => {
+  const ROW = { id: 'd1', bookVersionId: 'v1' };
+  const setupPublished = () => {
+    const s = setup({
+      status: 'ready',
+      item: sectionItem('proposed', { fieldMode: 'append', fieldHash: 'h', fieldBase: [] }),
+      published: true,
+      coverage: null,
+    });
+    const confirm = { expectedPrint: proposalPrint(s.data().items[0]), readerId: 'u1' };
+    const refused = async (code: string, with_: object) => {
+      await expect(s.fields.accept(ROW, 0, false, with_)).rejects.toMatchObject({
+        response: { code },
+      });
+      expect(s.events).not.toContain('section-written');
+      expect(s.tx.bookVersion.update).not.toHaveBeenCalled();
+    };
+    return { ...s, confirm, refused };
+  };
+
+  it('no confirmation or no print - 409, nothing is written', async () => {
+    const s = setupPublished();
+    await s.refused('AUTO_TEXT_READ_REQUIRED', {});
+    await s.refused('AUTO_TEXT_READ_REQUIRED', { readerId: 'u1' });
+    await s.refused('AUTO_TEXT_READ_REQUIRED', { expectedPrint: s.confirm.expectedPrint });
+  });
+
+  it('the text was regenerated between the read and the lock - 409', async () => {
+    const s = setupPublished();
+    s.tx.contentDraft.findUnique.mockResolvedValue({
+      id: 'd1',
+      bookVersionId: 'v1',
+      kind: 'summary_write',
+      status: 'ready',
+      operationId: 'op1',
+      language: 'fr',
+      data: {
+        items: [
+          sectionItem('proposed', {
+            text: 'Other.',
+            fieldMode: 'append',
+            fieldHash: 'h',
+            fieldBase: [],
+          }),
+        ],
+      },
+    });
+    await s.refused('SUMMARY_PROPOSAL_CHANGED', s.confirm);
+  });
+
+  it('earlier model text of the tab is not read - 409', async () => {
+    const s = setupPublished();
+    s.tx.bookVersion.findUnique.mockResolvedValue({
+      status: 'published',
+      summaryAutoTextAt: new Date(2),
+      summaryReadAt: new Date(1),
+    } as never);
+    await s.refused('AUTO_TEXT_NOT_READ', s.confirm);
+  });
+
+  it('confirmed: accepted and marked read by one write with one time', async () => {
+    const s = setupPublished();
+    await s.fields.accept(ROW, 0, false, s.confirm);
+    expect(s.data().items[0].outcome).toBe('accepted');
+    expect(s.tx.bookVersion.update).toHaveBeenCalledTimes(1);
+    const [[{ data }]] = s.tx.bookVersion.update.mock.calls as unknown as [
+      [{ data: Record<string, unknown> }],
+    ];
+    expect(data).toEqual({
+      summaryAutoTextAt: expect.any(Date) as Date,
+      summaryReadAt: data.summaryAutoTextAt,
+      summaryReadById: 'u1',
+    });
   });
 });
 

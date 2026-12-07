@@ -421,7 +421,7 @@ export class AnalysisAcceptAllSkippedDto {
   @ApiProperty({
     enum: ACCEPT_ALL_SKIP_CODES,
     description:
-      'ANALYSIS_WRITE_REFUSED: the analysis refused the write (a dangling reference, the list of sources is full - flag LIMIT_OUT); ANALYSIS_BLOCK_CHANGED: the editor changed the block after the proposal; ANALYSIS_REGEN_IN_PROGRESS: the block is being regenerated',
+      'ANALYSIS_WRITE_REFUSED: the analysis refused the write (a dangling reference, the list of sources is full - flag LIMIT_OUT); ANALYSIS_BLOCK_CHANGED: the editor changed the block after the proposal; ANALYSIS_REGEN_IN_PROGRESS: the block is being regenerated; ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with the print in items',
   })
   code!: AcceptAllSkipCode;
 }

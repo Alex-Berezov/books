@@ -5634,11 +5634,25 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    AcceptAllItemDto: {
+      /** @description Index of the item in the run */
+      index: number;
+      /** @description The print of the proposal the editor looked at */
+      print: string;
+    };
+    AcceptAllItemsDto: {
+      /** @description Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version */
+      items?: components['schemas']['AcceptAllItemDto'][];
+      /** @description Summary and analysis runs: the editor has read the text. Required on a published version together with the print (409 AUTO_TEXT_READ_REQUIRED): the accepted text is marked read in the same write */
+      readConfirmed?: boolean;
+    };
     AcceptSummaryItemDto: {
       /** @description The editor confirmed that the section moves to other reader chapters */
       confirmChapterChange?: boolean;
-      /** @description Analysis run only: the print of the proposal the editor looked at (`print` of GET items/:index); another proposal now - 409 ANALYSIS_PROPOSAL_CHANGED. Absent - no check */
+      /** @description The print of the proposal the editor looked at (summary run - `print` of the item; analysis and world runs - `print` of GET items/:index); another proposal now - 409 SUMMARY_PROPOSAL_CHANGED, ANALYSIS_PROPOSAL_CHANGED, WORLD_PROPOSAL_CHANGED. Absent - no check; a published version requires it for summary and analysis */
       expectedPrint?: string;
+      /** @description Summary and analysis runs: the editor has read the text. Required on a published version together with the print (409 AUTO_TEXT_READ_REQUIRED): the accepted text is marked read in the same write */
+      readConfirmed?: boolean;
     };
     AcceptWorldImageDto: {
       /** @description mediaId of the pending image the admin saw; 409 WORLD_IMAGE_CHANGED when it was replaced since */
@@ -5970,10 +5984,14 @@ export interface components {
     };
     AnalysisAcceptAllSkippedDto: {
       /**
-       * @description ANALYSIS_WRITE_REFUSED: the analysis refused the write (a dangling reference, the list of sources is full - flag LIMIT_OUT); ANALYSIS_BLOCK_CHANGED: the editor changed the block after the proposal; ANALYSIS_REGEN_IN_PROGRESS: the block is being regenerated
+       * @description ANALYSIS_WRITE_REFUSED: the analysis refused the write (a dangling reference, the list of sources is full - flag LIMIT_OUT); ANALYSIS_BLOCK_CHANGED: the editor changed the block after the proposal; ANALYSIS_REGEN_IN_PROGRESS: the block is being regenerated; ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with the print in items
        * @enum {string}
        */
-      code: 'ANALYSIS_WRITE_REFUSED' | 'ANALYSIS_BLOCK_CHANGED' | 'ANALYSIS_REGEN_IN_PROGRESS';
+      code:
+        | 'ANALYSIS_WRITE_REFUSED'
+        | 'ANALYSIS_BLOCK_CHANGED'
+        | 'ANALYSIS_REGEN_IN_PROGRESS'
+        | 'ANALYSIS_PROPOSAL_CHANGED';
       /** @description Index of the item in items */
       index: number;
     };
@@ -15009,6 +15027,8 @@ export interface components {
        * @enum {string}
        */
       outcome: 'waiting' | 'written' | 'proposed' | 'accepted' | 'discarded' | 'none';
+      /** @description Print of the text (title, text, reader chapter): expectedPrint of accept, print of accept-all */
+      print: string;
       /** @description Reader chapter of the section; null - not in this version */
       readerChapter: number | null;
       /** @description The last regeneration gave no text: the previous text stays, this is why */
@@ -18593,7 +18613,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AcceptAllItemsDto'];
+      };
+    };
     responses: {
       200: {
         headers: {
@@ -18613,7 +18637,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass */
+      /** @description AUTO_TEXT_READ_REQUIRED: the version is published and readConfirmed or the print is missing; AUTO_TEXT_NOT_READ: the version is published and earlier model text of the tab is not marked read; SUMMARY_PROPOSAL_CHANGED: the summary proposal is not the one with the print; SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS, ANALYSIS_PROPOSAL_CHANGED) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass */
       409: {
         headers: {
           [name: string]: unknown;
@@ -18749,7 +18773,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; SUMMARY_ITEM_NOT_PROPOSED: not a proposal; SUMMARY_FIELD_CHANGED: the field changed after the proposal (current - its content); SUMMARY_CHAPTER_CHANGE: the section moves to other reader chapters, repeat with confirmChapterChange; ANALYSIS_WRITE_NOT_READY: the run is building, failed or discarded; ANALYSIS_REGEN_IN_PROGRESS: this block is being regenerated; ANALYSIS_ITEM_NOT_PROPOSED: not a proposal; ANALYSIS_BLOCK_CHANGED: the block changed after the proposal (current - its content); ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint (it was regenerated); ANALYSIS_WRITE_REFUSED: the analysis refused the write, the references do not fit (errors); WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated; WORLD_ITEM_NOT_PROPOSED: not a proposal; WORLD_BLOCK_CHANGED: the block of the entity changed after the proposal (current - its content); WORLD_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint; WORLD_WRITE_REFUSED: the world import refused the write (errors) */
+      /** @description AUTO_TEXT_READ_REQUIRED: the version is published and readConfirmed or the print is missing; AUTO_TEXT_NOT_READ: the version is published and earlier model text of the tab is not marked read; SUMMARY_PROPOSAL_CHANGED: the summary proposal is not the one with the print; SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; SUMMARY_ITEM_NOT_PROPOSED: not a proposal; SUMMARY_FIELD_CHANGED: the field changed after the proposal (current - its content); SUMMARY_CHAPTER_CHANGE: the section moves to other reader chapters, repeat with confirmChapterChange; ANALYSIS_WRITE_NOT_READY: the run is building, failed or discarded; ANALYSIS_REGEN_IN_PROGRESS: this block is being regenerated; ANALYSIS_ITEM_NOT_PROPOSED: not a proposal; ANALYSIS_BLOCK_CHANGED: the block changed after the proposal (current - its content); ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint (it was regenerated); ANALYSIS_WRITE_REFUSED: the analysis refused the write, the references do not fit (errors); WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated; WORLD_ITEM_NOT_PROPOSED: not a proposal; WORLD_BLOCK_CHANGED: the block of the entity changed after the proposal (current - its content); WORLD_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint; WORLD_WRITE_REFUSED: the world import refused the write (errors) */
       409: {
         headers: {
           [name: string]: unknown;

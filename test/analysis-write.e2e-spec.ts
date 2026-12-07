@@ -1124,11 +1124,18 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
     (await auth(http().get(`/admin/content-drafts/${run.id}/items/${item.index}`)).expect(status))
       .body as Proposal & { code?: string };
 
-  /** Версия опубликована: ход ничего не пишет сам, каждый блок - предложение редактору. */
-  const proposedRun = async () => {
+  /**
+   * Версия опубликована: ход ничего не пишет сам, каждый блок - предложение редактору. Решения
+   * проверяются на снятой с публикации: «Accept» на опубликованной требует «прочитано» (`T196`),
+   * у него свой тест с `published`.
+   */
+  const proposedRun = async (published = false) => {
     const versionId = await sourceWithDossier({ status: 'published' });
     await start(versionId).expect(202);
     await drain();
+    if (!published) {
+      await prisma.bookVersion.update({ where: { id: versionId }, data: { status: 'draft' } });
+    }
     return { versionId, run: await runOf(versionId) };
   };
 
@@ -1166,6 +1173,37 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
     const path = `/admin/content-drafts/${run.id}/items/${characters.index}`;
     await auth(http().get(path), 'cm').expect(403);
     await http().get(path).expect(401);
+  });
+
+  it('a published version (T196): Accept and Accept all only with readConfirmed and the prints; only the shown proposals are accepted and marked read', async () => {
+    const { versionId, run } = await proposedRun(true);
+    const characters = itemOf(run, 'characters');
+    const style = itemOf(run, 'style');
+    const themes = itemOf(run, 'themes');
+    const allPath = `/admin/content-drafts/${run.id}/accept-all`;
+    expect((await decide(run, 'characters', 'accept').expect(409)).body.code).toBe(
+      'AUTO_TEXT_READ_REQUIRED',
+    );
+    const bare = await auth(http().post(allPath)).expect(409);
+    expect(bare.body).toMatchObject({ code: 'AUTO_TEXT_READ_REQUIRED', acceptedIndexes: [] });
+    expect(await analysisOf(versionId)).toBeNull();
+
+    await auth(http().post(itemUrl(run, characters, 'accept')))
+      .send({ readConfirmed: true, expectedPrint: (await proposalOf(run, characters)).print })
+      .expect(200);
+    const items = [
+      { index: themes.index, print: (await proposalOf(run, themes)).print },
+      { index: style.index, print: '0'.repeat(64) },
+    ];
+    const done = await auth(http().post(allPath)).send({ readConfirmed: true, items }).expect(200);
+    expect(done.body.skipped).toEqual([{ index: style.index, code: 'ANALYSIS_PROPOSAL_CHANGED' }]);
+    const accepted = (done.body as Run).items.filter((i) => i.outcome === 'accepted');
+    // Связи, рождённые принятой темой в этом проходе, редактор не видел - остались предложениями.
+    expect(accepted.map((i) => i.target).sort()).toEqual(['characters', 'themes']);
+    const marks = await prisma.bookVersion.findUniqueOrThrow({ where: { id: versionId } });
+    expect(marks.analysisAutoTextAt).not.toBeNull();
+    expect(marks.analysisReadAt).toEqual(marks.analysisAutoTextAt);
+    expect(marks.analysisReadById).not.toBeNull();
   });
 
   it('Accept after the editor changed this block: 409 ANALYSIS_BLOCK_CHANGED with the current content, the block stays', async () => {

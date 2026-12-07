@@ -74,11 +74,12 @@ function setup(kind: Kind | Error) {
     faq as unknown as FaqWriteService,
   );
   const calls = {
-    accept: () => controller.accept('d1', 2, { confirmChapterChange: true, expectedPrint: 'p1' }),
+    accept: () =>
+      controller.accept('d1', 2, { confirmChapterChange: true, expectedPrint: 'p1' }, user),
     discardItem: () => controller.discardItem('d1', 2),
     regenerate: () => controller.regenerate('d1', 2, { remark: 'shorter' }, user),
     discardRun: () => controller.discardRun('d1'),
-    acceptAll: () => controller.acceptAll('d1'),
+    acceptAll: () => controller.acceptAll('d1', undefined, user),
   };
   return { controller, summary, analysis, world, seo, meta, faq, drafts, calls, autoTextRead };
 }
@@ -265,14 +266,20 @@ describe('ContentDraftController: the fork by the kind of the run (F07-1b)', () 
     await summary.calls.accept();
     await summary.calls.regenerate();
     expect(summary.summary.accept).toHaveBeenCalledTimes(1);
-    expect(summary.summary.accept).toHaveBeenCalledWith('d1', 2, true);
+    expect(summary.summary.accept).toHaveBeenCalledWith('d1', 2, true, {
+      expectedPrint: 'p1',
+      readerId: null,
+    });
     expect(summary.summary.regenerate).toHaveBeenCalledTimes(1);
     expect(summary.summary.regenerate).toHaveBeenCalledWith('d1', 2, 'shorter', 'u1');
     const analysis = setup('analysis_write');
     await analysis.calls.accept();
     await analysis.calls.regenerate();
     expect(analysis.analysis.accept).toHaveBeenCalledTimes(1);
-    expect(analysis.analysis.accept).toHaveBeenCalledWith('d1', 2, 'p1');
+    expect(analysis.analysis.accept).toHaveBeenCalledWith('d1', 2, {
+      expectedPrint: 'p1',
+      readerId: null,
+    });
     expect(analysis.analysis.regenerate).toHaveBeenCalledTimes(1);
     expect(analysis.analysis.regenerate).toHaveBeenCalledWith('d1', 2, 'shorter', 'u1');
   });
@@ -348,5 +355,24 @@ describe('versions/:id/drafts/:kind/read (T184)', () => {
     );
     expect(autoTextRead.unmark).toHaveBeenCalledTimes(1);
     expect(autoTextRead.unmark).toHaveBeenCalledWith('v1', 'summary');
+  });
+});
+
+describe('ContentDraftController: the «read» confirmation of Accept (T196)', () => {
+  const confirm = { expectedPrint: 'p', readerId: 'u1' };
+
+  it('readConfirmed becomes the reader of the request', async () => {
+    const summary = setup('summary_write');
+    await summary.controller.accept('d1', 2, { expectedPrint: 'p', readConfirmed: true }, user);
+    expect(summary.summary.accept).toHaveBeenCalledTimes(1);
+    expect(summary.summary.accept).toHaveBeenCalledWith('d1', 2, false, confirm);
+    const items = [{ index: 2, print: 'p' }];
+    await summary.controller.acceptAll('d1', { readConfirmed: true, items }, user);
+    expect(summary.summary.acceptAll).toHaveBeenCalledTimes(1);
+    expect(summary.summary.acceptAll).toHaveBeenCalledWith('d1', { items, readerId: 'u1' });
+    const analysis = setup('analysis_write');
+    await analysis.controller.acceptAll('d1', { readConfirmed: false, items }, user);
+    expect(analysis.analysis.acceptAll).toHaveBeenCalledTimes(1);
+    expect(analysis.analysis.acceptAll).toHaveBeenCalledWith('d1', { items, readerId: null });
   });
 });
