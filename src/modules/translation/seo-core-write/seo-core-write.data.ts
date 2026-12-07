@@ -2,6 +2,7 @@ import { Prisma, SeoKeywordOrigin, SeoVolumeTier } from '@prisma/client';
 import type { SeoModelVerdict } from '../../seo-core/seo-distribute';
 import type { SeoVolumeSource } from '../../seo-core/providers/seo-providers.config';
 import type { SeoGscHit } from '../../seo-core/seo-gsc';
+import { SEO_VOLUME_REGION_FAILED_NOTE } from './seo-core-write.constants';
 import { isRecord } from '../../../shared/prisma/json-record.util';
 
 /**
@@ -28,7 +29,8 @@ export interface SeoWriteStep {
    */
   count: number | null;
   /**
-   * Пометки шага кодами через запятую (`F09-4`): `suggestions_ceiling`, `volume_none_fit`, `volume_partial` — часть не
+   * Пометки шага кодами через запятую (`F09-4`): `suggestions_ceiling`, `volume_none_fit`,
+   * `volume_recent` — мерили меньше 90 дней назад, `volume_partial` — часть не
    * спрошена (потолок U6 или отказ позднего куска), `volume_region_failed:<страна>`,
    * `volume_provider_failed` — удачный шаг; `SEO_PROVIDER_FAILED:<GSC|DataForSEO>` — отказ провайдера, шаг не прошёл
    * (сбрасывается `withStepDone`).
@@ -62,6 +64,8 @@ export interface SeoWriteData {
   gscDone: boolean;
   /** Запросы GSC по страницам версии; `null` — GSC выключен (колонки и `gscSyncedAt` не трогаются). */
   gsc: SeoGscHit[] | null;
+  /** Когда спросили GSC (ISO; `F09 | F09-8` R3, R10); ход до F09-8 — `null`. */
+  gscAt: string | null;
   /** Частота DataForSEO по `normalized` (`F09-4`); `null` — провайдер выключен, частоту не трогаем. */
   volumes: Record<string, number | null> | null;
   /** Пакетов разметки всего и сделано. */
@@ -81,6 +85,7 @@ export const emptySeoWriteData = (): SeoWriteData => ({
   suggested: null,
   gscDone: false,
   gsc: null,
+  gscAt: null,
   volumes: null,
   batches: 0,
   batchesDone: 0,
@@ -114,6 +119,7 @@ export function readSeoWriteData(raw: unknown): SeoWriteData {
     suggested: Array.isArray(d.suggested) ? d.suggested : null,
     gscDone: d.gscDone === true,
     gsc: Array.isArray(d.gsc) ? d.gsc : null,
+    gscAt: typeof d.gscAt === 'string' ? d.gscAt : null,
     volumes: isRecord(d.volumes) ? d.volumes : null,
     batches: Number.isInteger(d.batches) ? (d.batches as number) : 0,
     batchesDone: Number.isInteger(d.batchesDone) ? (d.batchesDone as number) : 0,
@@ -161,6 +167,10 @@ export function volumeSourceOf(data: SeoWriteData): SeoVolumeSource | null {
   const numbers = Object.values(data.volumes ?? {}).some((v) => v !== null);
   return numbers ? 'dataforseo' : null;
 }
+
+/** Шаг частоты закрыт без одной из стран языка: сумма занижена (решение `F09 | F09-8` R5). */
+export const hasFailedRegion = (data: SeoWriteData): boolean =>
+  data.steps.some((s) => s.name === 'volume' && s.note?.includes(SEO_VOLUME_REGION_FAILED_NOTE));
 
 /** Трата DataForSEO в данные хода. */
 export const addProviderCost = (data: SeoWriteData, usd: Prisma.Decimal): string =>

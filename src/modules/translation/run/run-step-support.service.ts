@@ -214,13 +214,15 @@ export class RunStepSupportService {
   async finishLanguage(lang: LanguageRow): Promise<LlmTaskStepResult> {
     // Данные операций автозапуска - до транзакции (`L-020`): их отказ не держит `done` языка.
     // Своя операция и задача на каждый включённый раздел (`F07-3b`, `F08-9b`, `product.md` §8 п.12).
-    const kinds: AutostartKind[] = [
+    const sections: AutostartKind[] = [
       ...(lang.run.writeSummary ? (['summary_write'] as const) : []),
       ...(lang.run.writeAnalysis ? (['analysis_write'] as const) : []),
       // Мир - своей задачей вместе с прочими: ждёт конца хода анализа языка (`F08 | F08-9b`, Q1).
       ...(lang.run.writeWorld ? (['world_write'] as const) : []),
     ];
-    const autostarts = kinds.length > 0 ? await this.autostartData(lang, kinds) : [];
+    // Сборка SEO-ядра - первым звеном, только перед заказанными разделами (`F09 | F09-8`, Q3).
+    const autostarts =
+      sections.length > 0 ? await this.autostartData(lang, ['seo_core_write', ...sections]) : [];
     await this.prisma.$transaction(async (tx) => {
       const done = await tx.translationRunLanguage.updateMany({
         where: { id: lang.id, status: { in: [...RUN_LANGUAGE_UNFINISHED] } },

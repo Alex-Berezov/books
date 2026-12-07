@@ -5,7 +5,7 @@ import {
   AUTOSTART_CANCELLED,
   AUTOSTART_FAILED,
   AUTOSTART_NOTHING_TO_START,
-  AUTOSTART_KINDS,
+  SECTION_AUTOSTART_KINDS,
 } from '../autostart/content-autostart.constants';
 import {
   ANALYSIS_REMARK_CODES,
@@ -22,8 +22,11 @@ import { RUN_LANGUAGES_MAX } from './translation-run.constants';
 /** Операций раздела на язык и вид: автозапуск и ход (`F06-5`, решение арбитра `F06 | F06-5`, Р5). */
 const SECTION_OPERATIONS_PER_LANGUAGE = 2;
 
-/** Виды хода раздела, которые стартует автозапуск (`F06-5`, `F07-3b`, `F08-9b`) - общий список. */
-const SECTION_KINDS = AUTOSTART_KINDS;
+/**
+ * Виды хода раздела, которые стартует автозапуск (`F06-5`, `F07-3b`, `F08-9b`) - общий список. Сборки
+ * SEO-ядра (`F09-8`) здесь нет: у неё нет строки раздела, а `data` хода - всё ядро.
+ */
+const SECTION_KINDS = SECTION_AUTOSTART_KINDS;
 
 export interface RunLanguageRef {
   id: string;

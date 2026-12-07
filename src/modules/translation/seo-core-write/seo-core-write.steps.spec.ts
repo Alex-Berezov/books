@@ -1,12 +1,8 @@
 import { readSeoWriteData } from './seo-core-write.data';
 import { SEO_LEXICONS } from '../../seo-core/lexicon';
 import type { SeoBuildEntity, SeoBuildInput } from '../../seo-core/seo-core.service';
-import {
-  SEO_CLASSIFY_BATCH,
-  SEO_EXPAND_MAX,
-  SEO_GSC_PHRASES_MAX,
-  SEO_SUGGEST_MAX,
-} from './seo-core-write.constants';
+import { SEO_CLASSIFY_BATCH, SEO_EXPAND_MAX, SEO_SUGGEST_MAX } from './seo-core-write.constants';
+import { SEO_GSC_PHRASES_MAX } from '../../seo-core/seo-core.limits';
 import {
   classifyBatches,
   classifyErrors,

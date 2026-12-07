@@ -1,22 +1,28 @@
 import request from 'supertest';
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { Language, Prisma, RoleName } from '@prisma/client';
+import { Language, LlmTask, Prisma, RoleName } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { WorldMentionsSchedulerService } from '../src/modules/book-world/world-mentions-scheduler.service';
 import { SEO_CORE_MAX_KEYWORDS } from '../src/modules/seo-core/seo-core.limits';
 import { SeoCoreService } from '../src/modules/seo-core/seo-core.service';
+import { GscClient } from '../src/modules/seo-core/providers/gsc.client';
+import { SeoProvidersConfig } from '../src/modules/seo-core/providers/seo-providers.config';
+import { SeoGscSyncService } from '../src/modules/seo-core/seo-gsc-sync.service';
 import { SeoUsageService } from '../src/modules/seo-core/seo-usage.service';
+import type { LlmTaskContext } from '../src/modules/llm-worker/llm-task.types';
 import { LLM_BUDGET_ID } from '../src/modules/llm/llm-budget.service';
 import {
   addSeoRunProviderCost,
   persistSeoRun,
+  SeoCoreWriteHandler,
 } from '../src/modules/translation/seo-core-write/seo-core-write.handler';
 import {
   emptySeoWriteData,
   readSeoWriteData,
+  seoWriteDataJson,
 } from '../src/modules/translation/seo-core-write/seo-core-write.data';
 import { httpServerOf } from './http-server';
 import { createBookFixture } from './helpers/book-fixture';
@@ -644,7 +650,7 @@ describe('SEO core e2e (F09-1)', () => {
       versionId,
       input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
       new Prisma.Decimal('0.01'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.075')) },
       {
         volumes,
         gsc: [
@@ -658,7 +664,6 @@ describe('SEO core e2e (F09-1)', () => {
           },
         ],
         volumeSource: 'dataforseo',
-        providerCostUsd: new Prisma.Decimal('0.075'),
       },
     );
     const rows = await db.seoKeyword.findMany({
@@ -703,12 +708,11 @@ describe('SEO core e2e (F09-1)', () => {
       versionId,
       [],
       new Prisma.Decimal('0'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.075')) },
       {
         volumes: new Map<string, number | null>([['oblomov quotes', null]]),
         volumeSource: null,
         gsc: [],
-        providerCostUsd: new Prisma.Decimal('0.075'),
       },
     );
     const again = await db.seoKeyword.findMany({
@@ -774,6 +778,159 @@ describe('SEO core e2e (F09-1)', () => {
     await addSeoRunProviderCost(db, draft, new Prisma.Decimal('1'));
     const kept = await db.contentDraft.findUniqueOrThrow({ where: { id: draft.id } });
     expect((kept.data as { providerCostUsd: string }).providerCostUsd).toBe('0.175');
+  });
+
+  // F09-8, хвост F09-4: прибавка прерванного шага между чтением задачи шага записи и самой записью —
+  // и в цене ядра, и в данных хода, ровно один раз.
+  it('an interrupted-step add between the task read and the core write is counted once in both', async () => {
+    const versionId = await version();
+    const op = await db.llmOperation.create({
+      data: { kind: 'draft', limitUsd: 1, status: 'active', contentKind: 'seo_core_write' },
+    });
+    const draft = await db.contentDraft.create({
+      data: {
+        bookVersionId: versionId,
+        kind: 'seo_core_write',
+        status: 'building',
+        language: 'en',
+        operationId: op.id,
+        data: seoWriteDataJson({
+          ...emptySeoWriteData(),
+          step: 6,
+          costUsd: '0.02',
+          providerCostUsd: '0.1',
+        }),
+      },
+    });
+    const svc = app.get(SeoCoreService);
+    const writeBuild = svc.writeBuild.bind(svc) as SeoCoreService['writeBuild'];
+    const spy = jest
+      .spyOn(svc, 'writeBuild')
+      .mockImplementationOnce(async (...args): Promise<number | null> => {
+        await addSeoRunProviderCost(db, draft, new Prisma.Decimal('0.075'));
+        return writeBuild(...args);
+      });
+    const ctx = {
+      signal: new AbortController().signal,
+      renewLease: () => Promise.resolve(),
+    } as unknown as LlmTaskContext;
+    await app
+      .get(SeoCoreWriteHandler)
+      .handler.run(
+        { operationId: op.id, payload: { draftId: draft.id } } as unknown as LlmTask,
+        ctx,
+      );
+    spy.mockRestore();
+    const core = await db.seoCore.findUniqueOrThrow({ where: { bookVersionId: versionId } });
+    expect(core.lastCostUsd?.toString()).toBe('0.195');
+    const after = await db.contentDraft.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(readSeoWriteData(after.data).providerCostUsd).toBe('0.175');
+  });
+
+  // F09-8 (решение `F09 | F09-8` Q4): граница 90 дней — по самому свежему замеру ядра версии.
+  it('the volume is recent within 90 days of the last measure of the version', async () => {
+    const versionId = await version();
+    const svc = app.get(SeoCoreService);
+    await expect(svc.isVolumeRecent(versionId)).resolves.toBe(false);
+    const { sections } = await seed(versionId);
+    const [last, other] = sections.flatMap((s) => s.keywords);
+    const measured = (id: string, days: number) =>
+      db.seoKeyword.update({
+        where: { id },
+        data: { volumeCheckedAt: new Date(Date.now() - days * 24 * 60 * 60 * 1000) },
+      });
+    await measured(other.id, 200);
+    await measured(last.id, 91);
+    await expect(svc.isVolumeRecent(versionId)).resolves.toBe(false);
+    await measured(last.id, 89);
+    await expect(svc.isVolumeRecent(versionId)).resolves.toBe(true);
+  });
+
+  // Решение `F09 | F09-8` R5: сумма без одной из стран — число есть, запрет 90 дней повтор не держит.
+  it('a measure with a failed region keeps the number and allows a new measure', async () => {
+    const versionId = await version();
+    const [{ id }] = (await seed(versionId)).sections.flatMap((s) => s.keywords);
+    const { normalized } = await db.seoKeyword.findUniqueOrThrow({ where: { id } });
+    const svc = app.get(SeoCoreService);
+    const measure = (hasFailedRegion: boolean) =>
+      svc.writeBuild(
+        versionId,
+        [],
+        new Prisma.Decimal(0),
+        {},
+        {
+          volumes: new Map([[normalized, 40]]),
+          volumeSource: 'dataforseo',
+          gsc: null,
+          hasFailedRegion,
+        },
+      );
+    await measure(false);
+    await expect(svc.isVolumeRecent(versionId)).resolves.toBe(true);
+    await measure(true);
+    await expect(svc.isVolumeRecent(versionId)).resolves.toBe(false);
+    expect(await db.seoKeyword.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      volume: 40,
+      volumeCheckedAt: null,
+    });
+  });
+
+  // F09-8: еженедельный проход на настоящей базе — выборка, замок, запись колонок и новых строк.
+  it('the weekly GSC pass updates a published version with a built core, pinned rows too, once a week', async () => {
+    const versionId = await version();
+    const draftId = await version();
+    const core = await seed(versionId);
+    await seed(draftId);
+    await db.bookVersion.update({ where: { id: versionId }, data: { status: 'published' } });
+    await db.bookVersion.update({ where: { id: draftId }, data: { status: 'draft' } });
+    const pinned = find(core, 'Oblomov themes')!;
+    await auth(http().patch(`/admin/seo-keywords/${pinned.id}`))
+      .send({ target: 'main_faq' })
+      .expect(200);
+    // Ядра соседних тестов проходу не видны: иначе счётчик зависит от порядка тестов.
+    await db.seoCore.updateMany({
+      where: { bookVersionId: { notIn: [versionId, draftId] } },
+      data: { gscSyncedAt: new Date() },
+    });
+    const before = await db.seoCore.findUniqueOrThrow({ where: { bookVersionId: versionId } });
+    const query = (text: string) => ({
+      query: text,
+      page: 'https://bibliaris.com/en/book/x',
+      impressions: 9,
+      clicks: 2,
+      position: 3.5,
+    });
+    const asked = jest
+      .spyOn(app.get(GscClient), 'queriesForPages')
+      .mockResolvedValue([query('oblomov themes'), query('oblomov weekly phrase')]);
+    const keys = jest
+      .spyOn(app.get(SeoProvidersConfig), 'gsc')
+      .mockReturnValue({ clientEmail: 'e', privateKey: 'k', siteUrl: 'sc-domain:x' });
+    try {
+      const sync = app.get(SeoGscSyncService);
+      const { signal } = new AbortController();
+      await expect(sync.syncDue(signal)).resolves.toBe(1);
+      await expect(sync.syncDue(signal)).resolves.toBe(0);
+    } finally {
+      asked.mockRestore();
+      keys.mockRestore();
+    }
+    expect(await db.seoKeyword.findUniqueOrThrow({ where: { id: pinned.id } })).toMatchObject({
+      target: 'main_faq',
+      editorLocked: true,
+      gscImpressions: 9,
+      gscClicks: 2,
+    });
+    const added = await db.seoKeyword.findFirstOrThrow({
+      where: { core: { bookVersionId: versionId }, normalized: 'oblomov weekly phrase' },
+    });
+    expect(added).toMatchObject({ origin: 'gsc', gscImpressions: 9, editorLocked: false });
+    const after = await db.seoCore.findUniqueOrThrow({ where: { bookVersionId: versionId } });
+    expect(after.gscSyncedAt).toBeInstanceOf(Date);
+    expect(after.builtAt).toEqual(before.builtAt);
+    expect(after.lastCostUsd).toEqual(before.lastCostUsd);
+    const draft = await db.seoCore.findUniqueOrThrow({ where: { bookVersionId: draftId } });
+    expect(draft.gscSyncedAt).toBeNull();
   });
 
   // X2 (решение `F09 | F09-4 круг 5`): запись хода прибавляет свою разницу трат к значению в базе —

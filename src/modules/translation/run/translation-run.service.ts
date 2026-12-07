@@ -7,6 +7,7 @@ import {
 import { Language, LlmOperation, Prisma, TranslationRunLanguage } from '@prisma/client';
 import { RunSections, runSections } from './run-sections';
 import { analysisUpperUsd } from '../analysis-write/analysis-estimate';
+import { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
 import { worldUpperUsd } from '../world-write/world-estimate';
 import { WORLD_NEEDS_ANALYSIS } from '../world-write/world-write.constants';
 import { summaryUpperUsd } from '../summary-write/summary-estimate';
@@ -134,6 +135,7 @@ export class TranslationRunService {
     private readonly budget: LlmBudgetService,
     private readonly sources: TranslationSourceService,
     private readonly dossiers: DossierDemandService,
+    private readonly seoCoreWrite: SeoCoreWriteService,
   ) {}
 
   async estimate(
@@ -554,6 +556,11 @@ export class TranslationRunService {
       query.writeWorld && upperSource
         ? await worldUpperUsd(this.llm, upperSource, query.languages, sourceLanguage)
         : null;
+    // Автосборка SEO-ядра перед разделами (`F09 | F09-8`, Q3, Q5): условие то же, что в `finishLanguage`.
+    let seoCoreTotalUsd = zero();
+    const seoCores = upperSource
+      ? await this.seoCoreWrite.upperUsd(versionId, query.languages)
+      : null;
     let minLimitUsd = context.dossier?.suggestedLimitUsd ?? zero();
     let contextUsd = context.dossier?.estimateUsd ?? zero();
     // Вход сверх промпта, пока контекст не готов: от языка не зависит - один раз на оценку.
@@ -625,6 +632,8 @@ export class TranslationRunService {
       if (analysisUsd) analysisTotalUsd = analysisTotalUsd.add(analysisUsd);
       const worldUsd = worlds?.get(language) ?? null;
       if (worldUsd) worldTotalUsd = worldTotalUsd.add(worldUsd);
+      const seoCoreUsd = seoCores?.get(language) ?? null;
+      if (seoCoreUsd) seoCoreTotalUsd = seoCoreTotalUsd.add(seoCoreUsd);
       if (glossary) {
         minLimitUsd = minLimitUsd.add(glossary.suggestedLimitUsd);
         contextUsd = contextUsd.add(glossary.estimateUsd);
@@ -640,11 +649,13 @@ export class TranslationRunService {
         summaryUsd: summaryUsd && moneyUsd(summaryUsd),
         analysisUsd: analysisUsd && moneyUsd(analysisUsd),
         worldUsd: worldUsd && moneyUsd(worldUsd),
+        seoCoreUsd: seoCoreUsd && moneyUsd(seoCoreUsd),
         totalUsd: moneyUsd(
           totalUsd
             .add(summaryUsd ?? zero())
             .add(analysisUsd ?? zero())
-            .add(worldUsd ?? zero()),
+            .add(worldUsd ?? zero())
+            .add(seoCoreUsd ?? zero()),
         ),
       });
     }
@@ -666,12 +677,14 @@ export class TranslationRunService {
         summaryUsd: query.writeSummary ? moneyUsd(summaryTotalUsd) : null,
         analysisUsd: query.writeAnalysis ? moneyUsd(analysisTotalUsd) : null,
         worldUsd: query.writeWorld ? moneyUsd(worldTotalUsd) : null,
+        seoCoreUsd: seoCores ? moneyUsd(seoCoreTotalUsd) : null,
         totalUsd: moneyUsd(
           translationsUsd
             .add(contextUsd)
             .add(summaryTotalUsd)
             .add(analysisTotalUsd)
-            .add(worldTotalUsd),
+            .add(worldTotalUsd)
+            .add(seoCoreTotalUsd),
         ),
         minLimitUsd: moneyUsd(minLimitUsd),
         defaultLimitUsd: moneyUsd(budget?.defaultRunLimitUsd ?? zero()),

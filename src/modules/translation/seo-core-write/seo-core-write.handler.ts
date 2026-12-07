@@ -20,7 +20,7 @@ import {
   SeoProviderInterrupted,
 } from '../../seo-core/providers/provider-http';
 import { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.config';
-import { gscHits } from '../../seo-core/seo-gsc';
+import { rankedGscHits } from '../../seo-core/seo-gsc';
 import { normalizeSeoPhrase } from '../../seo-core/seo-normalize';
 import { SeoCoreService, type SeoBuildInput } from '../../seo-core/seo-core.service';
 import { ownsStepRun } from '../content-draft/step-run';
@@ -28,17 +28,17 @@ import { draftRowOf, runTaskInput } from '../draft-quality/run-regen';
 import { failRun, finishRun, stepGone } from '../draft-quality/run-steps';
 import { callShaped } from '../llm-shaped-call';
 import { pauseOnFailure } from '../pause-by-failure';
-import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.limits';
+import { SEO_CORE_MAX_KEYWORDS, SEO_GSC_PHRASES_MAX } from '../../seo-core/seo-core.limits';
 import {
   SEO_CORE_CLASSIFY_STAGE,
   SEO_CORE_EXPAND_STAGE,
   SEO_CORE_WRITE_TASK_KIND,
-  SEO_GSC_PHRASES_MAX,
   SEO_SUGGEST_CEILING_NOTE,
   SEO_SUGGEST_MAX,
   SEO_VOLUME_NONE_FIT_NOTE,
   SEO_VOLUME_PARTIAL_NOTE,
   SEO_VOLUME_PROVIDER_FAILED_NOTE,
+  SEO_VOLUME_RECENT_NOTE,
   SEO_VOLUME_REGION_FAILED_NOTE,
   SEO_WRITE_INVALID_RESPONSE,
   SEO_WRITE_STEP_UNKNOWN,
@@ -52,6 +52,7 @@ import {
   seoWriteDataJson,
   SeoWriteData,
   withStepDone,
+  hasFailedRegion,
   volumeSourceOf,
   withStepNote,
 } from './seo-core-write.data';
@@ -130,6 +131,19 @@ export async function addSeoRunProviderCost(
       ),
       "updatedAt" = ${utcTimestamp(new Date())}
     WHERE "id" = ${row.id} AND "status" = 'building' AND "operationId" = ${row.operationId}`;
+}
+
+/**
+ * Траты DataForSEO хода из базы — в транзакции записи ядра, после `ownsStepRun`: строка хода под
+ * `FOR UPDATE`, и прибавка прерванного шага (W1), пришедшая после чтения задачи, попадает
+ * и в `SeoCore.lastCostUsd` (решение `F09 | F09-8` о хвосте F09-4).
+ */
+async function storedProviderCost(
+  tx: Prisma.TransactionClient,
+  id: string,
+): Promise<Prisma.Decimal> {
+  const row = await tx.contentDraft.findUniqueOrThrow({ where: { id }, select: { data: true } });
+  return new Prisma.Decimal(readSeoWriteData(row.data).providerCostUsd);
 }
 
 /** Вход расширения: темы анализа и формы имён героев — только данные модели (решение `F09 | F09-3` Q6). */
@@ -222,12 +236,14 @@ export class SeoCoreWriteHandler {
         onWritten: async (tx, count) => {
           await persistSeoRun(tx, row, withStepDone(data, 'write', 'done', count));
         },
+        providerCostUsd: (tx) => storedProviderCost(tx, row.id),
       },
       {
         volumes: data.volumes === null ? null : new Map(Object.entries(data.volumes)),
         volumeSource: volumeSourceOf(data),
         gsc: data.gsc,
-        providerCostUsd: new Prisma.Decimal(data.providerCostUsd),
+        gscAt: data.gscAt === null ? row.createdAt : new Date(data.gscAt),
+        hasFailedRegion: hasFailedRegion(data),
       },
     );
     if (written === null) return stepGone(this.tasks, row.operationId);
@@ -284,20 +300,16 @@ export class SeoCoreWriteHandler {
   ): Promise<SeoWriteData> {
     const credentials = this.providers.gsc();
     if (!credentials) return { ...data, gscDone: true, gsc: null };
+    const gscAt = new Date().toISOString();
     const rows = await this.gsc.queriesForPages(credentials, input.bookPath, providerCall(ctx));
-    const entityIdByKey = new Map(
-      input.entities.filter((e) => e.visible).map((e) => [e.key, e.id] as const),
-    );
-    const hits = gscHits(rows, input.bookPath, entityIdByKey).sort(
-      (a, b) => b.impressions - a.impressions || b.clicks - a.clicks,
-    );
-    return { ...data, gscDone: true, gsc: hits };
+    return { ...data, gscDone: true, gsc: rankedGscHits(rows, input), gscAt };
   }
 
   /**
    * Подсказки DataForSEO (решение `F09 | F09-4` Q3): до трёх затравок с названием, первый регион.
    * До вызова резервируется замер частоты всего списка во всех регионах; не влезает в потолок U6 —
-   * подсказки пропускаются пометкой шага, без паузы.
+   * подсказки пропускаются пометкой шага, без паузы. Частоту мерили меньше 90 дней назад — подсказки
+   * тоже не спрашиваются (решение `F09 | F09-8` Q4), пометку несёт шаг частоты.
    */
   private async expandSuggest(
     row: ContentDraft,
@@ -306,7 +318,9 @@ export class SeoCoreWriteHandler {
     ctx: LlmTaskContext,
   ): Promise<LlmTaskStepResult> {
     const credentials = this.providers.dataForSeo();
-    if (!credentials) return this.expandNext(row, { ...data, suggested: [] });
+    if (!credentials || (await this.seoCore.isVolumeRecent(row.bookVersionId, row.createdAt))) {
+      return this.expandNext(row, { ...data, suggested: [] });
+    }
     const seeds = suggestSeeds(input);
     // Резерв на частоту — по уникальным нормализованным фразам сборки, расширения, GSC и ядра;
     // подсказки сверху без свода (решение `F09 | F09-4 круг 5` X5): на пересборке те же фразы
@@ -366,6 +380,11 @@ export class SeoCoreWriteHandler {
   ): Promise<LlmTaskStepResult> {
     const credentials = this.providers.dataForSeo();
     if (!credentials) return this.save(row, withStepDone(data, 'volume', 'skipped', null));
+    // `done`, а не `skipped`: пропуск записал бы `volumeSource: estimate` поверх измеренного ядра.
+    if (await this.seoCore.isVolumeRecent(row.bookVersionId, row.createdAt)) {
+      const kept = withStepDone(data, 'volume', 'done', 0, { volumes: null });
+      return this.save(row, withStepNote(kept, 'volume', SEO_VOLUME_RECENT_NOTE));
+    }
     const locked = await this.prisma.seoKeyword.findMany({
       where: { core: { bookVersionId: row.bookVersionId }, editorLocked: true },
       select: { phrase: true },

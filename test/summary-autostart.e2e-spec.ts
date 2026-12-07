@@ -13,9 +13,11 @@ import {
   CONTENT_AUTOSTART_TASK_KIND,
 } from '../src/modules/translation/autostart/content-autostart.constants';
 import { RunStepSupportService } from '../src/modules/translation/run/run-step-support.service';
+import { SeoCoreWriteService } from '../src/modules/translation/seo-core-write/seo-core-write.service';
 import { httpServerOf } from './http-server';
 import { cleanupBookWithRights, createBookWithRights } from './helpers/book-with-rights';
 import { llmCallName } from './helpers/llm-call-name';
+import { disableSeoCoreStage, resetSeoCoreStage } from './helpers/seo-core-stage';
 import { grantStaffRoles } from './helpers/staff-roles';
 
 /**
@@ -108,6 +110,7 @@ describe('Summary autostart from a translation run (e2e)', () => {
       summary_full_write: { text: 'Anna lives the whole book.\n\nShe stays to the end.' },
       summary_brief_write: { text: 'Anna lives.\n\nShe stays.' },
       summary_review: { verdict: 'ok', remarks: [] },
+      seo_core_expand: { queries: ['book fr film'] },
     })[name];
 
   let app: INestApplication;
@@ -248,11 +251,13 @@ describe('Summary autostart from a translation run (e2e)', () => {
 
   const autostartOps = (runId: string) =>
     prisma.llmOperation.findMany({
-      where: { translationRunId: runId, kind: 'draft', limitUsd: 0 },
+      where: { translationRunId: runId, kind: 'draft', limitUsd: 0, contentKind: 'summary_write' },
       orderBy: { createdAt: 'asc' },
     });
   const autoRows = (langId: string) =>
-    prisma.contentDraft.findMany({ where: { translationRunLanguageId: langId } });
+    prisma.contentDraft.findMany({
+      where: { translationRunLanguageId: langId, kind: 'summary_write' },
+    });
   const SUMMARY_STAGES = [
     'summary_section_write',
     'summary_full_write',
@@ -282,6 +287,7 @@ describe('Summary autostart from a translation run (e2e)', () => {
       .expect(200);
     token = (res.body as { accessToken: string }).accessToken;
     adminId = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
+    await disableSeoCoreStage(prisma);
     await resetBudget();
   });
 
@@ -323,6 +329,7 @@ describe('Summary autostart from a translation run (e2e)', () => {
   });
 
   afterAll(async () => {
+    await resetSeoCoreStage(prisma);
     for (const slug of slugs) await cleanupBookWithRights(prisma, slug);
     await app.close();
   });
@@ -576,7 +583,11 @@ describe('Summary autostart from a translation run (e2e)', () => {
     expect(await autoRows(langs.fr.id)).toHaveLength(1);
     expect(
       await prisma.contentDraft.count({
-        where: { bookVersionId: langs.fr.versionId, status: { not: 'discarded' } },
+        where: {
+          bookVersionId: langs.fr.versionId,
+          kind: 'summary_write',
+          status: { not: 'discarded' },
+        },
       }),
     ).toBe(0);
   });
@@ -641,6 +652,51 @@ describe('Summary autostart from a translation run (e2e)', () => {
       skipReason: 'AUTOSTART_SKIPPED_LLM_DISABLED',
     });
     expect(await autoRows(later.langs.fr.id)).toHaveLength(0);
+  });
+
+  // F09-8: сборка SEO-ядра - первое звено; её отказ на старте (этап выключен) проверяют все тесты выше.
+  describe('SEO core before the sections (F09-8)', () => {
+    beforeEach(() => resetSeoCoreStage(prisma));
+    afterEach(() => disableSeoCoreStage(prisma));
+
+    it('the summary waits for the core build and starts once the build has failed', async () => {
+      const { run, langs } = await translationRun();
+      await finish(langs.fr.id);
+      await drain();
+      const seo = await prisma.contentDraft.findFirstOrThrow({
+        where: { translationRunLanguageId: langs.fr.id, kind: 'seo_core_write' },
+        include: { operation: true },
+      });
+      expect(seo.operation.translationRunId).toBe(run.id);
+      // Заглушка на `seo_core_classify` отвечает не по форме: разметка отказала, сборка не записана,
+      // а пересказ всё равно написан.
+      expect([seo.status, seo.operation.status, seo.failedReason]).toEqual([
+        'failed',
+        'failed',
+        'SEO_WRITE_INVALID_RESPONSE',
+      ]);
+      expect(await prisma.seoCore.count({ where: { bookVersionId: langs.fr.versionId } })).toBe(0);
+      expect((await autoRows(langs.fr.id))[0]).toMatchObject({ status: 'ready' });
+      const firstSummary = calls.findIndex((c) => SUMMARY_STAGES.includes(c));
+      const lastSeo = calls.lastIndexOf('seo_core_classify');
+      expect(lastSeo).toBeGreaterThanOrEqual(0);
+      expect(firstSummary).toBeGreaterThan(lastSeo);
+    });
+
+    it('two parallel starts of one language: one core run, the second is a duplicate or in progress (L-019)', async () => {
+      const { run, langs } = await translationRun();
+      const svc = app.get(SeoCoreWriteService);
+      const link = { translationRunLanguageId: langs.fr.id, translationRunId: run.id };
+      const start = () => svc.start(langs.fr.versionId, undefined, adminId, link);
+      const results = await Promise.allSettled([start(), start()]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const own = { translationRunLanguageId: langs.fr.id, kind: 'seo_core_write' as const };
+      expect(await prisma.contentDraft.count({ where: own })).toBe(1);
+      // Ход отброшен: живого хода нет, второй автозапуск языка держит только индекс.
+      await prisma.contentDraft.updateMany({ where: own, data: { status: 'discarded' } });
+      await expect(start()).rejects.toMatchObject({ response: { code: 'AUTOSTART_DUPLICATE' } });
+      expect(await prisma.contentDraft.count({ where: own })).toBe(1);
+    });
   });
 
   it('the full filled by the editor without a run - the autostart starts, the full of the run is a proposal (Р9)', async () => {

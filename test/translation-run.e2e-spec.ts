@@ -44,6 +44,7 @@ import {
 import { httpServerOf } from './http-server';
 import { cleanupBookWithRights, createBookWithRights } from './helpers/book-with-rights';
 import { llmCallName } from './helpers/llm-call-name';
+import { disableSeoCoreStage, resetSeoCoreStage } from './helpers/seo-core-stage';
 import { grantStaffRoles } from './helpers/staff-roles';
 
 /**
@@ -1966,9 +1967,15 @@ describe('Translation run (e2e)', () => {
             .query({ languages: 'es,fr', ...(writeSummary ? { writeSummary } : {}) }),
         ).expect(200)
       ).body as {
-        languages: Array<{ language: string; summaryUsd: string | null; totalUsd: string }>;
+        languages: Array<{
+          language: string;
+          summaryUsd: string | null;
+          seoCoreUsd: string | null;
+          totalUsd: string;
+        }>;
         translationsUsd: string;
         summaryUsd: string | null;
+        seoCoreUsd: string | null;
         totalUsd: string;
         minLimitUsd: string;
       };
@@ -1976,19 +1983,39 @@ describe('Translation run (e2e)', () => {
     const on = await estimate('true');
     expect(off.summaryUsd).toBeNull();
     expect(off.languages.map((l) => l.summaryUsd)).toEqual([null, null]);
+    // Без разделов ядро не собирается (`F09 | F09-8`, Q3).
+    expect([off.seoCoreUsd, ...off.languages.map((l) => l.seoCoreUsd)]).toEqual([null, null, null]);
     expect(await estimate('false')).toEqual(off);
     const dec = (v: string) => new Prisma.Decimal(v);
     let sum = new Prisma.Decimal(0);
+    let cores = new Prisma.Decimal(0);
     for (const [i, l] of on.languages.entries()) {
       const summary = dec(l.summaryUsd as string);
+      const core = dec(l.seoCoreUsd as string);
       expect(summary.gt(0)).toBe(true);
-      expect(dec(l.totalUsd).sub(dec(off.languages[i].totalUsd)).eq(summary)).toBe(true);
+      expect(core.gt(0)).toBe(true);
+      expect(dec(l.totalUsd).sub(dec(off.languages[i].totalUsd)).eq(summary.add(core))).toBe(true);
       sum = sum.add(summary);
+      cores = cores.add(core);
     }
     expect(dec(on.summaryUsd as string).eq(sum)).toBe(true);
-    expect(dec(on.totalUsd).sub(dec(off.totalUsd)).eq(sum)).toBe(true);
+    expect(dec(on.seoCoreUsd as string).eq(cores)).toBe(true);
+    expect(dec(on.totalUsd).sub(dec(off.totalUsd)).eq(sum.add(cores))).toBe(true);
     expect(on.translationsUsd).toBe(off.translationsUsd);
     expect(on.minLimitUsd).toBe(off.minLimitUsd);
+    // Этап сборки выключен: строки ядра нет, перевод и пересказ считаются как прежде (F09-8).
+    await disableSeoCoreStage(prisma);
+    try {
+      const noCore = await estimate('true');
+      expect([noCore.seoCoreUsd, ...noCore.languages.map((l) => l.seoCoreUsd)]).toEqual([
+        null,
+        null,
+        null,
+      ]);
+      expect(dec(noCore.totalUsd).eq(dec(on.totalUsd).sub(cores))).toBe(true);
+    } finally {
+      await resetSeoCoreStage(prisma);
+    }
     // Не «да» и не «нет» - 400, а не молча выключенный флаг.
     await auth(
       http()
@@ -2004,9 +2031,11 @@ describe('Translation run (e2e)', () => {
         language: string;
         summaryUsd: string | null;
         analysisUsd: string | null;
+        seoCoreUsd: string | null;
         totalUsd: string;
       }>;
       translationsUsd: string;
+      seoCoreUsd: string | null;
       summaryUsd: string | null;
       analysisUsd: string | null;
       totalUsd: string;
@@ -2033,11 +2062,13 @@ describe('Translation run (e2e)', () => {
       const analysis = dec(l.analysisUsd as string);
       expect(analysis.gt(0)).toBe(true);
       expect(l.summaryUsd).toBeNull();
-      expect(dec(l.totalUsd).sub(dec(off.languages[i].totalUsd)).eq(analysis)).toBe(true);
+      const withCore = analysis.add(dec(l.seoCoreUsd as string));
+      expect(dec(l.totalUsd).sub(dec(off.languages[i].totalUsd)).eq(withCore)).toBe(true);
       sum = sum.add(analysis);
     }
     expect(dec(on.analysisUsd as string).eq(sum)).toBe(true);
-    expect(dec(on.totalUsd).sub(dec(off.totalUsd)).eq(sum)).toBe(true);
+    const cores = dec(on.seoCoreUsd as string);
+    expect(dec(on.totalUsd).sub(dec(off.totalUsd)).eq(sum.add(cores))).toBe(true);
     expect(on.translationsUsd).toBe(off.translationsUsd);
     expect(on.minLimitUsd).toBe(off.minLimitUsd);
     // Оба раздела: каждая строка - своя, итог - обе суммы.
@@ -2048,7 +2079,11 @@ describe('Translation run (e2e)', () => {
     expect(
       dec(both.totalUsd)
         .sub(dec(off.totalUsd))
-        .eq(dec(on.analysisUsd as string).add(dec(summaryOnly.summaryUsd as string))),
+        .eq(
+          dec(on.analysisUsd as string)
+            .add(dec(summaryOnly.summaryUsd as string))
+            .add(cores),
+        ),
     ).toBe(true);
     await auth(
       http()

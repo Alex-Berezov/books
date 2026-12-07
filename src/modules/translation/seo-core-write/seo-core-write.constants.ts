@@ -20,12 +20,6 @@ export const SEO_EXPAND_MAX = 300;
 /** Потолок подсказок DataForSEO после свода дублей (решение `F09 | F09-4` Q3), отдельно от модели. */
 export const SEO_SUGGEST_MAX = 100;
 
-/**
- * Потолок новых фраз из запросов GSC (`F09-4`): берутся по убыванию показов; сверх — хвост без
- * показов, который разметка моделью оплачивала бы впустую. Колонки GSC пишутся всем найденным.
- */
-export const SEO_GSC_PHRASES_MAX = 200;
-
 /** Подсказки DataForSEO пропущены: не влезли в потолок U6 с резервом на частоту (Q3). */
 export const SEO_SUGGEST_CEILING_NOTE = 'suggestions_ceiling';
 /** Частота измерена не у всех строк: остаток не влез в потолок U6 (решение `F09 | F09-4 круг 1` R4). */
@@ -35,6 +29,12 @@ export const SEO_VOLUME_PARTIAL_NOTE = 'volume_partial';
  * `volume_partial` с нулём: ноль замеров бывает и у оплаченного шага без данных (ревью круг 6).
  */
 export const SEO_VOLUME_NONE_FIT_NOTE = 'volume_none_fit';
+
+/**
+ * Частоту версии мерили меньше 90 дней назад: DataForSEO не спрошен, прежние числа держатся
+ * (решение `F09 | F09-8` Q4).
+ */
+export const SEO_VOLUME_RECENT_NOTE = 'volume_recent';
 
 /**
  * Задача региона отказала, частота — по ответившим регионам (решение `F09 | F09-4 круг 2` V2):

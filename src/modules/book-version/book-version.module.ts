@@ -28,8 +28,8 @@ import { SeoCoreModule } from '../seo-core/seo-core.module';
     // LEGACY-006: резолвинг authorId по имени живёт в AuthorService — модуль-лист,
     // поэтому кольца с RightsIntakeModule не возникает.
     AuthorModule,
-    // F09-5 (S9): пересчёт покрытия ключей описания. Модуль-лист: сам ничего не импортирует,
-    // кольца нет.
+    // F09-5 (S9): пересчёт покрытия ключей описания. Модуль-лист: импортирует только
+    // реестр фоновых механизмов (F09-8), кольца нет.
     SeoCoreModule,
   ],
   controllers: [BookVersionController],

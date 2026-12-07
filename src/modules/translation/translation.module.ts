@@ -15,6 +15,7 @@ import {
   ANALYSIS_AUTOSTART_TASK_KIND,
   WORLD_AUTOSTART_TASK_KIND,
   CONTENT_AUTOSTART_TASK_KIND,
+  SEO_CORE_AUTOSTART_TASK_KIND,
 } from './autostart/content-autostart.constants';
 import { ContentAutostartHandler } from './autostart/content-autostart.handler';
 import { COMPARE_TASK_KIND } from './compare/compare.constants';
@@ -245,6 +246,8 @@ export class TranslationModule implements OnModuleInit {
     this.handlers.register(ANALYSIS_AUTOSTART_TASK_KIND, this.autostartTasks.handler);
     // Автозапуск мира (`F08-9b`) - тот же обработчик своим видом задачи (как `F07-3b`).
     this.handlers.register(WORLD_AUTOSTART_TASK_KIND, this.autostartTasks.handler);
+    // Автозапуск сборки SEO-ядра перед разделами (`F09-8`) - тот же обработчик своим видом задачи.
+    this.handlers.register(SEO_CORE_AUTOSTART_TASK_KIND, this.autostartTasks.handler);
     // Генерация иллюстрации снята (`F08-11d-1`): этапа `world_image` в реестре нет, задачи вида,
     // оставшиеся от прежней генерации, закрывает сливной обработчик - `failed` без вызова модели.
     this.handlers.register(WORLD_IMAGE_TASK_KIND, this.worldImageTasks.handler);

@@ -59,7 +59,12 @@ export class SeoKeywordResponseDto {
   @ApiProperty({ type: Number, nullable: true, description: 'Measured monthly searches' })
   volume!: number | null;
 
-  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    description: 'null: not measured, or the sum lacks a region that refused',
+  })
   volumeCheckedAt!: Date | null;
 
   @ApiProperty({

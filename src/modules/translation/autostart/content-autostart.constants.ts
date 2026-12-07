@@ -21,6 +21,16 @@ export const ANALYSIS_AUTOSTART_TASK_KIND = 'content_autostart_analysis';
 export const WORLD_AUTOSTART_TASK_KIND = 'content_autostart_world';
 
 /**
+ * Задача автозапуска сборки SEO-ядра (`F09-8`) - первое звено: ставится вместе с разделами по `done`
+ * языка, разделы ждут её хода. Свой вид задачи - как у анализа: при откате по тегу прежний образ её
+ * не забирает, разделы идут без ядра.
+ */
+export const SEO_CORE_AUTOSTART_TASK_KIND = 'content_autostart_seo_core';
+
+/** Причина ожидания задачи раздела в `lastError` (`F09-8`): сборка SEO-ядра версии ещё идёт. */
+export const SECTION_AUTOSTART_WAITS_FOR_SEO_CORE = 'WAITS_FOR_SEO_CORE';
+
+/**
  * Причина ожидания задачи автозапуска мира в `lastError` (решение арбитра `F08 | F08-9b`, Q1): ход
  * анализа версии языка ещё идёт. Не код отказа и не причина строки хода - только видно на странице
  * операций, что задача ждёт.
@@ -55,20 +65,25 @@ export const AUTOSTART_CANCELLED = 'AUTOSTART_CANCELLED';
 export const AUTOSTART_NOTHING_TO_START = 'AUTOSTART_NOTHING_TO_START';
 
 /** Виды раздела, которые стартуют сами (`F06-5`, `F07-3b`, `F08-9b`). */
-export type AutostartKind = Extract<
-  ContentDraftKind,
-  'summary_write' | 'analysis_write' | 'world_write'
->;
+export const SECTION_AUTOSTART_KINDS = [
+  'summary_write',
+  'analysis_write',
+  'world_write',
+] as const satisfies readonly ContentDraftKind[];
+
+/** Виды хода, которые стартует автозапуск: разделы и сборка SEO-ядра перед ними (`F09-8`). */
+export type AutostartKind = (typeof SECTION_AUTOSTART_KINDS)[number] | 'seo_core_write';
 
 /** Вид задачи автозапуска по виду хода раздела. */
 export const AUTOSTART_TASK_KINDS: Readonly<Record<AutostartKind, string>> = {
   summary_write: CONTENT_AUTOSTART_TASK_KIND,
   analysis_write: ANALYSIS_AUTOSTART_TASK_KIND,
   world_write: WORLD_AUTOSTART_TASK_KIND,
+  seo_core_write: SEO_CORE_AUTOSTART_TASK_KIND,
 };
 
-/** Виды хода раздела, которые стартуют сами, - ключи `AUTOSTART_TASK_KINDS`, один список на все места. */
-export const AUTOSTART_KINDS = Object.keys(AUTOSTART_TASK_KINDS) as AutostartKind[];
+/** Виды хода автозапуска - ключи `AUTOSTART_TASK_KINDS`; только разделы - `SECTION_AUTOSTART_KINDS`. */
+const AUTOSTART_KINDS = Object.keys(AUTOSTART_TASK_KINDS) as AutostartKind[];
 
 /**
  * Вид хода по виду задачи - обратной таблицей `AUTOSTART_TASK_KINDS`: `content_autostart` -

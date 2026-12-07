@@ -74,12 +74,15 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     worldEntityId: string | null;
     excludeReason: string | null;
     noPage: boolean;
+    origin?: string;
   }
 
   function service(
     opts: {
       coreSize?: number;
       existing?: Row[];
+      gscSyncedAt?: Date;
+      volumeCheckedAt?: Date | null;
       keyword?: object;
       current?: object | null;
       entity?: { id: string; isVisible: boolean } | null;
@@ -106,6 +109,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       seoCore: {
         upsert: jest.fn().mockResolvedValue({ id: 'core-1' }),
         update: jest.fn().mockResolvedValue({}),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ gscSyncedAt: opts.gscSyncedAt ?? null }),
       },
       seoKeyword: {
         count: jest.fn(() => read(opts.coreSize ?? 0)),
@@ -124,6 +128,9 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       seoCore: { findUnique: jest.fn().mockResolvedValue(null) },
       seoKeyword: {
         findUnique: jest.fn().mockResolvedValue(opts.keyword ?? null),
+        aggregate: jest
+          .fn()
+          .mockResolvedValue({ _max: { volumeCheckedAt: opts.volumeCheckedAt ?? null } }),
         // запись мимо транзакции: откат её не вернул бы (B09)
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -278,7 +285,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         },
       ],
       new Prisma.Decimal('0.02'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.1')) },
       {
         volumes: new Map<string, number | null>([
           ['обломов и ольга', 0],
@@ -296,7 +303,6 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
           },
         ],
         volumeSource: 'dataforseo',
-        providerCostUsd: new Prisma.Decimal('0.1'),
       },
     );
     // частота и GSC — одной записью на колонку, закреплённая строка тоже (product.md §3)
@@ -374,12 +380,11 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         },
       ],
       new Prisma.Decimal('0'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.075')) },
       {
         volumes: new Map([['обломов цитаты', 500]]),
         volumeSource: 'dataforseo',
         gsc: null,
-        providerCostUsd: new Prisma.Decimal('0.075'),
       },
     );
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
@@ -412,12 +417,11 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       'v1',
       [],
       new Prisma.Decimal('0'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.075')) },
       {
         volumes: new Map([['обломов цитаты', null]]),
         volumeSource: null,
         gsc: null,
-        providerCostUsd: new Prisma.Decimal('0.075'),
       },
     );
     const call = tx.$executeRaw.mock.calls[0] as unknown[];
@@ -427,18 +431,129 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     );
   });
 
+  // F09-8 (решение `F09 | F09-8` Q4): граница 90 дней, замеров не было — мерить можно.
+  it.each([
+    [null, false],
+    [91, false],
+    [89, true],
+  ])('isVolumeRecent: last measure %s days ago - %s', async (days, expected) => {
+    const volumeCheckedAt =
+      days === null ? null : new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const { svc, prisma } = service({ volumeCheckedAt });
+    await expect(svc.isVolumeRecent('v1')).resolves.toBe(expected);
+    expect(prisma.seoKeyword.aggregate).toHaveBeenCalledTimes(1);
+    expect(prisma.seoKeyword.aggregate).toHaveBeenCalledWith({
+      where: { core: { bookVersionId: 'v1' } },
+      _max: { volumeCheckedAt: true },
+    });
+  });
+
+  // F09-8 (решение `F09 | F09-8` R3): ход после паузы не пишет старый ответ GSC поверх еженедельного.
+  it.each([
+    ['newer core', new Date('2026-12-07T00:00:00Z'), false],
+    ['older core', new Date('2026-11-01T00:00:00Z'), true],
+    ['same time', new Date('2026-11-20T00:00:00Z'), true],
+  ])('build with a GSC answer of 2026-11-20, %s: written %s', async (_, gscSyncedAt, isWritten) => {
+    const gscAt = new Date('2026-11-20T00:00:00Z');
+    const { svc, tx } = service({ existing: [row('a', 'обломов и ольга')], gscSyncedAt });
+    const hit = {
+      phrase: 'обломов сон',
+      normalized: 'обломов сон',
+      impressions: 7,
+      clicks: 1,
+      position: 4,
+      hint: { target: 'summary' as const, worldEntityId: null },
+    };
+    await svc.writeBuild(
+      'v1',
+      [{ phrase: hit.phrase, normalized: hit.normalized, origin: 'gsc', tier: null, model: null }],
+      new Prisma.Decimal(0),
+      {},
+      { volumes: null, volumeSource: null, gsc: [hit], gscAt },
+    );
+    expect(tx.seoCore.findUniqueOrThrow).toHaveBeenCalledTimes(1);
+    expect(tx.seoCore.findUniqueOrThrow).toHaveBeenCalledWith({
+      where: { id: 'core-1' },
+      select: { gscSyncedAt: true },
+    });
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(isWritten ? 1 : 0);
+    const [created] = createdRows(tx);
+    // Новая фраза входит и с устаревшим ответом, подсказка раздела остаётся.
+    expect(created).toMatchObject({ normalized: 'обломов сон', target: 'summary' });
+    expect('gscImpressions' in (created as object)).toBe(isWritten);
+    const { data } = (tx.seoCore.update.mock.calls[0] as unknown as [{ data: object }])[0];
+    expect((data as { gscSyncedAt?: Date }).gscSyncedAt).toEqual(isWritten ? gscAt : undefined);
+  });
+
+  // Ревью F09-8 круг 2: запрос, добавленный проходом GSC за время паузы хода, остаётся на месте.
+  it.each([
+    ['newer core', new Date('2026-12-07T00:00:00Z'), 'none', 0],
+    ['older core', new Date('2026-11-01T00:00:00Z'), 'none', 1],
+    ['newer core, the phrase is in the build', new Date('2026-12-07T00:00:00Z'), 'build', 1],
+    ['newer core, the phrase is in its GSC answer', new Date('2026-12-07T00:00:00Z'), 'gsc', 1],
+  ])('build with a GSC answer of 2026-11-20, %s: moved rows', async (_, at, known, moved) => {
+    const phrase = 'курица на ужин';
+    const hit = { phrase, normalized: phrase, impressions: 1, clicks: 0, position: 9, hint: null };
+    const { svc, tx } = service({
+      existing: [{ ...row('g', phrase, { target: 'world' }), origin: 'gsc' }],
+      gscSyncedAt: at,
+    });
+    await svc.writeBuild(
+      'v1',
+      known === 'build'
+        ? [{ phrase, normalized: phrase, origin: 'gsc', tier: null, model: null }]
+        : [],
+      new Prisma.Decimal(0),
+      {},
+      {
+        volumes: null,
+        volumeSource: null,
+        gsc: known === 'gsc' ? [hit] : [],
+        gscAt: new Date('2026-11-20T00:00:00Z'),
+      },
+    );
+    expect(tx.seoKeyword.updateMany).toHaveBeenCalledTimes(moved);
+  });
+
+  // Решение `F09 | F09-8` R5: и новая строка с суммой без одной из стран - без даты замера.
+  it.each([
+    [true, null],
+    [false, expect.any(Date) as unknown],
+  ])('build: a new row measured with a failed region (%s)', async (hasFailedRegion, checkedAt) => {
+    const { svc, tx } = service();
+    const phrase = 'обломов экранизация';
+    await svc.writeBuild(
+      'v1',
+      [{ phrase, normalized: phrase, origin: 'llm', tier: 'mid', model: null }],
+      new Prisma.Decimal(0),
+      {},
+      {
+        volumes: new Map([[phrase, 40]]),
+        volumeSource: 'dataforseo',
+        gsc: null,
+        hasFailedRegion,
+      },
+    );
+    expect(createdRows(tx)[0]).toMatchObject({ volume: 40, volumeCheckedAt: checkedAt });
+  });
+
+  it('isVolumeRecent of a run counts from its creation, not from now', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const { svc } = service({ volumeCheckedAt: new Date(Date.now() - 91 * day) });
+    await expect(svc.isVolumeRecent('v1', new Date(Date.now() - 2 * day))).resolves.toBe(true);
+  });
+
   it('build: no number this time keeps the previous volume source', async () => {
     const { svc, tx } = service({ existing: [row('a', 'обломов и ольга', { volume: 300 })] });
     await svc.writeBuild(
       'v1',
       [],
       new Prisma.Decimal('0'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.3')) },
       {
         volumes: null,
         volumeSource: null,
         gsc: null,
-        providerCostUsd: new Prisma.Decimal('0.3'),
       },
     );
     expect(tx.$executeRaw).not.toHaveBeenCalled();
@@ -453,12 +568,11 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       'v1',
       [],
       new Prisma.Decimal('0'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal('0.075')) },
       {
         volumes: new Map([['обломов и ольга', 40]]),
         gsc: null,
         volumeSource: 'dataforseo',
-        providerCostUsd: new Prisma.Decimal('0.075'),
       },
     );
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
@@ -477,12 +591,11 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       'v1',
       [],
       new Prisma.Decimal('0'),
-      {},
+      { providerCostUsd: () => Promise.resolve(new Prisma.Decimal(0)) },
       {
         volumes: null,
         gsc: [],
         volumeSource: 'estimate',
-        providerCostUsd: new Prisma.Decimal(0),
       },
     );
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);

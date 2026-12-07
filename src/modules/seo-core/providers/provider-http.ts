@@ -67,8 +67,8 @@ export const retryDelayMs = (retryAfter: string | null): number => {
   return Math.min(ms, SEO_PROVIDER_RETRY_MAX_MS);
 };
 
-/** Пауза, которую прерывает остановка шага. */
-const pause = (ms: number, signal?: AbortSignal): Promise<void> =>
+/** Пауза, которую прерывает остановка шага или прохода. */
+export const pause = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason as Error);
     const timer = setTimeout(() => {

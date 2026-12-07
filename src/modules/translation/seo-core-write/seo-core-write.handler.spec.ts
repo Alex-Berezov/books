@@ -67,6 +67,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     locked?: Array<{ phrase: string }>;
     /** Нормализованные фразы ядра версии (резерв подсказок, X5). */
     core?: string[];
+    isVolumeRecent?: boolean;
   }
 
   function setup(
@@ -156,6 +157,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     };
     const seoCore = {
       buildInput: jest.fn().mockResolvedValue(input),
+      isVolumeRecent: jest.fn().mockResolvedValue(providerSetup.isVolumeRecent ?? false),
       // Записано строк: новые и перенесённые (`writeBuild` считает сам); отметку шага ход пишет
       // в той же транзакции — `onWritten` получает транзакцию записи ядра.
       writeBuild: jest.fn(
@@ -591,7 +593,6 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       const measure = call[4] as {
         volumes: Map<string, number | null>;
         gsc: Array<{ normalized: string; hint: unknown }>;
-        providerCostUsd: Prisma.Decimal;
       };
       expect(measure.volumes.get('обломов гончаров')).toBe('обломов гончаров'.length);
       expect(call[4]).toMatchObject({ volumeSource: 'dataforseo' });
@@ -601,7 +602,85 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
           hint: { target: 'world_entity', worldEntityId: 'e-stolz' },
         }),
       ]);
-      expect(measure.providerCostUsd.toString()).toBe('0.17');
+    });
+
+    // F09-8, хвост F09-4: прибавка прерванного шага пришла после чтения задачи - в цену ядра идёт
+    // значение строки хода под замком, а не прочитанное задачей.
+    it('the write step takes the DataForSEO cost from the locked run row, not from the task read', async () => {
+      const { handler, seoCore, row } = setup([], {
+        ...emptySeoWriteData(),
+        step: 6,
+        providerCostUsd: '0.1',
+      });
+      await handler.handler.run(TASK, ctx);
+      const hooks = (seoCore.writeBuild.mock.calls[0] as unknown[])[3] as {
+        providerCostUsd: (tx: unknown) => Promise<Prisma.Decimal>;
+      };
+      const findUniqueOrThrow = jest.fn().mockResolvedValue({
+        data: { ...emptySeoWriteData(), step: 6, providerCostUsd: '0.175' },
+      });
+      const cost = await hooks.providerCostUsd({ contentDraft: { findUniqueOrThrow } });
+      expect(cost.toString()).toBe('0.175');
+      expect(findUniqueOrThrow).toHaveBeenCalledTimes(1);
+      expect(findUniqueOrThrow).toHaveBeenCalledWith({
+        where: { id: row.id },
+        select: { data: true },
+      });
+    });
+
+    // Решения `F09 | F09-8` R3, R5: когда получен ответ GSC и была ли сумма без одной из стран.
+    it('the write step passes the time of the GSC answer and a failed region', async () => {
+      const measureOf = async (data: object) => {
+        const { handler, row, seoCore } = setup([], { ...emptySeoWriteData(), step: 6, ...data });
+        Object.assign(row, { createdAt: new Date('2026-11-01T00:00:00.000Z') });
+        await handler.handler.run(TASK, ctx);
+        return (seoCore.writeBuild.mock.calls[0] as unknown[])[4];
+      };
+      const steps = emptySeoWriteData().steps.map((s) =>
+        s.name === 'volume' ? { ...s, note: 'volume_partial,volume_region_failed:Portugal' } : s,
+      );
+      expect(await measureOf({ gscAt: '2026-11-20T00:00:00.000Z', steps })).toMatchObject({
+        gscAt: new Date('2026-11-20T00:00:00.000Z'),
+        hasFailedRegion: true,
+      });
+      // Ход до F09-8 времени запроса не хранит — старт хода.
+      expect(await measureOf({})).toMatchObject({
+        gscAt: new Date('2026-11-01T00:00:00.000Z'),
+        hasFailedRegion: false,
+      });
+    });
+
+    // F09-8 (решение `F09 | F09-8` Q4): не чаще 90 дней - ни частоты, ни подсказок.
+    it('a recent volume: nothing is paid, the step is done with a note and keeps the volume source', async () => {
+      const volume = setup(
+        [],
+        { ...emptySeoWriteData(), step: 4, rows: [buildRow('обломов фильм')] },
+        { dataForSeo: {}, isVolumeRecent: true },
+      );
+      // Срок - от создания хода: вышел за время паузы - оплаты, которой нет в оценке, не будет.
+      const createdAt = new Date('2026-11-01T00:00:00.000Z');
+      Object.assign(volume.row, { createdAt });
+      expect(await volume.handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(volume.seoCore.isVolumeRecent.mock.calls).toEqual([
+        [volume.row.bookVersionId, createdAt],
+      ]);
+      expect(volume.dataForSeo.volumes).not.toHaveBeenCalled();
+      const data = readSeoWriteData(volume.row.data);
+      expect(data.steps[3]).toMatchObject({ status: 'done', count: 0, note: 'volume_recent' });
+      expect(data.volumes).toBeNull();
+      expect(volumeSourceOf(data)).toBeNull();
+      const suggest = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: [], gscDone: true },
+        { dataForSeo: {}, isVolumeRecent: true },
+      );
+      Object.assign(suggest.row, { createdAt });
+      await suggest.handler.handler.run(TASK, ctx);
+      expect(suggest.seoCore.isVolumeRecent.mock.calls).toEqual([
+        [suggest.row.bookVersionId, createdAt],
+      ]);
+      expect(suggest.dataForSeo.suggestions).not.toHaveBeenCalled();
+      expect(readSeoWriteData(suggest.row.data)).toMatchObject({ step: 3, suggested: [] });
     });
 
     it('providers off: no provider call, volume skipped, the core is written without a measure', async () => {
@@ -885,6 +964,26 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       const { handler, row } = setup([], data, { dataForSeo: { volumes: volumesOf } });
       await handler.handler.run(TASK, ctx);
       expect(readSeoWriteData(row.data).steps[3]).toMatchObject({ status: 'done', note: null });
+    });
+
+    // Решения `F09 | F09-8` R3, R10: время запроса, а не ответа - проход мог записать ядро, пока ход ждал.
+    it('the GSC step stores the time of the request', async () => {
+      let answeredAt = 0;
+      const askedAt = Date.now();
+      const queriesForPages = jest.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        answeredAt = Date.now();
+        return [];
+      });
+      const { handler, row } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: ['обломов фильм'] },
+        { gsc: { queriesForPages } },
+      );
+      await handler.handler.run(TASK, ctx);
+      const at = new Date(readSeoWriteData(row.data).gscAt ?? 0).getTime();
+      expect(at).toBeGreaterThanOrEqual(askedAt);
+      expect(at).toBeLessThan(answeredAt);
     });
 
     it('a GSC refusal fails the step with the note; Continue after it does not ask the model again', async () => {

@@ -1,10 +1,10 @@
 import { Prisma } from '@prisma/client';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { buildingText, RUN_OF } from '../content-draft/start-conflict';
+import type { RunKind } from '../draft-quality/run-regen';
 import {
   AUTOSTART_SKIPPED_EXISTING,
   AUTOSTART_SKIPPED_IN_PROGRESS,
-  AutostartKind,
 } from './content-autostart.constants';
 
 /**
@@ -19,12 +19,14 @@ export interface AutostartLink {
 
 /**
  * Автозапуск рядом с живым ходом вида не заводится (решение арбитра `F06 | F06-5`, Р9): чтение под
- * замком раздела - ручной старт берёт тот же замок до своей строки.
+ * замком раздела - ручной старт берёт тот же замок до своей строки. У шаговых ходов (`StepRun`,
+ * сборка SEO-ядра `F09-8`) замка старта нет: чтение только выбирает исход, второй строящийся ход
+ * и второй автозапуск языка не пускают индексы (L-019).
  */
 export async function assertNoLiveRun(
   tx: Prisma.TransactionClient,
   versionId: string,
-  kind: AutostartKind,
+  kind: RunKind,
 ): Promise<void> {
   const live = await tx.contentDraft.findFirst({
     where: { bookVersionId: versionId, kind, status: { in: ['building', 'ready'] } },

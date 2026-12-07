@@ -35,6 +35,7 @@ describe('StepRun', () => {
           return Promise.resolve({ id: 'd1', ...args.data });
         }),
         updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+        findFirst: jest.fn<Promise<{ status: string } | null>, []>(() => Promise.resolve(null)),
       },
       $queryRaw: jest.fn(),
     };
@@ -105,6 +106,45 @@ describe('StepRun', () => {
       }),
       t.tx,
     );
+  });
+
+  // F09-8: автозапуск ничего не отбрасывает, единственность на язык - индексом (L-019).
+  describe('autostart', () => {
+    const link = { translationRunLanguageId: 'l1', translationRunId: 'r1' };
+
+    it('keeps the previous runs and links the row to the run language', async () => {
+      const t = setup({ kind: 'faq_write', status: 'building' });
+      await t.run.start('v1', 'ru', { kind: 'draft' } as never, link);
+      expect(t.order).toEqual(['operation', 'row', 'task']);
+      expect(t.tx.contentDraft.create).toHaveBeenCalledTimes(1);
+      expect(t.tx.contentDraft.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ translationRunLanguageId: 'l1' }) as unknown,
+      });
+    });
+
+    it.each([
+      ['ready', 'AUTOSTART_SKIPPED_EXISTING'],
+      ['building', 'AUTOSTART_SKIPPED_IN_PROGRESS'],
+    ])('a live %s run of the version: %s, nothing is written', async (status, code) => {
+      const t = setup();
+      t.tx.contentDraft.findFirst.mockResolvedValueOnce({ status });
+      const error = await t.run.start('v1', 'ru', {} as never, link).catch((e: unknown) => e);
+      expect((error as HttpException).getResponse()).toMatchObject({ code });
+      expect(t.order).toEqual([]);
+    });
+
+    it('the second autostart of the language is AUTOSTART_DUPLICATE by the index', async () => {
+      const t = setup();
+      t.db.$transaction.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('unique', {
+          code: 'P2002',
+          clientVersion: 'x',
+          meta: { target: ['translationRunLanguageId', 'kind'] },
+        }),
+      );
+      const error = await t.run.start('v1', 'ru', {} as never, link).catch((e: unknown) => e);
+      expect((error as HttpException).getResponse()).toMatchObject({ code: 'AUTOSTART_DUPLICATE' });
+    });
   });
 
   it('a run already being built is DRAFT_IN_PROGRESS (startConflict), not a 500', async () => {

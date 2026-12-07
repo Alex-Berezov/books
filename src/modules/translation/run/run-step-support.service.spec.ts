@@ -10,6 +10,7 @@ import {
   WORLD_AUTOSTART_TASK_KIND,
   AUTOSTART_SKIPPED_LLM_DISABLED,
   CONTENT_AUTOSTART_TASK_KIND,
+  SEO_CORE_AUTOSTART_TASK_KIND,
 } from '../autostart/content-autostart.constants';
 import { CHECK_NO_COMPLIANT_PROVIDER, CHECK_SEMANTIC_STAGE } from '../check/check.constants';
 import { DRAFT_DELETED } from '../draft/draft.constants';
@@ -145,12 +146,17 @@ describe('RunStepSupportService: автозапуск раздела', () => {
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), RUN_TX_OPTIONS);
     expect(llm.operationData).toHaveBeenCalledTimes(1);
     expect(llm.operationData).toHaveBeenCalledWith(opInput);
-    expect(tx.llmOperation.create).toHaveBeenCalledTimes(1);
-    expect(tx.llmOperation.create).toHaveBeenCalledWith({
+    expect(tx.llmOperation.create).toHaveBeenCalledTimes(2);
+    // Сборка SEO-ядра - первым звеном (`F09-8`).
+    expect(tx.llmOperation.create).toHaveBeenNthCalledWith(1, {
+      data: { ...opInput, settingsSnapshot: {}, contentKind: 'seo_core_write' },
+      select: { id: true },
+    });
+    expect(tx.llmOperation.create).toHaveBeenNthCalledWith(2, {
       data: { ...opInput, settingsSnapshot: {}, contentKind: 'summary_write' },
       select: { id: true },
     });
-    expect(tasks.enqueue).toHaveBeenCalledTimes(1);
+    expect(tasks.enqueue).toHaveBeenCalledTimes(2);
     expect(tasks.enqueue).toHaveBeenCalledWith(
       {
         kind: CONTENT_AUTOSTART_TASK_KIND,
@@ -171,16 +177,16 @@ describe('RunStepSupportService: автозапуск раздела', () => {
   const withRun = (patch: Record<string, boolean>) =>
     ({ ...summaryLang, run: { ...summaryLang.run, ...patch } }) as unknown as LanguageRow;
 
-  it('только Write Analysis - одна операция вида analysis_write и задача своим ключом', async () => {
+  it('только Write Analysis - ядро и одна операция вида analysis_write и задача своим ключом', async () => {
     const { support, tx, tasks, llm } = setup(0);
     await support.finishLanguage(withRun({ writeSummary: false, writeAnalysis: true }));
     expect(llm.operationData).toHaveBeenCalledTimes(1);
-    expect(tx.llmOperation.create).toHaveBeenCalledTimes(1);
+    expect(tx.llmOperation.create).toHaveBeenCalledTimes(2);
     expect(tx.llmOperation.create).toHaveBeenCalledWith({
       data: { ...opInput, settingsSnapshot: {}, contentKind: 'analysis_write' },
       select: { id: true },
     });
-    expect(tasks.enqueue).toHaveBeenCalledTimes(1);
+    expect(tasks.enqueue).toHaveBeenCalledTimes(2);
     expect(tasks.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: ANALYSIS_AUTOSTART_TASK_KIND,
@@ -191,30 +197,31 @@ describe('RunStepSupportService: автозапуск раздела', () => {
     );
   });
 
-  it('оба раздела - две операции и две задачи, снимок настроек один', async () => {
+  it('оба раздела - ядро первым, затем две операции и две задачи, снимок настроек один', async () => {
     const { support, tx, tasks, llm } = setup(0);
     await support.finishLanguage(withRun({ writeSummary: true, writeAnalysis: true }));
     expect(llm.operationData).toHaveBeenCalledTimes(1);
-    expect(tx.llmOperation.create).toHaveBeenCalledTimes(2);
-    expect(tasks.enqueue).toHaveBeenCalledTimes(2);
+    expect(tx.llmOperation.create).toHaveBeenCalledTimes(3);
+    expect(tasks.enqueue).toHaveBeenCalledTimes(3);
     expect(
       tasks.enqueue.mock.calls.map((c) => {
         const input = c[0] as { kind: string; pairKey: string };
         return [input.kind, input.pairKey];
       }),
     ).toEqual([
+      [SEO_CORE_AUTOSTART_TASK_KIND, 'autostart:l1:seo_core_write'],
       [CONTENT_AUTOSTART_TASK_KIND, 'autostart:l1:summary_write'],
       [ANALYSIS_AUTOSTART_TASK_KIND, 'autostart:l1:analysis_write'],
     ]);
   });
 
-  it('Write World (F08-9b) - третья операция вида world_write и задача своего вида, вместе с анализом', async () => {
+  it('Write World (F08-9b) - своя операция вида world_write и задача своего вида, вместе с анализом', async () => {
     const { support, tx, tasks, llm } = setup(0);
     await support.finishLanguage(
       withRun({ writeSummary: false, writeAnalysis: true, writeWorld: true }),
     );
     expect(llm.operationData).toHaveBeenCalledTimes(1);
-    expect(tx.llmOperation.create).toHaveBeenCalledTimes(2);
+    expect(tx.llmOperation.create).toHaveBeenCalledTimes(3);
     expect(tx.llmOperation.create).toHaveBeenCalledWith({
       data: { ...opInput, settingsSnapshot: {}, contentKind: 'analysis_write' },
       select: { id: true },
@@ -229,6 +236,7 @@ describe('RunStepSupportService: автозапуск раздела', () => {
         return [input.kind, input.pairKey];
       }),
     ).toEqual([
+      [SEO_CORE_AUTOSTART_TASK_KIND, 'autostart:l1:seo_core_write'],
       [ANALYSIS_AUTOSTART_TASK_KIND, 'autostart:l1:analysis_write'],
       [WORLD_AUTOSTART_TASK_KIND, 'autostart:l1:world_write'],
     ]);
@@ -259,7 +267,7 @@ describe('RunStepSupportService: автозапуск раздела', () => {
       where: { id: 'l1', status: OPEN },
       data: { status: 'done', reason: null },
     });
-    expect(tx.llmOperation.create).toHaveBeenCalledTimes(1);
+    expect(tx.llmOperation.create).toHaveBeenCalledTimes(2);
     expect(tx.llmOperation.create).toHaveBeenCalledWith({
       data: {
         ...opInput,

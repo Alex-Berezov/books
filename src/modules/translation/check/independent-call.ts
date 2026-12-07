@@ -27,7 +27,7 @@ export type IndependentOutcome<T> =
   | { kind: 'answered'; answer: T; model: string; costUsd: Prisma.Decimal };
 
 /** Отказы, при которых этапа для вызова нет: выключен или основная модель без цены. */
-const UNAVAILABLE: readonly string[] = ['LLM_STAGE_DISABLED', 'LLM_NO_PRICE'];
+export const STAGE_UNAVAILABLE_CODES: readonly string[] = ['LLM_STAGE_DISABLED', 'LLM_NO_PRICE'];
 
 /**
  * Вызов проверки моделью другого семейства (`tech.md` §3) - одно правило на сверку куска, стык
@@ -68,7 +68,7 @@ export async function callIndependent<T>(
     if (error instanceof LlmError && error.code === 'LLM_NO_COMPLIANT_PROVIDER') {
       return { kind: 'no_provider', models: chosen };
     }
-    if (error instanceof LlmError && UNAVAILABLE.includes(error.code)) {
+    if (error instanceof LlmError && STAGE_UNAVAILABLE_CODES.includes(error.code)) {
       return { kind: 'unavailable', code: error.code };
     }
     throw error;

@@ -12,13 +12,8 @@ import {
   normalizeSeoPhrase,
   seoWords,
 } from '../../seo-core/seo-normalize';
-import { SEO_CORE_LIMITS } from '../../seo-core/seo-core.limits';
-import {
-  SEO_CLASSIFY_BATCH,
-  SEO_EXPAND_MAX,
-  SEO_GSC_PHRASES_MAX,
-  SEO_SUGGEST_MAX,
-} from './seo-core-write.constants';
+import { SEO_CORE_LIMITS, SEO_GSC_PHRASES_MAX } from '../../seo-core/seo-core.limits';
+import { SEO_CLASSIFY_BATCH, SEO_EXPAND_MAX, SEO_SUGGEST_MAX } from './seo-core-write.constants';
 import {
   SEO_MODEL_TARGETS,
   type SeoClassifyInput,

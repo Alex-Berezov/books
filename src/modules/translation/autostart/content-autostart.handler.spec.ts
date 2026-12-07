@@ -1,12 +1,13 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { LlmTask, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { LlmError, llmDisabled, llmModelsUnavailable } from '../../llm/llm.errors';
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { LlmTaskContext } from '../../llm-worker/llm-task.types';
-import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
+import { llmTaskConflict, LlmTaskLeaseLostError } from '../../llm-worker/llm-worker.errors';
 import { AnalysisWriteService } from '../analysis-write/analysis-write.service';
 import { SummaryWriteService } from '../summary-write/summary-write.service';
+import { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
 import { WorldWriteService } from '../world-write/world-write.service';
 import {
   ANALYSIS_AUTOSTART_TASK_KIND,
@@ -14,6 +15,8 @@ import {
   AUTOSTART_TASK_KINDS,
   autostartKindOfTask,
   CONTENT_AUTOSTART_TASK_KIND,
+  SECTION_AUTOSTART_WAITS_FOR_SEO_CORE,
+  SEO_CORE_AUTOSTART_TASK_KIND,
   WORLD_AUTOSTART_TASK_KIND,
   WORLD_AUTOSTART_WAITS_FOR_ANALYSIS,
   AUTOSTART_SKIPPED_EXISTING,
@@ -25,6 +28,7 @@ import {
   AUTOSTART_RETRY_WINDOW_MS,
   autostartOutcome,
   ContentAutostartHandler,
+  SEO_CORE_WAIT_MS,
 } from './content-autostart.handler';
 
 /**
@@ -38,13 +42,17 @@ const task = {
   kind: 'content_autostart',
   operationId: 'auto1',
   payload: { runLanguageId: 'l1' },
+  createdAt: new Date(),
 } as unknown as LlmTask;
 const ctx = { signal: new AbortController().signal } as unknown as LlmTaskContext;
 
 function setup(lang: unknown = { id: 'l1', runId: 'r1', status: 'done', bookVersionId: 'v-fr' }) {
   const tx = {
     llmOperation: { update: jest.fn().mockResolvedValue({}) },
-    contentDraft: { create: jest.fn().mockResolvedValue({}) },
+    contentDraft: {
+      create: jest.fn().mockResolvedValue({}),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
   };
   const prisma = {
     translationRunLanguage: { findUnique: jest.fn().mockResolvedValue(lang) },
@@ -70,14 +78,41 @@ function setup(lang: unknown = { id: 'l1', runId: 'r1', status: 'done', bookVers
   const summaryWrite = { start: jest.fn().mockResolvedValue({}) };
   const analysisWrite = { start: jest.fn().mockResolvedValue({}) };
   const worldWrite = { start: jest.fn().mockResolvedValue({}) };
+  const seoCoreWrite = { start: jest.fn().mockResolvedValue({}) };
+  // Сборка SEO-ядра версии (`F09-8`): своя заглушка, чтобы `findFirst` ниже считал только анализ.
+  const seoOperation = jest.fn().mockResolvedValue(null);
+  const seoCore = { findUnique: jest.fn().mockResolvedValue({ builtAt: new Date() }) };
+  const db = {
+    ...prisma,
+    seoCore,
+    llmOperation: {
+      findUnique: prisma.llmOperation.findUnique,
+      findFirst: (args: { where: { contentKind: string } }): unknown =>
+        args.where.contentKind === 'seo_core_write'
+          ? seoOperation(args)
+          : prisma.llmOperation.findFirst(args),
+    },
+  };
   const handler = new ContentAutostartHandler(
-    prisma as unknown as PrismaService,
+    db as unknown as PrismaService,
     tasks as unknown as LlmTaskService,
     summaryWrite as unknown as SummaryWriteService,
     analysisWrite as unknown as AnalysisWriteService,
     worldWrite as unknown as WorldWriteService,
+    seoCoreWrite as unknown as SeoCoreWriteService,
   );
-  return { handler, prisma, tasks, summaryWrite, analysisWrite, worldWrite, tx };
+  return {
+    handler,
+    prisma,
+    tasks,
+    summaryWrite,
+    analysisWrite,
+    worldWrite,
+    seoCoreWrite,
+    seoOperation,
+    seoCore,
+    tx,
+  };
 }
 
 describe('autostartOutcome', () => {
@@ -182,10 +217,12 @@ describe('ContentAutostartHandler', () => {
         summary_write: CONTENT_AUTOSTART_TASK_KIND,
         analysis_write: ANALYSIS_AUTOSTART_TASK_KIND,
         world_write: WORLD_AUTOSTART_TASK_KIND,
+        seo_core_write: SEO_CORE_AUTOSTART_TASK_KIND,
       });
       expect(autostartKindOfTask(ANALYSIS_AUTOSTART_TASK_KIND)).toBe('analysis_write');
       expect(autostartKindOfTask(WORLD_AUTOSTART_TASK_KIND)).toBe('world_write');
       expect(autostartKindOfTask(CONTENT_AUTOSTART_TASK_KIND)).toBe('summary_write');
+      expect(autostartKindOfTask(SEO_CORE_AUTOSTART_TASK_KIND)).toBe('seo_core_write');
       // Чужой вид - ошибка регистрации, а не молчаливый старт пересказа.
       expect(() => autostartKindOfTask('content_draft')).toThrow('content_draft');
     });
@@ -304,7 +341,7 @@ describe('ContentAutostartHandler', () => {
     prisma.llmOperation.findUnique.mockResolvedValueOnce({
       createdById: 'u1',
       status: 'active',
-      createdAt: new Date(Date.now() - AUTOSTART_RETRY_WINDOW_MS - 1000),
+      createdAt: new Date(Date.now() - SEO_CORE_WAIT_MS - AUTOSTART_RETRY_WINDOW_MS - 1000),
     });
     summaryWrite.start.mockRejectedValueOnce(llmModelsUnavailable());
     await expect(handler.handler.run(task, ctx)).resolves.toEqual({ kind: 'done' });
@@ -406,7 +443,7 @@ describe('ContentAutostartHandler', () => {
     });
 
     it('ход анализа строится (в том числе на паузе) - wait без старта, окно не тратится', async () => {
-      const old = new Date(Date.now() - AUTOSTART_RETRY_WINDOW_MS - 1000);
+      const old = new Date(Date.now() - SEO_CORE_WAIT_MS - AUTOSTART_RETRY_WINDOW_MS - 1000);
       // Строящийся главнее готового прежнего: новый анализ ещё пишется.
       const env = withAnalysis([
         { status: 'building', updatedAt: new Date() },
@@ -464,7 +501,7 @@ describe('ContentAutostartHandler', () => {
     });
 
     it('временный отказ: окно от позднего из создания операции и готовности анализа (F08 | F08-9b-1, 3)', async () => {
-      const old = new Date(Date.now() - AUTOSTART_RETRY_WINDOW_MS - 1000);
+      const old = new Date(Date.now() - SEO_CORE_WAIT_MS - AUTOSTART_RETRY_WINDOW_MS - 1000);
       const operation = (createdAt: Date) => ({ createdById: 'u1', status: 'active', createdAt });
       // Операция старая, анализ готов только что - окно от анализа.
       const late = withAnalysis([{ status: 'ready', updatedAt: new Date() }]);
@@ -532,6 +569,218 @@ describe('ContentAutostartHandler', () => {
       await env.handler.handler.run(worldTask, ctx);
       expect(env.tx.contentDraft.create).toHaveBeenCalledTimes(1);
       expect(env.tx.contentDraft.create).toHaveBeenCalledWith(failedRow('WORLD_ANALYSIS_MISSING'));
+    });
+  });
+});
+
+/**
+ * Сборка SEO-ядра перед разделами (`F09-8`; решения арбитра `F09 | F09-8`, Q2, Q8): ждать только
+ * `active` операцию сборки и не дольше 30 минут от создания своей операции.
+ */
+describe('ContentAutostartHandler: SEO-ядро перед разделами (F09-8)', () => {
+  const MINUTE = 60_000;
+  const operation = (ageMs: number) => ({
+    createdById: 'u1',
+    status: 'active',
+    createdAt: new Date(Date.now() - ageMs),
+  });
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it.each([CONTENT_AUTOSTART_TASK_KIND, ANALYSIS_AUTOSTART_TASK_KIND, WORLD_AUTOSTART_TASK_KIND])(
+    '%s: сборка идёт, 29 минут - wait без старта и без закрытия операции',
+    async (kind) => {
+      const env = setup();
+      env.seoOperation.mockResolvedValue({ id: 'seo-op' });
+      env.prisma.llmOperation.findUnique.mockResolvedValueOnce(operation(29 * MINUTE));
+      const result = await env.handler.handler.run({ ...task, kind } as LlmTask, ctx);
+      expect(result).toMatchObject({ kind: 'wait', reason: SECTION_AUTOSTART_WAITS_FOR_SEO_CORE });
+      for (const writer of [env.summaryWrite, env.analysisWrite, env.worldWrite]) {
+        expect(writer.start).toHaveBeenCalledTimes(0);
+      }
+      expect(env.tasks.completeOperation).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it('ожидание - только active операция сборки версии: пауза, отказ и отмена старт не держат', async () => {
+    const env = setup();
+    await env.handler.handler.run(task, ctx);
+    expect(env.seoOperation).toHaveBeenCalledTimes(1);
+    expect(env.seoOperation).toHaveBeenCalledWith({
+      where: {
+        bookVersionId: 'v-fr',
+        kind: 'draft',
+        contentKind: 'seo_core_write',
+        status: 'active',
+      },
+      select: { id: true },
+    });
+    expect(env.summaryWrite.start).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(0);
+  });
+
+  it('31 минута, сборка ещё идёт - старт без ядра со строкой в журнале', async () => {
+    const env = setup();
+    env.seoOperation.mockResolvedValue({ id: 'seo-op' });
+    env.seoCore.findUnique.mockResolvedValueOnce(null);
+    env.prisma.llmOperation.findUnique.mockResolvedValueOnce(operation(31 * MINUTE));
+    await expect(env.handler.handler.run(task, ctx)).resolves.toEqual({ kind: 'done' });
+    expect(env.summaryWrite.start).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('still building after the wait');
+  });
+
+  it('сборка не удалась (операции нет, ядра нет) - старт сразу, причина в журнале', async () => {
+    const env = setup();
+    env.seoCore.findUnique.mockResolvedValueOnce({ builtAt: null });
+    await env.handler.handler.run(task, ctx);
+    expect(env.summaryWrite.start).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.map((c) => c[0] as string)).toEqual([
+      expect.stringContaining('not built'),
+    ]);
+  });
+
+  // Ревью F09-8 круг 3: воркер брошенный шаг не повторяет - одна осечка базы сняла бы автозапуск.
+  // Срок: у разделов ожидание ядра и окно повторов, у самой сборки - только окно (R13).
+  it.each([
+    [CONTENT_AUTOSTART_TASK_KIND, SEO_CORE_WAIT_MS + AUTOSTART_RETRY_WINDOW_MS],
+    [ANALYSIS_AUTOSTART_TASK_KIND, SEO_CORE_WAIT_MS + AUTOSTART_RETRY_WINDOW_MS],
+    [SEO_CORE_AUTOSTART_TASK_KIND, AUTOSTART_RETRY_WINDOW_MS],
+  ])('%s: сбой базы при опросе - повтор; после срока - наружу', async (kind, limitMs) => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const env = setup();
+    const failure = new Error('pool timeout');
+    env.prisma.translationRunLanguage.findUnique.mockRejectedValue(failure);
+    const aged = (ms: number) =>
+      ({ ...task, kind, createdAt: new Date(Date.now() - ms) }) as LlmTask;
+    await expect(env.handler.handler.run(aged(limitMs - MINUTE), ctx)).resolves.toMatchObject({
+      kind: 'wait',
+      reason: 'STEP_ERROR',
+    });
+    await expect(env.handler.handler.run(aged(limitMs + MINUTE), ctx)).rejects.toBe(failure);
+    const lost = new LlmTaskLeaseLostError('t1');
+    env.prisma.translationRunLanguage.findUnique.mockRejectedValue(lost);
+    await expect(env.handler.handler.run(aged(0), ctx)).rejects.toBe(lost);
+    error.mockRestore();
+  });
+
+  it('ожидание окно повторов не съедает: временный отказ на 80-й минуте - повтор', async () => {
+    const env = setup();
+    env.prisma.llmOperation.findUnique.mockResolvedValueOnce(operation(80 * MINUTE));
+    env.summaryWrite.start.mockRejectedValueOnce(llmModelsUnavailable());
+    await expect(env.handler.handler.run(task, ctx)).resolves.toMatchObject({
+      kind: 'wait',
+      reason: 'LLM_MODELS_UNAVAILABLE',
+    });
+    expect(env.tasks.failOperation).toHaveBeenCalledTimes(0);
+  });
+
+  describe('задача самой сборки', () => {
+    const seoTask = { ...task, kind: SEO_CORE_AUTOSTART_TASK_KIND } as LlmTask;
+
+    it('стартует ход ядра со ссылками и себя не ждёт', async () => {
+      const env = setup();
+      env.seoOperation.mockResolvedValue({ id: 'auto1' });
+      await expect(env.handler.handler.run(seoTask, ctx)).resolves.toEqual({ kind: 'done' });
+      expect(env.seoCoreWrite.start).toHaveBeenCalledTimes(1);
+      expect(env.seoCoreWrite.start).toHaveBeenCalledWith('v-fr', undefined, 'u1', {
+        translationRunLanguageId: 'l1',
+        translationRunId: 'r1',
+      });
+      expect(env.seoOperation).toHaveBeenCalledTimes(0);
+      expect(env.summaryWrite.start).toHaveBeenCalledTimes(0);
+    });
+
+    // Решение `F09 | F09-8` R2: у раздела после окна - операция failed (тест выше), у ядра - строка хода.
+    it.each([
+      [59, 0],
+      [61, 1],
+    ])('временный отказ на %s-й минуте - строк failed: %s', async (minutes, rows) => {
+      const env = setup();
+      env.prisma.llmOperation.findUnique.mockResolvedValueOnce(operation(minutes * MINUTE));
+      env.seoCoreWrite.start.mockRejectedValueOnce(llmModelsUnavailable());
+      const result = await env.handler.handler.run(seoTask, ctx);
+      expect(result.kind).toBe(rows === 0 ? 'wait' : 'done');
+      expect(env.tasks.failOperation).toHaveBeenCalledTimes(0);
+      expect(
+        env.tx.contentDraft.create.mock.calls.map(
+          (c) => (c as unknown as [{ data: { failedReason: string } }])[0].data.failedReason,
+        ),
+      ).toEqual(rows === 0 ? [] : ['LLM_MODELS_UNAVAILABLE']);
+    });
+
+    it('сбой задачи после повторов - тоже строка хода failed', async () => {
+      const env = setup();
+      await env.handler.handler.onFailed?.(seoTask, 'X');
+      expect(env.tasks.failOperation).toHaveBeenCalledTimes(0);
+      expect(env.tx.contentDraft.create).toHaveBeenCalledTimes(1);
+      expect(env.tx.contentDraft.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          kind: 'seo_core_write',
+          status: 'failed',
+          failedReason: 'STEP_ERROR',
+        }) as unknown,
+      });
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const broken = setup();
+      broken.prisma.translationRunLanguage.findUnique.mockRejectedValueOnce(new Error('db'));
+      await broken.handler.handler.onFailed?.(seoTask, 'X');
+      expect(broken.tasks.failOperation).toHaveBeenCalledTimes(1);
+      expect(error.mock.calls).toEqual([
+        ['Autostart operation auto1: failed run not written, Error'],
+      ]);
+      error.mockRestore();
+      const gone = setup(null);
+      await gone.handler.handler.onFailed?.(seoTask, 'X');
+      expect(gone.tasks.failOperation).toHaveBeenCalledTimes(1);
+    });
+
+    // Решение `F09 | F09-8` R13: строка failed новее закрыла бы на вкладке идущую ручную сборку.
+    describe.each(['отказ старта', 'сбой задачи'])('%s при живом ходе версии', (path) => {
+      it.each([
+        ['чужой building', null, 'building', AUTOSTART_SKIPPED_IN_PROGRESS],
+        ['чужой ready', null, 'ready', AUTOSTART_SKIPPED_EXISTING],
+        ['свой', { id: 'd1' }, 'building', null],
+      ])('%s: строки failed нет, операция закрыта', async (_, own, status, skipReason) => {
+        const env = setup();
+        env.tx.contentDraft.findFirst.mockImplementation(
+          ({ where }: { where: { translationRunLanguageId?: string } }) =>
+            Promise.resolve(where.translationRunLanguageId === 'l1' ? own : { status }),
+        );
+        if (path === 'отказ старта') {
+          env.seoCoreWrite.start.mockRejectedValueOnce(llmTaskConflict('LLM_CEILING_REACHED', 'x'));
+          await env.handler.handler.run(seoTask, ctx);
+        } else await env.handler.handler.onFailed?.(seoTask, 'X');
+        expect(env.tx.contentDraft.create).toHaveBeenCalledTimes(0);
+        expect(env.tasks.failOperation).toHaveBeenCalledTimes(0);
+        expect(env.tasks.completeOperation).toHaveBeenCalledTimes(1);
+        expect(env.tx.contentDraft.findFirst.mock.calls[0]).toEqual([
+          {
+            where: { translationRunLanguageId: 'l1', kind: 'seo_core_write' },
+            select: { id: true },
+          },
+        ]);
+        expect(env.tx.llmOperation.update.mock.calls).toEqual(
+          skipReason ? [[{ where: { id: 'auto1' }, data: { skipReason } }]] : [],
+        );
+      });
+    });
+
+    it('отказ старта - строка хода ядра failed с причиной (видна на вкладке «SEO»)', async () => {
+      const env = setup();
+      env.seoCoreWrite.start.mockRejectedValueOnce(llmTaskConflict('LLM_CEILING_REACHED', 'x'));
+      await env.handler.handler.run(seoTask, ctx);
+      expect(env.tx.contentDraft.create).toHaveBeenCalledTimes(1);
+      expect(env.tx.contentDraft.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          kind: 'seo_core_write',
+          status: 'failed',
+          failedReason: 'LLM_CEILING_REACHED',
+        }) as unknown,
+      });
     });
   });
 });

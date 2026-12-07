@@ -1,14 +1,14 @@
-import { Injectable } from '@nestjs/common';
-import { ContentDraft, LlmOperation, Prisma } from '@prisma/client';
+import { HttpException, Injectable } from '@nestjs/common';
+import { ContentDraft, Language, LlmOperation, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { moneyUsd } from '../../llm/dto/llm-money';
 import { LlmBudgetService } from '../../llm/llm-budget.service';
 import { LlmService } from '../../llm/llm.service';
 import { toOperationDto } from '../../llm-worker/llm-operation.mapper';
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
-import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
-import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.limits';
+import { httpCode, llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { SeoCoreService } from '../../seo-core/seo-core.service';
+import { AutostartLink, assertNoLiveRun } from '../autostart/content-autostart.start';
 import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
 import { StepRun } from '../content-draft/step-run';
 import {
@@ -17,31 +17,14 @@ import {
   SeoCoreWriteStateDto,
 } from '../dto/seo-core-write-response.dto';
 import { stageEstimatorFor } from '../llm-model-checks';
-import {
-  SEO_CLASSIFY_BATCH,
-  SEO_CORE_CLASSIFY_STAGE,
-  SEO_CORE_EXPAND_STAGE,
-  SEO_EXPAND_MAX,
-  SEO_GSC_PHRASES_MAX,
-  SEO_SUGGEST_MAX,
-} from './seo-core-write.constants';
+import { STAGE_UNAVAILABLE_CODES } from '../check/independent-call';
+import { newVersionInput, seoBuildUsd } from './seo-core-estimate';
+import { SEO_CORE_CLASSIFY_STAGE, SEO_CORE_EXPAND_STAGE } from './seo-core-write.constants';
 import { emptySeoWriteData, readSeoWriteData, seoWriteDataJson } from './seo-core-write.data';
 import { SeoCoreWriteHandler, seoCoreWriteTaskInput } from './seo-core-write.handler';
-import { seoClassifyRequest, seoExpandRequest } from './seo-core-write.prompts';
-import { classifyInputOf, expandInputOf, suggestSeeds } from './seo-core-write.steps';
-import {
-  dataForSeoBuildReserve,
-  SEO_PROVIDER_CEILING_USD,
-} from '../../seo-core/providers/dataforseo.client';
 import { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.config';
 
 const KIND = 'seo_core_write' as const;
-
-/** Каждый вызов оценки — с одним повтором по замечанию (`callShaped`, `remarks: 1`). */
-const PASSES = 2;
-
-/** Фраза пакета в оценке: предел длины фразы ядра не нужен — запросы короткие, а это верх среднего. */
-const ESTIMATE_PHRASE = 'x'.repeat(60);
 
 /**
  * Ход «Build SEO core» (`F09-3`; `features/F09-seo-core/tech.md` §4): оценка, старт, чтение и отмена.
@@ -77,13 +60,16 @@ export class SeoCoreWriteService {
 
   /**
    * Ручной старт: прежний готовый или упавший ход отбрасывается; один строящийся ход на версию —
-   * частичным уникальным индексом (`DRAFT_IN_PROGRESS`, L-019).
+   * частичным уникальным индексом (`DRAFT_IN_PROGRESS`, L-019). Автозапуск (`autostart`, `F09-8`)
+   * прежние ходы не отбрасывает; живой ход главнее отказов старта, как у разделов.
    */
   async start(
     versionId: string,
     limitUsd: Prisma.Decimal | undefined,
     createdById: string | null,
+    autostart: AutostartLink | null = null,
   ): Promise<SeoCoreWriteDto> {
+    if (autostart) await assertNoLiveRun(this.prisma, versionId, KIND);
     this.llm.assertEnabled();
     const estimate = await this.estimateOf(versionId);
     if (await this.budget.ceilingReached()) {
@@ -94,9 +80,10 @@ export class SeoCoreWriteService {
       bookVersionId: versionId,
       limitUsd: limitUsd ?? estimate.suggestedLimitUsd,
       createdById,
+      translationRunId: autostart?.translationRunId ?? null,
       contentKind: KIND,
     });
-    return this.run.start(versionId, estimate.language, opData);
+    return this.run.start(versionId, estimate.language, opData, autostart);
   }
 
   latest(versionId: string): Promise<SeoCoreWriteStateDto> {
@@ -116,65 +103,66 @@ export class SeoCoreWriteService {
   }
 
   /**
-   * Оценка сверху (`tech.md` §4 «Цена»): расширение по затравке и темам анализа, разметка — пакеты
-   * по `SEO_CLASSIFY_BATCH` на затравку, `SEO_EXPAND_MAX` фраз модели и незакреплённые строки ядра;
-   * каждый вызов × 2 (повтор по замечанию). DataForSEO (`F09-4`) — отдельно и вне лимита LLM:
-   * подсказки по затравкам и замер всего списка во всех регионах, не выше потолка U6; без ключей — 0.
+   * Верхняя оценка автосборки по языкам запуска перевода (`F09 | F09-8`, Q5): LLM и DataForSEO вместе,
+   * версии языка ещё нет. Этап сборки выключен или без цены — `null`: автосборка денег не потратит
+   * (её старт откажет), а перевод из-за неё не встаёт.
    */
-  private async estimateOf(versionId: string) {
-    const input = await this.seoCore.buildInput(versionId);
+  async upperUsd(
+    sourceVersionId: string,
+    languages: readonly Language[],
+  ): Promise<Map<Language, Prisma.Decimal> | null> {
+    let calls: Awaited<ReturnType<SeoCoreWriteService['estimators']>>;
+    try {
+      calls = await this.estimators();
+    } catch (error) {
+      if (error instanceof HttpException && STAGE_UNAVAILABLE_CODES.includes(httpCode(error)))
+        return null;
+      throw error;
+    }
+    const source = await this.seoCore.buildInput(sourceVersionId);
+    const scope = {
+      themes: [],
+      unlocked: 0,
+      locked: 0,
+      hasGsc: this.providers.gsc() !== null,
+      hasDataForSeo: this.providers.dataForSeo() !== null,
+    };
+    return new Map(
+      languages.map((language) => {
+        const { usd, providerUsd } = seoBuildUsd(calls, newVersionInput(source, language), scope);
+        return [language, usd.add(providerUsd)] as const;
+      }),
+    );
+  }
+
+  private async estimators() {
     const [expand, classify] = await Promise.all([
       stageEstimatorFor(this.llm, SEO_CORE_EXPAND_STAGE),
       stageEstimatorFor(this.llm, SEO_CORE_CLASSIFY_STAGE),
     ]);
+    return { expand, classify };
+  }
+
+  private async estimateOf(versionId: string) {
+    const input = await this.seoCore.buildInput(versionId);
+    const calls = await this.estimators();
     const { themes } = await this.handler.expandData(versionId);
-    const [unlocked, locked] = await Promise.all([
+    const [unlocked, locked, isVolumeRecent] = await Promise.all([
       this.prisma.seoKeyword.count({
         where: { core: { bookVersionId: versionId }, editorLocked: false },
       }),
       this.prisma.seoKeyword.count({
         where: { core: { bookVersionId: versionId }, editorLocked: true },
       }),
+      this.seoCore.isVolumeRecent(versionId),
     ]);
-    // В разметку идут и запросы GSC, и подсказки DataForSEO, если источник включён (ревью круг 4):
-    // без них лимит операции по умолчанию меньше, чем стоит разметка, — ход встал бы на паузу.
-    const fromProviders =
-      (this.providers.gsc() ? SEO_GSC_PHRASES_MAX : 0) +
-      (this.providers.dataForSeo() ? SEO_SUGGEST_MAX : 0);
-    const queries = Math.min(
-      SEO_CORE_MAX_KEYWORDS,
-      input.templates.length + SEO_EXPAND_MAX + fromProviders + unlocked,
-    );
-    const batches = Math.ceil(queries / SEO_CLASSIFY_BATCH);
-    const expandUsd = expand.estimate(
-      seoExpandRequest(
-        expandInputOf(
-          input,
-          themes,
-          input.templates.map((t) => t.phrase),
-        ),
-      ),
-    );
-    const batchUsd = classify.estimate(
-      seoClassifyRequest(
-        classifyInputOf(
-          input,
-          Array.from({ length: SEO_CLASSIFY_BATCH }, (_, i) => ({
-            n: i + 1,
-            phrase: ESTIMATE_PHRASE,
-            check: true,
-          })),
-        ),
-      ),
-    );
-    const usd = expandUsd.add(batchUsd.mul(batches)).mul(PASSES);
-    const measured = Math.min(SEO_CORE_MAX_KEYWORDS, queries + locked);
-    const providerUsd = this.providers.dataForSeo()
-      ? Prisma.Decimal.min(
-          SEO_PROVIDER_CEILING_USD,
-          dataForSeoBuildReserve(measured, suggestSeeds(input).length, input.language),
-        )
-      : new Prisma.Decimal(0);
+    const { queries, batches, usd, providerUsd } = seoBuildUsd(calls, input, {
+      themes,
+      unlocked,
+      locked,
+      hasGsc: this.providers.gsc() !== null,
+      hasDataForSeo: this.providers.dataForSeo() !== null && !isVolumeRecent,
+    });
     const suggestedLimitUsd = usd.mul(DRAFT_LIMIT_FACTOR);
     return {
       language: input.language,

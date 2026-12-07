@@ -14395,7 +14395,7 @@ export interface components {
       batches: number;
       /**
        * Format: decimal
-       * @description Upper estimate of DataForSEO (suggestions and volume in every region of the language), at most the 0.30 USD ceiling; 0.0000 without DataForSEO keys
+       * @description Upper estimate of DataForSEO (suggestions and volume in every region of the language), at most the 0.30 USD ceiling; 0.0000 without DataForSEO keys and when the volume was measured less than 90 days ago
        * @example 100.00000000
        */
       providerUsd: string;
@@ -14422,7 +14422,7 @@ export interface components {
       count: number | null;
       /** @enum {string} */
       name: 'seed' | 'expand' | 'clean' | 'volume' | 'classify' | 'write';
-      /** @description suggestions_ceiling - expand: DataForSEO suggestions skipped, the ceiling is kept for the volume; comma-separated codes: volume_partial - volume: the rest of the queries did not fit the 0.30 USD ceiling, they keep their previous volume or the estimate of the model; volume_none_fit - volume: no query fit the ceiling, nothing was asked or paid; volume_region_failed:<country> - a region had no data, the volume is the sum of the other regions; volume_provider_failed - DataForSEO refused a later chunk, the measured chunks are kept (the reason is in the server log); SEO_PROVIDER_FAILED:<GSC|DataForSEO> - that provider refused, the step failed (Continue repeats it; cleared once the step is done) */
+      /** @description suggestions_ceiling - expand: DataForSEO suggestions skipped, the ceiling is kept for the volume; comma-separated codes: volume_partial - volume: the rest of the queries did not fit the 0.30 USD ceiling, they keep their previous volume or the estimate of the model; volume_none_fit - volume: no query fit the ceiling, nothing was asked or paid; volume_recent - volume: measured less than 90 days ago, DataForSEO was not asked; volume_region_failed:<country> - a region had no data, the volume is the sum of the other regions; volume_provider_failed - DataForSEO refused a later chunk, the measured chunks are kept (the reason is in the server log); SEO_PROVIDER_FAILED:<GSC|DataForSEO> - that provider refused, the step failed (Continue repeats it; cleared once the step is done) */
       note: string | null;
       /**
        * @description skipped - volume: no provider, the tier comes from the classification
@@ -14538,7 +14538,10 @@ export interface components {
       usage: components['schemas']['SeoKeywordUsageResponseDto'] | null;
       /** @description Measured monthly searches */
       volume: number | null;
-      /** Format: date-time */
+      /**
+       * Format: date-time
+       * @description null: not measured, or the sum lacks a region that refused
+       */
       volumeCheckedAt: string | null;
     };
     SeoKeywordUsageResponseDto: {
@@ -16002,13 +16005,19 @@ export interface components {
       nearLimitChapters: number[];
       /**
        * Format: decimal
+       * @description All languages: SEO core builds before the sections (F09-8), LLM plus DataForSEO, shown apart - not in minLimitUsd; null without sections or when its stage is off
+       * @example 100.00000000
+       */
+      seoCoreUsd: string | null;
+      /**
+       * Format: decimal
        * @description All languages: Write Summary (F06-5), shown apart - its own operations and limits, not in minLimitUsd; null without writeSummary
        * @example 100.00000000
        */
       summaryUsd: string | null;
       /**
        * Format: decimal
-       * @description Translations plus the dossier and glossaries built first, plus summaryUsd, analysisUsd and worldUsd
+       * @description Translations plus the dossier and glossaries built first, plus summaryUsd, analysisUsd, worldUsd and seoCoreUsd
        * @example 100.00000000
        */
       totalUsd: string;
@@ -16116,6 +16125,12 @@ export interface components {
       metadataUsd: string;
       /**
        * Format: decimal
+       * @description SEO core build before the sections (F09-8), upper estimate: LLM plus DataForSEO. Its own operation and limit - not in minLimitUsd; null without sections or when its stage is off
+       * @example 100.00000000
+       */
+      seoCoreUsd: string | null;
+      /**
+       * Format: decimal
        * @description Contested joints by the split stage
        * @example 100.00000000
        */
@@ -16128,7 +16143,7 @@ export interface components {
       summaryUsd: string | null;
       /**
        * Format: decimal
-       * @description Split, translate, check, final check and metadata of this language, plus summaryUsd, analysisUsd and worldUsd when they are set
+       * @description Split, translate, check, final check and metadata of this language, plus summaryUsd, analysisUsd, worldUsd and seoCoreUsd when they are set
        * @example 100.00000000
        */
       totalUsd: string;

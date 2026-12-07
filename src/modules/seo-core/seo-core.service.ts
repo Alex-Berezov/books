@@ -31,8 +31,9 @@ import type {
 import { SEO_LEXICONS } from './lexicon';
 import { hasUsageTarget, seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
 import { SeoProvidersConfig, type SeoVolumeSource } from './providers/seo-providers.config';
-import { SEO_CORE_LIMITS, SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
+import { SEO_CORE_LIMITS, SEO_CORE_MAX_KEYWORDS, SEO_VOLUME_RECHECK_MS } from './seo-core.limits';
 import { lockSeoCore, SEO_CORE_TX } from './seo-core.lock';
+import { gscColumns, isGscNewer, withLiveEntities, writeGscColumns } from './seo-core.rows';
 import { toSeoCsv, type SeoCsvRow } from './seo-csv';
 import {
   distributeSeoCore,
@@ -104,11 +105,13 @@ export interface SeoBuildInput {
 /**
  * Ход, который пишет ядро (`F09-3`): `owns` — ход ещё строится этой операцией (до замка ядра);
  * `onWritten` — отметка шага хода в той же транзакции, что запись ядра (обрыв между ними иначе давал
- * повтор с «записано 0», ревью F09-3 круг 2).
+ * повтор с «записано 0», ревью F09-3 круг 2); `providerCostUsd` — траты DataForSEO хода (Q7), читаются
+ * под замком строки хода (`F09-8`), без хода — 0.
  */
 export interface SeoBuildRunHooks {
   owns?: (tx: Prisma.TransactionClient) => Promise<boolean>;
   onWritten?: (tx: Prisma.TransactionClient, written: number) => Promise<void>;
+  providerCostUsd?: (tx: Prisma.TransactionClient) => Promise<Prisma.Decimal>;
 }
 
 /** Строка, которую принёс ход сборки (шаги 1–5), для записи шагом 6. */
@@ -125,21 +128,23 @@ export interface SeoBuildRow {
  * в этой сборке спрашивали (`null` — не спрашивали никого, частоту не трогаем); строка вне набора
  * держит прежние число, дату и группу (решение `F09 | F09-4 круг 2` V1). `volumeSource` — что
  * записать в ядро: `dataforseo` (пришло хоть одно число), `estimate` (провайдер выключен), `null` —
- * оставить прежнее. `gsc` — запросы GSC по страницам версии (`null` — GSC выключен);
- * `providerCostUsd` — траты DataForSEO (Q7).
+ * оставить прежнее. `gsc` — запросы GSC по страницам версии (`null` — GSC выключен), `gscAt` — когда
+ * их запросили (нет — сейчас): запрос старше `gscSyncedAt` ядра колонки GSC и дату не пишет
+ * (решения `F09 | F09-8` R3, R10). `hasFailedRegion` — сумма без одной из стран: число пишется, дата замера — нет,
+ * запрет 90 дней повтор не держит (R5).
  */
 export interface SeoBuildMeasure {
   volumes: ReadonlyMap<string, number | null> | null;
   volumeSource: SeoVolumeSource | null;
   gsc: readonly SeoGscHit[] | null;
-  providerCostUsd: Prisma.Decimal;
+  gscAt?: Date;
+  hasFailedRegion?: boolean;
 }
 
 const SEO_NO_MEASURE: SeoBuildMeasure = {
   volumes: null,
   volumeSource: 'estimate',
   gsc: null,
-  providerCostUsd: new Prisma.Decimal(0),
 };
 
 /** Группы измеренных строк по их месту во входе: только строки с числом (`measuredTiers`). */
@@ -148,13 +153,6 @@ function rankedTiers(volumes: readonly (number | null)[]): Map<number, SeoVolume
   const tiers = measuredTiers(measured.map((m) => m.v));
   return new Map(measured.map((m, k) => [m.i, tiers[k]] as const));
 }
-
-/** Колонки GSC строки ядра (`F09-4`). */
-const gscColumns = (hit: SeoGscHit) => ({
-  gscImpressions: hit.impressions,
-  gscClicks: hit.clicks,
-  gscPosition: new Prisma.Decimal(hit.position),
-});
 
 /**
  * Частота и GSC строк ядра одной записью на колонку (L-020), а не записью на строку: значения
@@ -174,10 +172,12 @@ async function writeMeasures(
   volumes: ReadonlyArray<number | null>,
   gscBy: ReadonlyMap<string, SeoGscHit>,
   measure: SeoBuildMeasure,
-  now: Date,
+  isGscFresh: boolean,
+  checkedAt: Date | null,
   tierOf: (index: number) => SeoVolumeTier | null,
 ): Promise<void> {
   if (existing.length === 0) return;
+  const checked = checkedAt === null ? Prisma.sql`NULL::timestamp` : utcTimestamp(checkedAt);
   const ids = existing.map((row) => row.id);
   const asked = measure.volumes;
   if (asked !== null) {
@@ -194,25 +194,14 @@ async function writeMeasures(
     await tx.$executeRaw`
       UPDATE "SeoKeyword" AS k
       SET "volume" = CASE WHEN v.asked THEN v.volume ELSE k."volume" END,
-        "volumeCheckedAt" = CASE WHEN v.asked THEN ${utcTimestamp(now)} ELSE k."volumeCheckedAt" END,
+        "volumeCheckedAt" = CASE WHEN v.asked THEN ${checked} ELSE k."volumeCheckedAt" END,
         "tier" = CASE WHEN v.clear THEN NULL ELSE COALESCE(v.tier::"SeoVolumeTier", k."tier") END
       FROM unnest(
         ${ids}::text[], ${values}::int[], ${tiers}::text[], ${isAsked}::boolean[], ${clearTier}::boolean[]
       ) AS v(id, volume, tier, asked, clear)
       WHERE k."id" = v.id`;
   }
-  if (measure.gsc !== null) {
-    const hits = existing.map((row) => gscBy.get(row.normalized) ?? null);
-    const impressions = hits.map((h) => h?.impressions ?? null);
-    const clicks = hits.map((h) => h?.clicks ?? null);
-    const positions = hits.map((h) => (h === null ? null : h.position.toFixed(2)));
-    await tx.$executeRaw`
-      UPDATE "SeoKeyword" AS k
-      SET "gscImpressions" = v.impressions, "gscClicks" = v.clicks, "gscPosition" = v.position
-      FROM unnest(${ids}::text[], ${impressions}::int[], ${clicks}::int[], ${positions}::numeric[])
-        AS v(id, impressions, clicks, position)
-      WHERE k."id" = v.id`;
-  }
+  if (isGscFresh) await writeGscColumns(tx, existing, gscBy);
 }
 
 /**
@@ -249,9 +238,24 @@ export class SeoCoreService {
   }
 
   /**
+   * Частоту версии мерили меньше 90 дней назад (решение `F09 | F09-8` Q4): платный DataForSEO не
+   * спрашивается ни автосборкой, ни ручной кнопкой. Замеров не было — мерить можно. Шаги хода считают
+   * от его создания (`at`): срок, вышедший за время паузы, не включает оплату, которой нет в оценке.
+   */
+  async isVolumeRecent(versionId: string, at: Date = new Date()): Promise<boolean> {
+    const { _max } = await this.prisma.seoKeyword.aggregate({
+      where: { core: { bookVersionId: versionId } },
+      _max: { volumeCheckedAt: true },
+    });
+    const last = _max.volumeCheckedAt;
+    return last !== null && at.getTime() - last.getTime() < SEO_VOLUME_RECHECK_MS;
+  }
+
+  /**
    * Запись сборки (`tech.md` §4 шаг 6, `product.md` §3): одна транзакция под замком ядра. Новые фразы
    * добавляются, все строки без `editorLocked` раскладываются заново — с ответом модели, если фраза
-   * была в этой сборке; закреплённые не меняются. Пятёрку `main_meta` выбирает код, закреплённые
+   * была в этой сборке; закреплённые не меняются. Исключение — запрос, который еженедельный проход GSC
+   * добавил за время паузы хода: он держит своё место (решение `F09 | F09-8` R8). Пятёрку `main_meta` выбирает код, закреплённые
    * строки `main_meta` занимают её места. `builtAt`, `volumeSource`, `lastCostUsd`.
    *
    * `owns` — проверка вызывающего в той же транзакции до замка ядра (ход ещё строится этой
@@ -280,11 +284,16 @@ export class SeoCoreService {
     const written = await this.prisma.$transaction(async (tx) => {
       if (run.owns && !(await run.owns(tx))) return null;
       const core = await lockSeoCore(tx, versionId);
+      const now = new Date();
+      // Еженедельный проход мог записать GSC, пока ход стоял на паузе (решение `F09 | F09-8` R3).
+      const gscAt = measure.gscAt ?? now;
+      const isGscFresh = measure.gsc !== null && (await isGscNewer(tx, core.id, gscAt));
       const existing = await tx.seoKeyword.findMany({
         where: { coreId: core.id },
         select: {
           id: true,
           normalized: true,
+          origin: true,
           volume: true,
           tier: true,
           editorLocked: true,
@@ -301,9 +310,18 @@ export class SeoCoreService {
       const fresh = [...built.values()]
         .filter((row) => !known.has(row.normalized))
         .slice(0, Math.max(0, SEO_CORE_MAX_KEYWORDS - existing.length));
-      const unlocked = existing.filter((row) => !row.editorLocked);
+      // Запрос, который еженедельный проход добавил за время паузы: подсказки раздела у хода нет —
+      // строка остаётся на своём месте (решение `F09 | F09-8` R8).
+      const isPlaced = (row: (typeof existing)[number]): boolean =>
+        row.editorLocked ||
+        (measure.gsc !== null &&
+          !isGscFresh &&
+          row.origin === 'gsc' &&
+          !built.has(row.normalized) &&
+          !gscBy.has(row.normalized));
+      const unlocked = existing.filter((row) => !isPlaced(row));
       const lockedMeta = existing.filter(
-        (row) => row.editorLocked && row.target === 'main_meta',
+        (row) => isPlaced(row) && row.target === 'main_meta',
       ).length;
       // Частота после замера: спрошенная фраза — число провайдера или `null` (не измерена, Q4);
       // не спрошенная — прежняя у строки ядра, у новой нет (V1). Группы — по рангу во всём ядре.
@@ -343,24 +361,7 @@ export class SeoCoreService {
         };
       });
       const placed = distributeSeoCore([...unlockedInput, ...freshInput], ctx, lockedMeta);
-      // Сущности, на которые ссылается раскладка, сверяются под замком ядра по своим id (не по выборке
-      // с пределом: у версии больше 500 сущностей живая не должна выпасть, ревью F09-3 круг 2).
-      const referenced = [
-        ...new Set(
-          placed.flatMap((place) => (place.worldEntityId === null ? [] : [place.worldEntityId])),
-        ),
-      ];
-      const visible = new Set(
-        referenced.length === 0
-          ? []
-          : (
-              await tx.bookWorldEntity.findMany({
-                where: { id: { in: referenced }, bookVersionId: versionId, isVisible: true },
-                select: { id: true },
-              })
-            ).map((e) => e.id),
-      );
-      const live = placed.map((place) => withLiveEntity(place, visible));
+      const live = await withLiveEntities(tx, versionId, placed);
       // Перераскладка группами по месту: одна запись на группу, а не на строку (L-020). Условие
       // `editorLocked: false` — строку, закреплённую редактором после чтения, сборка не трогает.
       const groups = new Map<
@@ -395,8 +396,8 @@ export class SeoCoreService {
       for (const { data, ids } of groups.values()) {
         await tx.seoKeyword.updateMany({ where: { id: { in: ids }, editorLocked: false }, data });
       }
-      const now = new Date();
-      await writeMeasures(tx, existing, volumes, gscBy, measure, now, (i) =>
+      const checkedAt = measure.hasFailedRegion ? null : now;
+      await writeMeasures(tx, existing, volumes, gscBy, measure, isGscFresh, checkedAt, (i) =>
         volumes[i] === null ? null : (ranked?.get(i) ?? null),
       );
       let created = 0;
@@ -411,22 +412,23 @@ export class SeoCoreService {
               origin: row.origin,
               tier: freshInput[i].tier,
               ...(asked !== null && asked.has(row.normalized)
-                ? { volume: freshInput[i].volume, volumeCheckedAt: now }
+                ? { volume: freshInput[i].volume, volumeCheckedAt: checkedAt }
                 : {}),
-              ...(gsc ? gscColumns(gsc) : {}),
+              ...(gsc && isGscFresh ? gscColumns(gsc) : {}),
               ...live[unlocked.length + i],
             };
           }),
           skipDuplicates: true,
         }));
       }
+      const providerCostUsd = (await run.providerCostUsd?.(tx)) ?? new Prisma.Decimal(0);
       await tx.seoCore.update({
         where: { id: core.id },
         data: {
           builtAt: now,
           ...(measure.volumeSource === null ? {} : { volumeSource: measure.volumeSource }),
-          lastCostUsd: costUsd.add(measure.providerCostUsd),
-          ...(measure.gsc === null ? {} : { gscSyncedAt: now }),
+          lastCostUsd: costUsd.add(providerCostUsd),
+          ...(isGscFresh ? { gscSyncedAt: gscAt } : {}),
         },
       });
       // Записано: новые строки (без пропущенных дублей) и незакреплённые, чьё место или группа
@@ -769,15 +771,6 @@ function entityGoneOr(e: unknown): unknown {
  */
 function keepsExcludeReason(dto: UpdateSeoKeywordDto, current: SeoTarget): boolean {
   return dto.target === 'excluded' && !dto.excludeReason?.trim() && current === 'excluded';
-}
-
-/**
- * Место с сущностью, которой под замком ядра уже нет среди видимых (удалили или скрыли за время
- * хода): `world` с «нет страницы» (Q5) — запрос не теряется и не падает на внешнем ключе.
- */
-function withLiveEntity(place: SeoPlacement, visible: ReadonlySet<string>): SeoPlacement {
-  if (place.worldEntityId === null || visible.has(place.worldEntityId)) return place;
-  return { ...place, target: 'world', worldEntityId: null, noPage: true };
 }
 
 /** Строка `world_entity`, чья сущность удалена (SetNull), читается как `world` (п.13). */

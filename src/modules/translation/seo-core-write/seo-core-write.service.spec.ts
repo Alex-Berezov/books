@@ -1,7 +1,11 @@
 import { HttpException, NotFoundException } from '@nestjs/common';
+import { seedSeoCandidates } from '../../seo-core/seo-seed';
+import type { SeoBuildInput } from '../../seo-core/seo-core.service';
+import { newVersionInput } from './seo-core-estimate';
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmBudgetService } from '../../llm/llm-budget.service';
+import { LlmError } from '../../llm/llm.errors';
 import type { LlmService } from '../../llm/llm.service';
 import type { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { SEO_LEXICONS } from '../../seo-core/lexicon';
@@ -48,12 +52,14 @@ describe('SeoCoreWriteService (F09-3)', () => {
       createError?: Error;
       dataForSeo?: boolean;
       gsc?: boolean;
-      data?: object;
+      data?: object | null;
+      isVolumeRecent?: boolean;
     } = {},
   ) {
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
       contentDraft: {
+        findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         create: jest.fn(() =>
           opts.createError ? Promise.reject(opts.createError) : Promise.resolve({ ...ROW }),
@@ -63,7 +69,9 @@ describe('SeoCoreWriteService (F09-3)', () => {
     };
     const prisma = {
       contentDraft: {
-        findUnique: jest.fn().mockResolvedValue({ ...ROW, data: opts.data ?? ROW.data }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ ...ROW, data: opts.data === undefined ? ROW.data : opts.data }),
         findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -97,6 +105,7 @@ describe('SeoCoreWriteService (F09-3)', () => {
       cancelOperation: jest.fn(async (_id: string, fn: (t: typeof tx) => Promise<void>) => fn(tx)),
     };
     const seoCore = {
+      isVolumeRecent: jest.fn().mockResolvedValue(opts.isVolumeRecent ?? false),
       buildInput: jest.fn().mockResolvedValue({
         language: 'ru',
         ctx: {
@@ -127,7 +136,7 @@ describe('SeoCoreWriteService (F09-3)', () => {
         gsc: () => (opts.gsc ? { clientEmail: 'e', privateKey: 'k', siteUrl: 's' } : null),
       } as unknown as SeoProvidersConfig,
     );
-    return { service, prisma, tx, llm, tasks };
+    return { service, prisma, tx, llm, tasks, expand };
   }
 
   it('estimate: seed + model + unlocked rows in batches of 100, every call × 2, limit × 1.5', async () => {
@@ -151,6 +160,98 @@ describe('SeoCoreWriteService (F09-3)', () => {
     expect((await on.service.estimate('v1')).providerUsd).toBe('0.11500000');
     const big = setup({ unlocked: 4000, dataForSeo: true });
     expect((await big.service.estimate('v1')).providerUsd).toBe('0.30000000');
+  });
+
+  // F09-8 (решение `F09 | F09-8` Q4): частоту мерили меньше 90 дней назад - платить нечего.
+  it('estimate: a recent volume costs no DataForSEO and adds no suggestions', async () => {
+    const recent = setup({ unlocked: 0, dataForSeo: true, isVolumeRecent: true });
+    const dto = await recent.service.estimate('v1');
+    expect(dto.providerUsd).toBe('0.00000000');
+    expect(dto.queries).toBe(50 + SEO_EXPAND_MAX);
+  });
+
+  // F09-8 (Q5): строка «SEO core» оценки запуска - LLM и DataForSEO вместе, версии языка ещё нет.
+  it('upperUsd: LLM plus DataForSEO per language; a disabled stage is null, not a refusal', async () => {
+    const off = await setup().service.upperUsd('v1', ['ru', 'en']);
+    expect([...(off?.keys() ?? [])]).toEqual(['ru', 'en']);
+    expect(off?.get('en')?.gt(0)).toBe(true);
+    const on = await setup({ dataForSeo: true }).service.upperUsd('v1', ['en']);
+    expect(
+      on
+        ?.get('en')
+        ?.sub(off?.get('en') ?? 0)
+        .toString(),
+    ).toBe('0.119'); // ещё пакет разметки 0.004, две затравки 0.04, замер 0.075
+    // GSC бесплатен, но его 200 запросов идут в разметку: ещё два пакета по 0.002 × 2.
+    const gsc = await setup({ gsc: true }).service.upperUsd('v1', ['en']);
+    expect(
+      gsc
+        ?.get('en')
+        ?.sub(off?.get('en') ?? 0)
+        .toString(),
+    ).toBe('0.008');
+    const disabled = setup();
+    disabled.expand.enabled = false;
+    await expect(disabled.service.upperUsd('v1', ['en'])).resolves.toBeNull();
+    const noPrice = setup();
+    noPrice.llm.stageCallEstimator.mockRejectedValue(new LlmError('LLM_NO_PRICE', 'x'));
+    await expect(noPrice.service.upperUsd('v1', ['en'])).resolves.toBeNull();
+    const broken = setup();
+    broken.llm.stageCallEstimator.mockRejectedValue(new Error('db'));
+    await expect(broken.service.upperUsd('v1', ['en'])).rejects.toThrow('db');
+  });
+
+  it('newVersionInput: the lexicon and the templates of the target language, no world of the source', () => {
+    const source = {
+      language: 'ru',
+      title: 'Oblomov',
+      author: 'Ivan Goncharov',
+      altTitles: [],
+      ctx: { lexicon: SEO_LEXICONS.ru, entities: [{ id: 'e1' }] },
+      entities: [{ id: 'e1' }],
+      templates: [],
+    } as unknown as SeoBuildInput;
+    const es = newVersionInput(source, 'es');
+    expect(es).toMatchObject({ language: 'es', entities: [], ctx: { entities: [] } });
+    expect(es.ctx.lexicon).toBe(SEO_LEXICONS.es);
+    expect(es.templates).toEqual(
+      seedSeoCandidates(SEO_LEXICONS.es, 'Oblomov', 'Ivan Goncharov', [], []),
+    );
+    expect(es.templates).not.toEqual(newVersionInput(source, 'fr').templates);
+  });
+
+  it('start by the autostart: the operation carries the translation run; a live run wins over the refusals', async () => {
+    const link = { translationRunLanguageId: 'l1', translationRunId: 'r1' };
+    const { service, llm, tx } = setup();
+    await service.start('v1', undefined, 'u1', link);
+    expect(llm.operationData).toHaveBeenCalledTimes(1);
+    expect(llm.operationData).toHaveBeenCalledWith(
+      expect.objectContaining({ translationRunId: 'r1' }),
+    );
+    expect(tx.contentDraft.updateMany).not.toHaveBeenCalled();
+    const live = setup();
+    live.prisma.contentDraft.findFirst.mockResolvedValueOnce({ status: 'ready' });
+    budget.ceilingReached.mockResolvedValue(true);
+    const refusal = await live.service.start('v1', undefined, 'u1', link).catch((e: unknown) => e);
+    expect((refusal as HttpException).getResponse()).toMatchObject({
+      code: 'AUTOSTART_SKIPPED_EXISTING',
+    });
+  });
+
+  // F09-8 (Q2): отказ старта автосборки - строка `failed` без данных хода; вкладка её читает.
+  it('get: a failed autostart row without data reads with its reason', async () => {
+    const { service, prisma } = setup();
+    prisma.contentDraft.findUnique.mockResolvedValue({
+      ...ROW,
+      status: 'failed',
+      failedReason: 'LLM_CEILING_REACHED',
+      data: null,
+    });
+    await expect(service.get('d1')).resolves.toMatchObject({
+      status: 'failed',
+      failedReason: 'LLM_CEILING_REACHED',
+      costUsd: '0.00000000',
+    });
   });
 
   it('start: discards the previous run, one row and the seo_core_write task in one transaction', async () => {

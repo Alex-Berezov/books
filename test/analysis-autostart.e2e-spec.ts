@@ -22,6 +22,7 @@ import { sourceFingerprint } from '../src/modules/translation/source-fingerprint
 import { httpServerOf } from './http-server';
 import { cleanupBookWithRights, createBookWithRights } from './helpers/book-with-rights';
 import { llmCallName } from './helpers/llm-call-name';
+import { disableSeoCoreStage, resetSeoCoreStage } from './helpers/seo-core-stage';
 import { grantStaffRoles } from './helpers/staff-roles';
 
 /**
@@ -418,6 +419,7 @@ describe('Analysis autostart from a translation run (e2e)', () => {
       .expect(200);
     token = (res.body as { accessToken: string }).accessToken;
     adminId = (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
+    await disableSeoCoreStage(prisma);
     await resetBudget();
   });
 
@@ -459,6 +461,7 @@ describe('Analysis autostart from a translation run (e2e)', () => {
   });
 
   afterAll(async () => {
+    await resetSeoCoreStage(prisma);
     for (const slug of slugs) await cleanupBookWithRights(prisma, slug);
     await app.close();
   });

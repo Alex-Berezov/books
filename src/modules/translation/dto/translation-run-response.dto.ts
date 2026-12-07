@@ -421,8 +421,16 @@ export class TranslationRunLanguageEstimateDto {
 
   @ApiProperty({
     ...LLM_MONEY_PROPERTY,
+    nullable: true,
     description:
-      'Split, translate, check, final check and metadata of this language, plus summaryUsd, analysisUsd and worldUsd when they are set',
+      'SEO core build before the sections (F09-8), upper estimate: LLM plus DataForSEO. Its own operation and limit - not in minLimitUsd; null without sections or when its stage is off',
+  })
+  seoCoreUsd!: string | null;
+
+  @ApiProperty({
+    ...LLM_MONEY_PROPERTY,
+    description:
+      'Split, translate, check, final check and metadata of this language, plus summaryUsd, analysisUsd, worldUsd and seoCoreUsd when they are set',
   })
   totalUsd!: string;
 }
@@ -484,8 +492,16 @@ export class TranslationRunEstimateDto {
 
   @ApiProperty({
     ...LLM_MONEY_PROPERTY,
+    nullable: true,
     description:
-      'Translations plus the dossier and glossaries built first, plus summaryUsd, analysisUsd and worldUsd',
+      'All languages: SEO core builds before the sections (F09-8), LLM plus DataForSEO, shown apart - not in minLimitUsd; null without sections or when its stage is off',
+  })
+  seoCoreUsd!: string | null;
+
+  @ApiProperty({
+    ...LLM_MONEY_PROPERTY,
+    description:
+      'Translations plus the dossier and glossaries built first, plus summaryUsd, analysisUsd, worldUsd and seoCoreUsd',
   })
   totalUsd!: string;
 

@@ -77,6 +77,22 @@ function decodeSegment(segment: string): string | null {
   }
 }
 
+/** Запросы GSC страниц версии по убыванию показов, затем кликов (сборка и еженедельный проход). */
+export function rankedGscHits(
+  rows: readonly GscRow[],
+  input: {
+    bookPath: string;
+    entities: ReadonlyArray<{ id: string; key: string; visible: boolean }>;
+  },
+): SeoGscHit[] {
+  const entityIdByKey = new Map(
+    input.entities.filter((e) => e.visible).map((e) => [e.key, e.id] as const),
+  );
+  return gscHits(rows, input.bookPath, entityIdByKey).sort(
+    (a, b) => b.impressions - a.impressions || b.clicks - a.clicks,
+  );
+}
+
 /** Порядок разделов `product.md` §1 при равных показах и кликах. */
 const HINT_ORDER: readonly SeoGscHint['target'][] = [
   'main_description',
