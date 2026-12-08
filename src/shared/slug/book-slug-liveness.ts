@@ -17,8 +17,11 @@ import { getSupportedLanguages } from '../language/language.util';
  * `CategoryService.deadLanguagesForSlug`). Значений не сужает: `getSupportedLanguages()` —
  * весь enum.
  *
- * Зовётся **после** удаления и только клиентом транзакции: своя же строка в ответе
- * участвовать не должна.
+ * Третий потребитель — смена слага версии (`SlugRedirectService.propagateBookSlugChange`,
+ * `LEGACY-488`): отвечает ли новый слаг, то есть писать ли на него строки в других языках.
+ *
+ * Зовётся **после** удаления или смены слага и только клиентом транзакции: своя же строка
+ * не должна держать слаг, который отпустила. Для нового слага она в ответе нужна.
  */
 export async function isBookSlugLive(tx: Prisma.TransactionClient, slug: string): Promise<boolean> {
   const liveVersion = await tx.bookVersion.findFirst({

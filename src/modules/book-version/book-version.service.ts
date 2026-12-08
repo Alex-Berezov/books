@@ -1301,6 +1301,18 @@ export class BookVersionService {
           include: { seo: true },
         });
 
+        // `LEGACY-488`: после записи версии — живость слагов считается по новым данным.
+        if (updateData.slug && current.slug && updateData.slug !== current.slug) {
+          await this.slugRedirects.propagateBookSlugChange(
+            {
+              language: current.language,
+              oldSlug: current.slug,
+              newSlug: updateData.slug,
+            },
+            tx,
+          );
+        }
+
         descriptionChanged =
           dto.description !== undefined && dto.description !== current.description;
         namesChanged =

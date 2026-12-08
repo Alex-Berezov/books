@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Language, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { getSupportedLanguages } from '../../shared/language/language.util';
+import { isBookSlugLive } from '../../shared/slug/book-slug-liveness';
 
 /**
  * Типы сущностей, у которых слаг — публичный URL. Строки, а не enum: см. схему.
@@ -49,6 +51,9 @@ export class SlugRedirectService {
    *    `newSlug → …` устарела: адрес снова живой и должен открывать сущность, а не
    *    уводить куда-то. Такая запись удаляется — в языке смены, а у книги во всех
    *    языках (`releaseBookSlug`).
+   *
+   * Слаг версии книги: после записи самой версии звать ещё `propagateBookSlugChange` —
+   * остальные языки ведёт он.
    */
   async record(change: SlugChange, tx?: PrismaLike): Promise<void> {
     const db = tx ?? this.prisma;
@@ -67,7 +72,8 @@ export class SlugRedirectService {
   }
 
   /**
-   * Шаги (1) и upsert `record` — всегда в языке смены. Отдельно от шага (3), чтобы смена
+   * Шаги (1) и upsert `record` — всегда в языке смены (остальные языки книги —
+   * `propagateBookSlugChange`). Отдельно от шага (3), чтобы смена
    * базового слага книги снимала остаточные редиректы один раз, а не по разу на язык.
    */
   private async rewriteInLanguage(change: SlugChange, db: PrismaLike): Promise<void> {
@@ -96,6 +102,71 @@ export class SlugRedirectService {
     // ни одной посадки. Убрать удаление целиком **нельзя**: обмен слагами туда-обратно
     // тогда оставляет A→A и бесконечный переход в браузере (посадка «never leaves a
     // redirect pointing at itself» краснеет).
+  }
+
+  /**
+   * Смена слага **версии** книги в остальных языках (`LEGACY-488`, слово владельца
+   * 07.12.2026: чинить во всех языках; правило — решение арбитра `T201 | LEGACY-488`).
+   * Звать **после** записи самой версии и только клиентом её транзакции: живость слагов
+   * считается по уже изменённым данным. Язык смены сюда не входит — его ведёт `record`,
+   * он же до этого снимает строки с нового слага, поэтому редиректа на себя не выйдет.
+   *
+   * - Старый слаг держит другая версия в любом статусе или `Book.slug` — ничего не
+   *   трогается: после публикации держателя переходы на старый слаг снова рабочие,
+   *   а переписанные цепочки пропали бы вместе с переименованной версией.
+   * - Иначе цепочки, ведшие на старый слаг, ведут на новый. Не переписать их и при
+   *   неотвечающем новом нельзя: строка осталась бы на слаге, который потом займёт другая книга.
+   * - Строка «старый → новый» пишется, только если новый отвечает.
+   * - Своя строка языка, цель которой кто-то держит (так же, в любом статусе), главнее:
+   *   она остаётся, и цепочки идут туда же.
+   */
+  async propagateBookSlugChange(
+    change: Omit<SlugChange, 'entityType'>,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const { language: ownLanguage, oldSlug, newSlug } = change;
+
+    if (await this.isBookSlugHeld(oldSlug, tx)) return;
+    const newSlugLive = await isBookSlugLive(tx, newSlug);
+
+    const languages = getSupportedLanguages().filter((language) => language !== ownLanguage);
+    // Не больше строки на язык: `@@unique([entityType, language, oldSlug])`.
+    const ownRows = await tx.slugRedirect.findMany({
+      where: { entityType: 'book', language: { in: languages }, oldSlug },
+      select: { language: true, newSlug: true },
+    });
+
+    const keptLanguages: Language[] = [];
+    for (const row of ownRows) {
+      if (!(await this.isBookSlugHeld(row.newSlug, tx))) continue;
+      keptLanguages.push(row.language);
+      await tx.slugRedirect.updateMany({
+        // Строка с самой цели стала бы редиректом на себя.
+        where: {
+          entityType: 'book',
+          language: row.language,
+          newSlug: oldSlug,
+          oldSlug: { not: row.newSlug },
+        },
+        data: { newSlug: row.newSlug },
+      });
+    }
+
+    const rest = languages.filter((language) => !keptLanguages.includes(language));
+    await tx.slugRedirect.updateMany({
+      where: { entityType: 'book', language: { in: rest }, newSlug: oldSlug },
+      data: { newSlug },
+    });
+    if (!newSlugLive) return;
+
+    await tx.slugRedirect.updateMany({
+      where: { entityType: 'book', language: { in: rest }, oldSlug },
+      data: { newSlug },
+    });
+    await tx.slugRedirect.createMany({
+      data: rest.map((language) => ({ entityType: 'book', language, oldSlug, newSlug })),
+      skipDuplicates: true,
+    });
   }
 
   /**
@@ -201,5 +272,20 @@ export class SlugRedirectService {
       select: { newSlug: true },
     });
     return row?.newSlug ?? null;
+  }
+
+  /**
+   * Слаг держит версия в любом статусе или `Book.slug`. Шире `isBookSlugLive`: временно
+   * снятая с публикации версия не отвечает, но адрес остаётся за ней.
+   */
+  private async isBookSlugHeld(slug: string, tx: Prisma.TransactionClient): Promise<boolean> {
+    const version = await tx.bookVersion.findFirst({
+      where: { slug, language: { in: getSupportedLanguages() } },
+      select: { id: true },
+    });
+    if (version) return true;
+
+    const book = await tx.book.findFirst({ where: { slug }, select: { id: true } });
+    return !!book;
   }
 }

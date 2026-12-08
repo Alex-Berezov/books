@@ -255,6 +255,7 @@ describe('BookVersionService', () => {
     resolve: jest.Mock;
     cleanupDeadRedirects: jest.Mock;
     releaseBookSlug: jest.Mock;
+    propagateBookSlugChange: jest.Mock;
   };
   // LEGACY-412: дашборд зовёт ту же проекцию, что и ручка профиля (`RightsProfileService.getById`),
   // а не собирает профиль сам — сырых `prisma.rightsProfile.findUnique` в дашборде больше нет.
@@ -380,6 +381,7 @@ describe('BookVersionService', () => {
       resolve: jest.fn().mockResolvedValue(null),
       cleanupDeadRedirects: jest.fn().mockResolvedValue(undefined),
       releaseBookSlug: jest.fn().mockResolvedValue(undefined),
+      propagateBookSlugChange: jest.fn().mockResolvedValue(undefined),
     };
     rightsProfileService = { getById: jest.fn().mockResolvedValue(null) };
     seoUsage = {
@@ -2601,6 +2603,31 @@ describe('BookVersionService', () => {
       // Отказ до любой записи: `Seo` под замком не пишется.
       expect(prisma.seo.create).not.toHaveBeenCalled();
       expect(prisma.seo.update).not.toHaveBeenCalled();
+    });
+
+    it('update: a changed slug is propagated to other languages after the version is written (LEGACY-488)', async () => {
+      arrangeCurrentWithBook('old');
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+
+      await service.update('v1', { slug: 'hamlet' });
+
+      expect(slugRedirects.propagateBookSlugChange).toHaveBeenCalledTimes(1);
+      expect(slugRedirects.propagateBookSlugChange).toHaveBeenCalledWith(
+        { language: Language.en, oldSlug: 'old', newSlug: 'hamlet' },
+        expect.anything(),
+      );
+      expect((prisma.bookVersion.update as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+        slugRedirects.propagateBookSlugChange.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('update: the kept slug is not propagated (LEGACY-488)', async () => {
+      arrangeCurrentWithBook('hamlet');
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+
+      await service.update('v1', { slug: 'hamlet', title: 'T2' });
+
+      expect(slugRedirects.propagateBookSlugChange).not.toHaveBeenCalled();
     });
 
     it('update: another book is refused with its own text and nothing is written', async () => {

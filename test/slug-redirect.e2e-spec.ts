@@ -276,8 +276,8 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
 
   /**
    * Слаг версии — публичный адрес книги **в одном языке**, и языков у книги пять.
-   * Запись обязана лечь под язык версии: под чужим она не сработает, под всеми
-   * сразу — уведёт с живых адресов других языков.
+   * У черновика запись ложится только под язык версии; опубликованная версия чинит
+   * и остальные языки — следующий тест.
    */
   it('records a redirect under the version language when a book version slug changes', async () => {
     const oldSlug = `sr-${stamp}-version-old`;
@@ -312,7 +312,7 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
     expect(rows[0].language).toBe('ru');
     expect(rows[0].newSlug).toBe(newSlug);
 
-    // Другие языки книги свои адреса не меняли — редиректа там быть не должно.
+    // Версия — черновик, новый слаг не отвечает: другим языкам строка не пишется (`LEGACY-488`).
     expect(await redirects.resolve('book', 'en', oldSlug)).toBeNull();
 
     // Контроль: правка, не трогающая слаг, историю не пишет.
@@ -322,6 +322,136 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
       .send({ title: 'Другое название' })
       .expect(200);
     expect(await prisma.slugRedirect.count({ where: { oldSlug: newSlug } })).toBe(0);
+  });
+
+  /**
+   * `LEGACY-488`: адрес книги отвечает в любом языке, поэтому смена слага версии чинит
+   * старые адреса и в остальных языках. На настоящей базе и через HTTP: порядок «версия
+   * записана, потом считается живость» юнит с памятью вместо базы не видит.
+   */
+  it('a slug change of a published version reaches every other language (LEGACY-488)', async () => {
+    const slug = (name: string) => `sr-${stamp}-x488-${name}`;
+    const bookId = await newBook(slug('book'));
+    const created = await request(http())
+      .post(`/books/${bookId}/versions`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .send({
+        language: 'ru',
+        title: 'Версия',
+        author: 'Автор',
+        description: 'Описание',
+        coverImageUrl: 'https://example.com/cover.jpg',
+        type: 'text',
+        isFree: true,
+        slug: slug('a'),
+      })
+      .expect(201);
+    const versionId = (created.body as { id: string }).id;
+    // Статус ставится прямо в базе: гейт публикации здесь не проверяется.
+    const setStatus = (status: 'draft' | 'published') =>
+      prisma.bookVersion.update({ where: { id: versionId }, data: { status } });
+    const rename = (to: string) =>
+      request(http())
+        .patch(`/versions/${versionId}`)
+        .set('Authorization', `Bearer ${adminAccess}`)
+        .send({ slug: to })
+        .expect(200);
+    await prisma.slugRedirect.createMany({
+      data: [
+        { entityType: 'book', language: 'en', oldSlug: slug('x'), newSlug: slug('a') },
+        { entityType: 'tag', language: 'en', oldSlug: slug('x'), newSlug: slug('a') },
+      ],
+    });
+
+    await setStatus('published');
+    await rename(slug('b'));
+
+    for (const language of ['en', 'es', 'fr', 'pt', 'ru'] as const) {
+      expect(await redirects.resolve('book', language, slug('a'))).toBe(slug('b'));
+    }
+    expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('b'));
+    expect(await redirects.resolve('tag', 'en', slug('x'))).toBe(slug('a'));
+
+    // Снятая с публикации версия меняет слаг ещё раз: на освободившийся адрес никто не ведёт.
+    await setStatus('draft');
+    await rename(slug('c'));
+
+    expect(
+      await prisma.slugRedirect.count({ where: { entityType: 'book', newSlug: slug('b') } }),
+    ).toBe(0);
+    expect(await redirects.resolve('book', 'en', slug('a'))).toBe(slug('c'));
+    expect(await redirects.resolve('book', 'en', slug('b'))).toBeNull();
+  });
+
+  describe('a version is unpublished for a while and its sibling is renamed, then deleted (LEGACY-488)', () => {
+    const prepare = async (name: string) => {
+      const slug = (part: string) => `sr-${stamp}-x488-${name}-${part}`;
+      const bookId = await newBook(slug('book'));
+      const createVersion = async (language: 'en' | 'ru'): Promise<string> => {
+        const created = await request(http())
+          .post(`/books/${bookId}/versions`)
+          .set('Authorization', `Bearer ${adminAccess}`)
+          .send({
+            language,
+            title: 'Версия',
+            author: 'Автор',
+            description: 'Описание',
+            coverImageUrl: 'https://example.com/cover.jpg',
+            type: 'text',
+            isFree: true,
+            slug: slug('a'),
+          })
+          .expect(201);
+        return (created.body as { id: string }).id;
+      };
+      const enId = await createVersion('en');
+      const ruId = await createVersion('ru');
+      await prisma.slugRedirect.create({
+        data: { entityType: 'book', language: 'en', oldSlug: slug('x'), newSlug: slug('a') },
+      });
+      return { slug, enId, ruId };
+    };
+    const setStatus = (id: string, status: 'draft' | 'published') =>
+      prisma.bookVersion.update({ where: { id }, data: { status } });
+    const rename = (id: string, to: string) =>
+      request(http())
+        .patch(`/versions/${id}`)
+        .set('Authorization', `Bearer ${adminAccess}`)
+        .send({ slug: to })
+        .expect(200);
+    const remove = (id: string) =>
+      request(http())
+        .delete(`/versions/${id}`)
+        .set('Authorization', `Bearer ${adminAccess}`)
+        .expect(204);
+
+    it('keeps the chain while the unpublished version holds the old slug', async () => {
+      const { slug, enId, ruId } = await prepare('holder');
+      await setStatus(ruId, 'published');
+
+      await rename(ruId, slug('b'));
+      // Старый слаг держит черновик en: строки «старый → новый» нет.
+      expect(await redirects.resolve('book', 'en', slug('a'))).toBeNull();
+
+      await setStatus(enId, 'published');
+      await remove(ruId);
+      expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('a'));
+    });
+
+    it('keeps the own row of the language while the unpublished version holds its target', async () => {
+      const { slug, enId, ruId } = await prepare('target');
+      await setStatus(ruId, 'published');
+      await setStatus(enId, 'published');
+      await rename(enId, slug('b'));
+      await setStatus(enId, 'draft');
+
+      await rename(ruId, slug('c'));
+
+      await setStatus(enId, 'published');
+      await remove(ruId);
+      expect(await redirects.resolve('book', 'en', slug('a'))).toBe(slug('b'));
+      expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('b'));
+    });
   });
 
   /**
@@ -592,7 +722,7 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
       expect(await redirects.resolve('book', 'en', slug)).toBeNull();
     });
 
-    it('on a slug change, while the chain of the old slug stays in the version language', async () => {
+    it('on a slug change, while the old slug of a draft gets a row in the version language only', async () => {
       const slug = `sr-${stamp}-x437-change`;
       const before = `sr-${stamp}-x437-change-old`;
       await leftover(slug);
