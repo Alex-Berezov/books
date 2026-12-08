@@ -120,7 +120,9 @@ jobs:
   test:
     name: 🧪 Tests & Quality Checks
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    # Замер 08.12.2026 (запуск 48005096350, v1.0.367): медленному раннеру нужно около 35 минут
+    # (4 до тестов + 30,6 тесты), две попытки сняты на 30-й минуте без единого упавшего теста.
+    timeout-minutes: 50
     # LEGACY-222. Сравнение именно с `'true'`, а не `!github.event.inputs.skip_tests`:
     # булев вход `workflow_dispatch` приходит в `github.event.inputs` **строкой**, и
     # непустая `'false'` в выражениях GitHub истинна — с отрицанием job пропускалась
