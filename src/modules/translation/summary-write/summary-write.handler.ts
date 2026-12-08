@@ -186,9 +186,8 @@ export class SummaryWriteHandler {
     // Строки нет или она уже не этой операции: операция закрывается, а не висит `active` (круг 5).
     if (!data) return stepGone(this.tasks, row.operationId);
     // Текст, записанный в данные, но не дошедший до поля (обрыв между записями): дописать.
-    for (const [i, item] of data.items.entries()) {
-      if (item.outcome === 'waiting') await this.fields.settle(row, gate, i);
-    }
+    const waiting = [...data.items.keys()].filter((i) => data.items[i].outcome === 'waiting');
+    await this.fields.settleEach(row, gate, waiting);
     const context = await this.contextOf(row, dossier.data);
     const step = await this.nextPart(row, data, plan, context, null);
     if (step === null) return finishRun(this.tasks, row);

@@ -1,9 +1,10 @@
+import { Logger } from '@nestjs/common';
 import { ContentDraft, LlmTask, Prisma } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmService } from '../../llm/llm.service';
 import type { LlmTaskService } from '../../llm-worker/llm-task.service';
 import type { LlmTaskContext } from '../../llm-worker/llm-task.types';
-import type { SeoUsageService } from '../../seo-core/seo-usage.service';
+import { SEO_USAGE_WAIT_MS, SeoUsageService } from '../../seo-core/seo-usage.service';
 import { BOOK_FAQ_TX_OPTIONS } from '../../book-faq/book-faq.lock';
 import { FAQ_ITEMS_MAX } from '../../../shared/constants/faq';
 import {
@@ -167,16 +168,18 @@ describe('FaqWriteHandler (F09-7a)', () => {
         if (fn) await fn(db);
       }),
     };
-    const usage = { markFaqUsageQuietly: jest.fn(() => Promise.resolve()) };
+    // Обёртки ожидания и сбоя - настоящие, подменён только сам пересчёт.
+    const usage = new SeoUsageService({} as PrismaService);
+    const refresh = jest.spyOn(usage, 'refresh').mockResolvedValue(undefined);
     const handler = new FaqWriteHandler(
       db as unknown as PrismaService,
       llm as unknown as LlmService,
       tasks as unknown as LlmTaskService,
-      usage as unknown as SeoUsageService,
+      usage,
     );
     const run = () => handler.handler.run(TASK, ctx);
     const saved = () => readFaqWriteData(row.data);
-    return { run, saved, db, llm, tasks, usage, table };
+    return { run, saved, db, llm, tasks, refresh, table };
   }
 
   const atStep = (step: number, candidates: FaqCandidate[]): FaqWriteData => ({
@@ -482,7 +485,7 @@ describe('FaqWriteHandler (F09-7a)', () => {
         ['Q2', 3, 'draft', 'llm'],
       ]);
       expect(t.saved()).toMatchObject({ written: 2, step: 4 });
-      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledWith('v1');
+      expect(t.refresh).toHaveBeenCalledWith('v1', 'main_faq');
       expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
     });
 
@@ -511,8 +514,8 @@ describe('FaqWriteHandler (F09-7a)', () => {
       expect(t.db.contentDraft.updateMany).not.toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ data: expect.anything() }) }),
       );
-      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledTimes(1);
-      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledWith('v1');
+      expect(t.refresh).toHaveBeenCalledTimes(1);
+      expect(t.refresh).toHaveBeenCalledWith('v1', 'main_faq');
       expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
     });
 
@@ -524,9 +527,42 @@ describe('FaqWriteHandler (F09-7a)', () => {
       await t.run();
       expect(t.db.$transaction).not.toHaveBeenCalled();
       expect(t.db.faqItem.deleteMany).not.toHaveBeenCalled();
-      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledTimes(1);
-      expect(t.usage.markFaqUsageQuietly).toHaveBeenCalledWith('v1');
+      expect(t.refresh).toHaveBeenCalledTimes(1);
+      expect(t.refresh).toHaveBeenCalledWith('v1', 'main_faq');
       expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
+    });
+
+    // `LEGACY-511`: предел ожидания ручек здесь не действует - ход закрылся бы раньше отметки.
+    it.each([
+      ['save', atStep(3, [candidate(1)])],
+      ['past save', withFaqStepDone(atStep(3, [candidate(1)]), 'save', 'done', { written: 1 })],
+    ])('%s: the run is finished only after the recount, however long it waits', async (_, data) => {
+      jest.useFakeTimers();
+      try {
+        const t = setup(data, existing);
+        let recounted: () => void = () => undefined;
+        t.refresh.mockReturnValueOnce(new Promise<void>((resolve) => (recounted = resolve)));
+        const step = t.run();
+        await jest.advanceTimersByTimeAsync(SEO_USAGE_WAIT_MS * 20);
+        expect(t.refresh).toHaveBeenCalledTimes(1);
+        expect(t.tasks.completeOperation).not.toHaveBeenCalled();
+        recounted();
+        await step;
+        expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('a failed recount goes to the log, the run is finished', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const t = setup(atStep(3, [candidate(1)]), existing);
+      t.refresh.mockRejectedValueOnce(new Error('lock timeout'));
+      await t.run();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('main_faq of version v1'));
+      expect(t.tasks.completeOperation).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
     });
 
     it('the save transaction has the bounds of the FAQ lock queue, not of a draft (CR1, L-020)', async () => {
@@ -626,7 +662,7 @@ describe('FaqWriteHandler (F09-7a)', () => {
       await t.run();
       expect(t.db.faqItem.deleteMany).not.toHaveBeenCalled();
       expect(t.table.items).toHaveLength(existing.length);
-      expect(t.usage.markFaqUsageQuietly).not.toHaveBeenCalled();
+      expect(t.refresh).not.toHaveBeenCalled();
     });
   });
 });

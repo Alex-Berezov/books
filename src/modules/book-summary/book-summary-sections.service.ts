@@ -73,7 +73,7 @@ export class BookSummarySectionsService {
     private readonly prisma: PrismaService,
     private readonly moderatorRoles: ModeratorRolesService,
     private readonly geoBlockRuleService: GeoBlockRuleService,
-    private readonly seo: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /**
@@ -198,7 +198,7 @@ export class BookSummarySectionsService {
         warnings: await chapterWarnings(tx, bookVersionId, row.readerChapter),
       };
     });
-    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    await this.seoUsage.refreshQuietly(bookVersionId, 'summary');
     return saved;
   }
 
@@ -227,7 +227,7 @@ export class BookSummarySectionsService {
         warnings: await chapterWarnings(tx, bookVersionId, row.readerChapter),
       };
     });
-    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    await this.seoUsage.refreshQuietly(bookVersionId, 'summary');
     return saved;
   }
 
@@ -292,7 +292,7 @@ export class BookSummarySectionsService {
       return { sections: await listSections(tx, bookVersionId) };
     });
     // Удалённый раздел - текст ушёл со страниц: отметка ядра пересчитывается, как после правки.
-    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    await this.seoUsage.refreshQuietly(bookVersionId, 'summary');
     return saved;
   }
 

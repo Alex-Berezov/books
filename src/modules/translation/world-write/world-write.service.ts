@@ -367,7 +367,9 @@ export class WorldWriteService {
         },
         async (index) => {
           try {
-            acceptedKeys.push(await this.fields.accept(row, index, undefined, geoPass, false));
+            acceptedKeys.push(
+              await this.fields.accept(row, index, undefined, geoPass, { noteSeo: false }),
+            );
             return true;
           } catch (error) {
             if (!(error instanceof ConflictException)) throw error;

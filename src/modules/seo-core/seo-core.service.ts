@@ -214,7 +214,7 @@ export class SeoCoreService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly providers: SeoProvidersConfig,
-    private readonly usage: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   async get(versionId: string): Promise<SeoCoreResponseDto> {
@@ -438,7 +438,7 @@ export class SeoCoreService {
       return written;
     }, SEO_CORE_TX);
     // После коммита, своей транзакцией: строки сменили разделы и ранг (решение `F09 | F09-5 круг 1` S8).
-    if (written !== null) await this.usage.refreshAllQuietly(versionId);
+    if (written !== null) await this.seoUsage.refreshAllQuietly(versionId);
     return written;
   }
 
@@ -478,7 +478,7 @@ export class SeoCoreService {
       }
       throw entityGoneOr(e);
     }
-    await this.usage.refreshAllQuietly(versionId);
+    await this.seoUsage.refreshAllQuietly(versionId);
     return this.withFreshUsage(added);
   }
 
@@ -531,7 +531,7 @@ export class SeoCoreService {
       .catch((e: unknown) => {
         throw entityGoneOr(e);
       });
-    await this.usage.refreshAllQuietly(versionId);
+    await this.seoUsage.refreshAllQuietly(versionId);
     return this.withFreshUsage(saved);
   }
 
@@ -579,7 +579,7 @@ export class SeoCoreService {
       .catch((e: unknown) => {
         throw entityGoneOr(e);
       });
-    await this.usage.refreshAllQuietly(versionId);
+    await this.seoUsage.refreshAllQuietly(versionId);
     return result;
   }
 

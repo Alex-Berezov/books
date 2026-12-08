@@ -37,7 +37,7 @@ export class BookSummaryService {
   constructor(
     private prisma: PrismaService,
     private readonly moderatorRoles: ModeratorRolesService,
-    private readonly seo: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /**
@@ -90,7 +90,7 @@ export class BookSummaryService {
       if (isVersionGoneError(e)) throw new NotFoundException('BookVersion not found');
       throw e;
     }
-    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    await this.seoUsage.refreshQuietly(bookVersionId, 'summary');
     return saved;
   }
 
@@ -141,7 +141,7 @@ export class BookSummaryService {
       if (row === null) throw new ConflictException('Save the full summary first');
       return row;
     });
-    await this.seo.refreshQuietly(bookVersionId, 'summary');
+    await this.seoUsage.refreshQuietly(bookVersionId, 'summary');
     return saved;
   }
 }

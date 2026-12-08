@@ -1305,6 +1305,40 @@ describe('SEO core e2e (F09-1)', () => {
     expect(await sqlNull([orphan.id])).toEqual([orphan.id]);
   });
 
+  // `LEGACY-511`: сборка ядра держит замок - сохранение пересказа отвечает, отметка доходит потом.
+  it('a summary save does not wait for the core lock, the mark lands after it is released', async () => {
+    const versionId = await version();
+    const core = await db.seoCore.create({ data: { bookVersionId: versionId } });
+    const { id } = await db.seoKeyword.create({
+      data: {
+        coreId: core.id,
+        phrase: 'oblomov sofa',
+        normalized: 'oblomov sofa',
+        target: 'summary',
+        intent: 'plot',
+        origin: 'manual',
+      },
+      select: { id: true },
+    });
+    const usageOf = async () =>
+      (await db.seoKeyword.findUniqueOrThrow({ where: { id }, select: { usage: true } })).usage;
+    await db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "SeoCore" WHERE "id" = ${core.id} FOR UPDATE`;
+        // Ответ пришёл, пока замок держит эта транзакция: ждал бы замка - не пришёл бы вовсе.
+        await auth(http().put(`/versions/${versionId}/summary`))
+          .send({ summary: '<p>Oblomov lies on his sofa all day.</p>' })
+          .expect(200);
+        expect(await usageOf()).toBeNull();
+      },
+      { timeout: 20_000 },
+    );
+    for (let i = 0; i < 100 && (await usageOf()) === null; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(await usageOf()).toMatchObject({ found: true, primary: true });
+  });
+
   it('public answers of the version carry no SEO core field', async () => {
     const versionId = await version();
     await seed(versionId);

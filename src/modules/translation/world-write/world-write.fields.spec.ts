@@ -832,7 +832,9 @@ describe('WorldWriteFields: SEO coverage of the run (F09-5)', () => {
       { short: 'Old.' },
       'ready',
     );
-    await expect(fields.accept(row(), 0, undefined, undefined, false)).resolves.toBe('anna');
+    await expect(fields.accept(row(), 0, undefined, undefined, { noteSeo: false })).resolves.toBe(
+      'anna',
+    );
     expect(usage.refreshQuietly).not.toHaveBeenCalled();
     expect(usage.draftEntityCoverage).not.toHaveBeenCalled();
     await fields.noteAccepted(row(), ['anna', 'anna']);

@@ -41,7 +41,7 @@ export class SeoGscSyncService {
     private readonly providers: SeoProvidersConfig,
     private readonly gsc: GscClient,
     private readonly seoCore: SeoCoreService,
-    private readonly usage: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /** Один проход; сколько версий обновлено. GSC выключен — ни запросов, ни записи. */
@@ -139,7 +139,7 @@ export class SeoGscSyncService {
       await tx.seoCore.update({ where: { id: core.id }, data: { gscSyncedAt: gscAt } });
       return true;
     }, SEO_CORE_TX);
-    if (done) await this.usage.refreshAllQuietly(versionId);
+    if (done) await this.seoUsage.refreshAllQuietly(versionId);
     return done;
   }
 }

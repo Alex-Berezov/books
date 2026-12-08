@@ -313,8 +313,8 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     const { service, fields } = setup(rowOf([item('themes'), item('characters')]));
     await service.acceptAll('d1');
     expect(fields.accept).toHaveBeenCalledTimes(2);
-    expect(fields.accept).toHaveBeenNthCalledWith(1, expect.anything(), 0, {}, false);
-    expect(fields.accept).toHaveBeenNthCalledWith(2, expect.anything(), 1, {}, false);
+    expect(fields.accept).toHaveBeenNthCalledWith(1, expect.anything(), 0, {}, { noteSeo: false });
+    expect(fields.accept).toHaveBeenNthCalledWith(2, expect.anything(), 1, {}, { noteSeo: false });
     expect(fields.noteSeo).toHaveBeenCalledTimes(1);
     expect(fields.noteSeo).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'd1' }),

@@ -112,7 +112,7 @@ export class WorldWriteFields {
   constructor(
     private readonly prisma: PrismaService,
     private readonly world: BookWorldService,
-    private readonly usage: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   async read(row: Pick<ContentDraft, 'id'>, gate: WorldGate): Promise<WorldWriteData | null> {
@@ -227,7 +227,7 @@ export class WorldWriteFields {
     if (keys.length === 0) return;
     const entityKeys = await this.noteDraftCoverage(row, gate, keys);
     if (entityKeys.length === 0) return;
-    await this.usage.refreshQuietly(row.bookVersionId, 'world_entity', entityKeys);
+    await this.seoUsage.refreshQuietly(row.bookVersionId, 'world_entity', entityKeys);
   }
 
   /**
@@ -251,7 +251,7 @@ export class WorldWriteFields {
     keys: readonly string[],
   ): Promise<string[]> {
     let entityKeys = [...keys];
-    await this.usage.quietly(`world run ${row.id}`, () =>
+    await this.seoUsage.quietly(`world run ${row.id}`, () =>
       this.mutate(row, gate, async (current, tx) => {
         entityKeys = keys.filter((key) => entityKindOf(current, key).type !== 'pair');
         if (entityKeys.length === 0) return null;
@@ -261,7 +261,7 @@ export class WorldWriteFields {
             { page: draftPage(current, key), name: draftName(current, key) },
           ]),
         );
-        const coverage = await this.usage.draftEntityCoverage(
+        const coverage = await this.seoUsage.draftEntityCoverage(
           row.bookVersionId,
           row.language,
           pages,
@@ -423,7 +423,7 @@ export class WorldWriteFields {
     index: number,
     expectedPrint?: string,
     geoPass: WorldGeoPass = new WorldGeoPass(),
-    noteSeo = true,
+    { noteSeo }: { noteSeo: boolean } = { noteSeo: true },
   ): Promise<string> {
     const key = await this.acceptWrite(row, index, expectedPrint, geoPass);
     // После коммита записи блока и отметки `accepted` - своей транзакцией (`noteSeo`). «Accept all»

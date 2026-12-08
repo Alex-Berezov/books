@@ -533,7 +533,7 @@ describe('WorldWriteService.acceptAll: one geo pass for the whole pass (F08-12b,
     const { service, accept, noteAccepted } = setupAll();
     await service.acceptAll('d1');
     for (const call of accept.mock.calls as unknown as Array<unknown[]>) {
-      expect(call[4]).toBe(false);
+      expect(call[4]).toEqual({ noteSeo: false });
     }
     expect(noteAccepted).toHaveBeenCalledTimes(1);
     expect(noteAccepted).toHaveBeenCalledWith(expect.objectContaining({ id: 'd1' }), [

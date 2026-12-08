@@ -49,7 +49,7 @@ const FAQ_ITEM_SELECT = {
 export class BookFaqService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly usage: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   async list(bookVersionId: string): Promise<BookFaqItemResponseDto[]> {
@@ -79,7 +79,7 @@ export class BookFaqService {
         select: FAQ_ITEM_SELECT,
       });
     });
-    await this.usage.markFaqUsageQuietly(bookVersionId);
+    await this.seoUsage.markFaqUsageQuietly(bookVersionId);
     return created;
   }
 
@@ -104,7 +104,7 @@ export class BookFaqService {
         select: FAQ_ITEM_SELECT,
       });
     });
-    await this.usage.markFaqUsageQuietly(item.bookVersionId);
+    await this.seoUsage.markFaqUsageQuietly(item.bookVersionId);
     return updated;
   }
 
@@ -115,7 +115,7 @@ export class BookFaqService {
       await tx.faqItem.delete({ where: { id } });
       await compactFaqPositions(tx, item.bookVersionId);
     });
-    await this.usage.markFaqUsageQuietly(item.bookVersionId);
+    await this.seoUsage.markFaqUsageQuietly(item.bookVersionId);
   }
 
   async reorder(bookVersionId: string, dto: ReorderBookFaqDto): Promise<BookFaqItemResponseDto[]> {
@@ -153,7 +153,7 @@ export class BookFaqService {
         select: FAQ_ITEM_SELECT,
       });
     });
-    await this.usage.markFaqUsageQuietly(item.bookVersionId);
+    await this.seoUsage.markFaqUsageQuietly(item.bookVersionId);
     return updated;
   }
 

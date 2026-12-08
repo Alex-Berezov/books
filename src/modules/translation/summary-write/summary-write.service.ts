@@ -354,9 +354,8 @@ export class SummaryWriteService {
         shown.has(i) && !item.regen && (item.outcome === 'waiting' || item.outcome === 'proposed'),
     );
     for (const [i, item] of listed) assertSeen(item, shown.of(i));
-    for (const [i, item] of listed) {
-      if (item.outcome === 'waiting') await this.fields.settle(row, readyGate, i);
-    }
+    const waiting = listed.filter(([, item]) => item.outcome === 'waiting').map(([i]) => i);
+    await this.fields.settleEach(row, readyGate, waiting);
     const data = readWriteData((await this.row(id)).data);
     const changes = await this.fields.chapterChanges(row, data, shown.has);
     if (changes.length > 0) {
@@ -381,7 +380,7 @@ export class SummaryWriteService {
       await acceptInTurn(
         (accepted) => order[accepted.length]?.index ?? null,
         async (index) => {
-          await this.fields.accept(row, index, false, shown.of(index), false);
+          await this.fields.accept(row, index, false, shown.of(index), { noteSeo: false });
           taken++;
         },
       );

@@ -233,7 +233,7 @@ describe('SummaryWriteFields: SEO coverage of the run (F09-5)', () => {
       item: sectionItem('proposed', { fieldMode: 'append', fieldHash: 'h', fieldBase: [] }),
       coverage: COVERAGE,
     });
-    await s.fields.accept({ id: 'd1', bookVersionId: 'v1' }, 0, false, {}, false);
+    await s.fields.accept({ id: 'd1', bookVersionId: 'v1' }, 0, false, {}, { noteSeo: false });
     expect(s.data().items[0].outcome).toBe('accepted');
     expect(s.seo.draftCoverage).not.toHaveBeenCalled();
     expect(s.seo.refreshQuietly).not.toHaveBeenCalled();
@@ -297,6 +297,64 @@ describe('SummaryWriteFields: SEO coverage of the run (F09-5)', () => {
     const data = readWriteData({ items: [], seoCoverage: COVERAGE });
     expect(data.seoCoverage).toEqual(COVERAGE);
     expect('seoCoverage' in readWriteData({ items: [], seoCoverage: { keywords: 1 } })).toBe(false);
+  });
+});
+
+/** `LEGACY-511`: досылка ждущих текстов - один учёт SEO после всех, а не на каждый. */
+describe('SummaryWriteFields.settleEach: one SEO note for the pass', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  type One = { outcome: string; data: unknown };
+  function pass(...steps: Array<string | One | Error>) {
+    const s = setup({ status: 'ready', item: sectionItem('waiting'), coverage: COVERAGE });
+    const one = jest.spyOn(s.fields as unknown as { settleOne: () => Promise<One> }, 'settleOne');
+    for (const step of steps) {
+      if (step instanceof Error) one.mockRejectedValueOnce(step);
+      else
+        one.mockResolvedValueOnce(typeof step === 'string' ? { outcome: step, data: null } : step);
+    }
+    const note = jest.spyOn(s.fields, 'noteSeo');
+    const row = { id: 'd1', bookVersionId: 'v1' };
+    return {
+      ...s,
+      one,
+      note,
+      run: (n: number) => s.fields.settleEach(row, readyGate, [...Array(n).keys()]),
+    };
+  }
+
+  it('several written texts: one summary and one refresh after the last', async () => {
+    const s = pass('written', 'proposed', 'written');
+    await s.run(3);
+    expect(s.one).toHaveBeenCalledTimes(3);
+    expect(s.note).toHaveBeenCalledTimes(1);
+    expect(s.note.mock.invocationCallOrder[0]).toBeGreaterThan(s.one.mock.invocationCallOrder[2]);
+    expect(s.seo.draftCoverage).toHaveBeenCalledTimes(1);
+    expect(s.seo.refreshQuietly).toHaveBeenCalledTimes(1);
+  });
+
+  it('nothing written: the summary only; everything gone or nothing to settle: no note', async () => {
+    const proposed = pass('proposed', 'gone');
+    await proposed.run(2);
+    expect(proposed.seo.draftCoverage).toHaveBeenCalledTimes(1);
+    expect(proposed.seo.refreshQuietly).not.toHaveBeenCalled();
+    const gone = pass('gone', 'gone');
+    await gone.run(2);
+    await gone.run(0);
+    expect(gone.note).not.toHaveBeenCalled();
+  });
+
+  it('a failure in the middle: the texts written before it are noted, the error goes out', async () => {
+    const s = pass('written', new Error('db down'));
+    await expect(s.run(3)).rejects.toThrow('db down');
+    expect(s.seo.refreshQuietly).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failure while waking the next section: the written one is noted', async () => {
+    const data = { items: [sectionItem('written'), sectionItem('waiting', { number: 2 })] };
+    const s = pass({ outcome: 'written', data }, new Error('db down'));
+    await expect(s.run(1)).rejects.toThrow('db down');
+    expect(s.seo.refreshQuietly).toHaveBeenCalledTimes(1);
   });
 });
 

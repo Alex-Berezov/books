@@ -1323,8 +1323,8 @@ export class BookVersionService {
         return updated;
       });
 
-      // Сбой пересчёта сохранённое описание не отменяет: `refreshQuietly` пишет его в лог.
-      if (namesChanged) await this.seoUsage.refreshAllQuietly(id);
+      // Сбой пересчёта сохранённое описание не отменяет: он уходит в лог.
+      if (namesChanged) await this.seoUsage.refreshAllSoon(id);
       else if (descriptionChanged) await this.seoUsage.refreshQuietly(id, 'main_description');
       return updated;
     } catch (e: unknown) {

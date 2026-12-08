@@ -424,7 +424,7 @@ export class AnalysisWriteService {
       },
       async (index) => {
         try {
-          await this.fields.accept(row, index, shown.of(index), false);
+          await this.fields.accept(row, index, shown.of(index), { noteSeo: false });
           onWrite();
           return true;
         } catch (error) {

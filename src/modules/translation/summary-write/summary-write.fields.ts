@@ -242,7 +242,7 @@ export class SummaryWriteFields {
     private readonly prisma: PrismaService,
     private readonly summaries: BookSummaryService,
     private readonly sections: BookSummarySectionsService,
-    private readonly seo: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /**
@@ -322,12 +322,35 @@ export class SummaryWriteFields {
     return outcome;
   }
 
+  /**
+   * Досылка ждущих текстов подряд: учёт SEO - один раз после всех, и при обрыве на середине тоже:
+   * записанные до него тексты уже в полях версии (`LEGACY-511`).
+   */
+  async settleEach(
+    row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
+    gate: DraftGate,
+    indexes: readonly number[],
+  ): Promise<void> {
+    const seen = new Set<SettleOutcome>();
+    try {
+      for (const index of indexes) {
+        await this.settleInOrder(row, gate, index, (outcome) => seen.add(outcome));
+      }
+    } finally {
+      seen.delete('gone');
+      if (seen.size > 0) await this.noteSeo(row, gate, seen.has('written'));
+    }
+  }
+
+  /** `onOutcome` - исход самого текста, до побудки следующих: её обрыв исход не теряет. */
   private async settleInOrder(
     row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
     gate: DraftGate,
     index: number,
+    onOutcome?: (outcome: SettleOutcome) => void,
   ): Promise<SettleOutcome> {
     const { outcome, data } = await this.settleOne(row, gate, index);
+    onOutcome?.(outcome);
     if (outcome !== 'written' || data?.items[index]?.target !== 'section') return outcome;
     for (const [i, next] of data.items.entries()) {
       if (next.target !== 'section' || next.outcome !== 'waiting') continue;
@@ -352,7 +375,7 @@ export class SummaryWriteFields {
     accepted: boolean,
   ): Promise<void> {
     await this.noteDraftCoverage(row, gate);
-    if (accepted) await this.seo.refreshQuietly(row.bookVersionId, 'summary');
+    if (accepted) await this.seoUsage.refreshQuietly(row.bookVersionId, 'summary');
   }
 
   /**
@@ -364,11 +387,11 @@ export class SummaryWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId'>,
     gate: DraftGate,
   ): Promise<void> {
-    await this.seo.quietly(`summary run ${row.id}`, () =>
+    await this.seoUsage.quietly(`summary run ${row.id}`, () =>
       withSummaryLock(this.prisma, row.bookVersionId, async (tx) => {
         const current = await this.locked(tx, row.id, gate);
         if (!current) return;
-        const coverage = await this.seo.draftCoverage(
+        const coverage = await this.seoUsage.draftCoverage(
           row.bookVersionId,
           current.row.language,
           'summary',
@@ -519,12 +542,12 @@ export class SummaryWriteFields {
     index: number,
     confirmChapterChange: boolean,
     confirm: AcceptConfirm = {},
-    seo = true,
+    { noteSeo }: { noteSeo: boolean } = { noteSeo: true },
   ): Promise<void> {
     await this.acceptWrite(row, index, confirmChapterChange, confirm);
     // Принятый текст - в поле версии: сводка хода и отметка ядра (`F09-5`) после коммита записи.
-    // «Accept all» зовёт `noteSeo` один раз после всех пунктов (`seo: false`).
-    if (seo) await this.noteSeo(row, readyGate, true);
+    // «Accept all» зовёт `noteSeo` один раз после всех пунктов (`noteSeo: false`).
+    if (noteSeo) await this.noteSeo(row, readyGate, true);
   }
 
   private async acceptWrite(

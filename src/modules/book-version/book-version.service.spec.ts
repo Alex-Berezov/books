@@ -260,7 +260,7 @@ describe('BookVersionService', () => {
   // а не собирает профиль сам — сырых `prisma.rightsProfile.findUnique` в дашборде больше нет.
   let rightsProfileService: { getById: jest.Mock };
   // F09-5 (S9): пересчёт покрытия ключей описания после сохранения версии.
-  let seoUsage: { refreshQuietly: jest.Mock; refreshAllQuietly: jest.Mock };
+  let seoUsage: { refreshQuietly: jest.Mock; refreshAllSoon: jest.Mock };
 
   beforeEach(() => {
     prisma = createPrismaStub();
@@ -384,7 +384,7 @@ describe('BookVersionService', () => {
     rightsProfileService = { getById: jest.fn().mockResolvedValue(null) };
     seoUsage = {
       refreshQuietly: jest.fn().mockResolvedValue(undefined),
-      refreshAllQuietly: jest.fn().mockResolvedValue(undefined),
+      refreshAllSoon: jest.fn().mockResolvedValue(undefined),
     };
     service = new BookVersionService(
       prisma as unknown as PrismaService,
@@ -1337,7 +1337,7 @@ describe('BookVersionService', () => {
       await service.update('v1', dto);
       expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
       expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(0);
-      expect(seoUsage.refreshAllQuietly).toHaveBeenCalledTimes(0);
+      expect(seoUsage.refreshAllSoon).toHaveBeenCalledTimes(0);
     });
 
     // Решение `F09 | F09-5 круг 7`: слова названия и автора в «найден» — пересчёт всех разделов.
@@ -1348,8 +1348,8 @@ describe('BookVersionService', () => {
       ['title and description', { title: 'Новое', description: '<p>Другой текст</p>' }],
     ])('a changed %s refreshes every section once', async (_, dto) => {
       await service.update('v1', dto);
-      expect(seoUsage.refreshAllQuietly).toHaveBeenCalledTimes(1);
-      expect(seoUsage.refreshAllQuietly).toHaveBeenCalledWith('v1');
+      expect(seoUsage.refreshAllSoon).toHaveBeenCalledTimes(1);
+      expect(seoUsage.refreshAllSoon).toHaveBeenCalledWith('v1');
       expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(0);
     });
 

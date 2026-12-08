@@ -1712,10 +1712,10 @@ describe('SEO after Accept (F09-5)', () => {
     expect(h.run().seoCoverage).toEqual(coverage);
   });
 
-  it('Accept for «Accept all» (seo: false) leaves the coverage and the refresh to the pass', async () => {
+  it('Accept for «Accept all» (noteSeo: false) leaves the coverage and the refresh to the pass', async () => {
     const stored = { ...EMPTY_BOOK_ANALYSIS, characters: EDITED };
     const h = harness(runData([proposal(stored)]), stored);
-    await h.fields.accept(ROW, 0, undefined, false);
+    await h.fields.accept(ROW, 0, undefined, { noteSeo: false });
     expect(h.db.stored.characters).toEqual([ANNA, BORIS]);
     expect(h.usage.draftCoverage).not.toHaveBeenCalled();
     expect(h.usage.refreshQuietly).not.toHaveBeenCalled();

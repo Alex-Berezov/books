@@ -1,11 +1,12 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
+import { CLOSE_GRACE_MS } from '../../shared/shutdown/graceful-close';
 import { BOOK_WORLD_LIMITS } from '../book-world/dto/book-world-blocks.dto';
 import { SUMMARY_SECTION_LIMITS } from '../book-summary/dto/create-book-summary-section.dto';
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
 import { SEO_CORE_TX } from './seo-core.lock';
-import { seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
+import { SEO_USAGE_WAIT_MS, seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
 
 /**
  * Отметка покрытия строк ядра (F09-5): замок ядра первым шагом (L-019), текст раздела — принятый,
@@ -657,6 +658,7 @@ describe('SeoUsageService (F09-5)', () => {
     it.each([
       ['refreshQuietly', (s: SeoUsageService) => s.refreshQuietly('v1', 'summary')],
       ['refreshAllQuietly', (s: SeoUsageService) => s.refreshAllQuietly('v1')],
+      ['refreshAllSoon', (s: SeoUsageService) => s.refreshAllSoon('v1')],
     ] as const)('%s', async (_, call) => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const { service, prisma } = setup();
@@ -699,6 +701,96 @@ describe('SeoUsageService (F09-5)', () => {
       const { service } = setup();
       expect('draftCoverageQuietly' in service).toBe(false);
     });
+  });
+
+  /** `LEGACY-511`: замок ядра держит сборка - ответ на сохранение текста её не ждёт. */
+  describe('the core lock is busy', () => {
+    function busy() {
+      const s = setup();
+      let unlock: () => void = () => undefined;
+      const lock = new Promise<void>((resolve) => (unlock = resolve));
+      s.tx.$queryRaw.mockImplementation(() => lock.then(() => []));
+      return { ...s, unlock: () => unlock() };
+    }
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+    beforeEach(() => jest.useFakeTimers({ now: new Date(NOW), doNotFake: ['setImmediate'] }));
+
+    it.each([
+      ['refreshQuietly', (s: SeoUsageService) => s.refreshQuietly('v1', 'summary')],
+      ['markFaqUsageQuietly', (s: SeoUsageService) => s.markFaqUsageQuietly('v1')],
+      ['refreshAllSoon', (s: SeoUsageService) => s.refreshAllSoon('v1')],
+    ] as const)('%s lets the caller go after a second, the marks land later', async (_, call) => {
+      expect(SEO_USAGE_WAIT_MS).toBe(1_000);
+      const { service, tx, unlock } = busy();
+      tx.seoKeyword.findMany.mockResolvedValue([
+        { id: 'a', phrase: 'sofa', volume: 1, tier: null },
+      ]);
+      let answered = false;
+      const answer = call(service).then(() => (answered = true));
+      await jest.advanceTimersByTimeAsync(SEO_USAGE_WAIT_MS - 1);
+      expect(answered).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await answer;
+      expect(usageWrites(tx)).toEqual([]);
+      unlock();
+      await service.onModuleDestroy();
+      expect(usageWrites(tx).length).toBeGreaterThan(0);
+    });
+
+    it('refreshAllQuietly (writers of the core) waits to the end', async () => {
+      const { service, unlock } = busy();
+      let answered = false;
+      const answer = service.refreshAllQuietly('v1').then(() => (answered = true));
+      await jest.advanceTimersByTimeAsync(SEO_USAGE_WAIT_MS * 20);
+      expect(answered).toBe(false);
+      unlock();
+      await answer;
+    });
+
+    it('module destroy waits for the pass in progress', async () => {
+      const { service, unlock } = busy();
+      void service.refreshQuietly('v1', 'summary');
+      let closed = false;
+      const closing = service.onModuleDestroy().then(() => (closed = true));
+      await tick();
+      expect(closed).toBe(false);
+      unlock();
+      await closing;
+    });
+
+    it('module destroy does not hang on a lock nobody releases', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = busy();
+      void service.refreshQuietly('v1', 'summary');
+      const closing = service.onModuleDestroy();
+      await jest.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+      await closing;
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('SEO usage queue');
+    });
+  });
+
+  it('a free lock: the marks are written before the answer, no timer is left', async () => {
+    jest.useFakeTimers({ now: new Date(NOW) });
+    const { service, tx } = setup();
+    await service.refreshQuietly('v1', 'summary');
+    expect(usageWrites(tx)).toHaveLength(2);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('one pass, a failed section does not cancel the next one', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { service, tx, prisma } = setup();
+    prisma.$transaction.mockRejectedValueOnce(new Error('pool timeout'));
+    await Promise.all([
+      service.refreshQuietly('v1', 'analysis'),
+      service.refreshQuietly('v1', 'summary'),
+    ]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('analysis of version v1');
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(usageWrites(tx)).toHaveLength(2);
   });
 
   describe('draftEntityCoverage', () => {

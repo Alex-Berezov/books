@@ -40,6 +40,7 @@ function setup() {
   const prisma = { contentDraft: { findUnique: jest.fn().mockResolvedValue(row) } };
   const fields = {
     settle: jest.fn(),
+    settleEach: jest.fn().mockResolvedValue(undefined),
     chapterChanges: jest.fn().mockResolvedValue([]),
     accept: jest.fn(),
     noteSeo: jest.fn().mockResolvedValue(undefined),
@@ -96,7 +97,7 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
       0,
       false,
       {},
-      false,
+      { noteSeo: false },
     );
     expect(fields.accept).toHaveBeenNthCalledWith(
       2,
@@ -104,7 +105,7 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
       1,
       false,
       {},
-      false,
+      { noteSeo: false },
     );
     expect(fields.noteSeo).toHaveBeenCalledTimes(1);
     expect(fields.noteSeo).toHaveBeenCalledWith(
@@ -128,7 +129,7 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
       1,
       false,
       { expectedPrint: print, readerId: 'u1' },
-      false,
+      { noteSeo: false },
     );
   });
 
@@ -149,7 +150,8 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
     jest.spyOn(service, 'get').mockResolvedValue({} as never);
     row.data.items[0].outcome = 'waiting';
     await service.acceptAll('d1', { items: [{ index: 1, print: printOf(2) }], readerId: 'u1' });
-    expect(fields.settle).not.toHaveBeenCalled();
+    expect(fields.settleEach).toHaveBeenCalledTimes(1);
+    expect(fields.settleEach).toHaveBeenCalledWith(row, expect.anything(), []);
     const [[, , shown]] = fields.chapterChanges.mock.calls as [
       [unknown, unknown, (i: number) => boolean],
     ];
@@ -161,6 +163,17 @@ describe('SummaryWriteService.acceptAll: учёт SEO один раз после
     await expect(service.accept('d1', 0, false, { expectedPrint: 'stale' })).rejects.toMatchObject(
       changed,
     );
+    expect(fields.settle).not.toHaveBeenCalled();
+    expect(fields.settleEach).toHaveBeenCalledTimes(1);
+  });
+
+  it('ждущие разделы досылаются одним вызовом до отказа о смене глав (LEGACY-511)', async () => {
+    const { service, fields, row } = setup();
+    row.data.items.forEach((item) => (item.outcome = 'waiting'));
+    fields.chapterChanges.mockResolvedValueOnce([1]);
+    expect(await refusal(service)).toMatchObject({ code: 'ACCEPT_ALL_CHAPTER_CHANGE' });
+    expect(fields.settleEach).toHaveBeenCalledTimes(1);
+    expect(fields.settleEach).toHaveBeenCalledWith(row, expect.anything(), [0, 1]);
     expect(fields.settle).not.toHaveBeenCalled();
   });
 

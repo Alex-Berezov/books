@@ -825,7 +825,7 @@ export class AnalysisWriteFields {
   constructor(
     private readonly prisma: PrismaService,
     private readonly analyses: BookAnalysisService,
-    private readonly usage: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /** Блоки версии; `lock` - строка версии `FOR NO KEY UPDATE`: публикация не проскочит до записи. */
@@ -935,7 +935,7 @@ export class AnalysisWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
     index: number,
     confirm: AcceptConfirm = {},
-    seo = true,
+    { noteSeo }: { noteSeo: boolean } = { noteSeo: true },
   ): Promise<void> {
     const { expectedPrint } = confirm;
     const gate = analysisReadyGate;
@@ -1000,8 +1000,8 @@ export class AnalysisWriteFields {
           },
         });
         if (written) {
-          // «Accept all» зовёт с `seo: false` и отмечает SEO один раз после прохода.
-          if (seo) await this.noteSeo(row, gate);
+          // «Accept all» зовёт с `noteSeo: false` и отмечает SEO один раз после прохода.
+          if (noteSeo) await this.noteSeo(row, gate);
           return;
         }
       } catch (error) {
@@ -1078,7 +1078,7 @@ export class AnalysisWriteFields {
     gate: AnalysisGate,
   ): Promise<void> {
     await this.noteDraftCoverage(row, gate);
-    await this.usage.refreshQuietly(row.bookVersionId, 'analysis');
+    await this.seoUsage.refreshQuietly(row.bookVersionId, 'analysis');
   }
 
   /**
@@ -1092,9 +1092,9 @@ export class AnalysisWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
     gate: AnalysisGate,
   ): Promise<void> {
-    await this.usage.quietly(`analysis run ${row.id}`, () =>
+    await this.seoUsage.quietly(`analysis run ${row.id}`, () =>
       this.mutate(row, gate, async (data, tx) => {
-        const coverage = await this.usage.draftCoverage(
+        const coverage = await this.seoUsage.draftCoverage(
           row.bookVersionId,
           row.language,
           'analysis',

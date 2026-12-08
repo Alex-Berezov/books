@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Language, SeoTarget } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { isRecord } from '../../shared/prisma/json-record.util';
+import { closeWithin } from '../../shared/shutdown/graceful-close';
 import {
   rankedKeywords,
   rankedKeywordsByEntity,
@@ -14,6 +15,7 @@ import {
 import { seoCoverage, type SeoCoverage, type SeoKeywordCoverage } from './seo-coverage';
 import { analysisPage, entityPage, pageText, summaryPages, SUMMARY_FOUND_PAGES } from './seo-pages';
 import { lockExistingSeoCore, SEO_CORE_TX } from './seo-core.lock';
+import { SeoUsageQueue, type SeoUsageAsk } from './seo-usage.queue';
 import { normalizeSeoPhrase, seoBookNames, type SeoBookNames } from './seo-normalize';
 import { readerNameForms } from '../book-world/book-world-data';
 import { SUMMARY_SECTION_LIMITS } from '../book-summary/dto/create-book-summary-section.dto';
@@ -42,6 +44,12 @@ export function seoKeywordUsageOf(v: Prisma.JsonValue | null): SeoKeywordUsage |
   }
   return { found, exact, primary, checkedAt };
 }
+
+/**
+ * Сколько ответ на сохранение текста ждёт пересчёт отметок (`LEGACY-511`): пересчёт
+ * уложился — отметка свежая уже в ответе; замок ядра занят или ядро большое — доходит в фоне.
+ */
+export const SEO_USAGE_WAIT_MS = 1_000;
 
 type Tx = Prisma.TransactionClient;
 
@@ -130,8 +138,9 @@ function ownNamesOf(
  * следующая запись.
  */
 @Injectable()
-export class SeoUsageService {
+export class SeoUsageService implements OnModuleDestroy {
   private readonly logger = new Logger(SeoUsageService.name);
+  private readonly queue = new SeoUsageQueue((versionId, ask) => this.runAsk(versionId, ask));
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -236,26 +245,41 @@ export class SeoUsageService {
     }, SEO_CORE_TX);
   }
 
-  /** `refresh` после уже сохранённого текста: сбой — в лог, а не в ответ (Q7). */
+  /** Остановка модуля ждёт очередь, но не дольше `CLOSE_GRACE_MS`; по SIGTERM на проде не зовётся. */
+  async onModuleDestroy(): Promise<void> {
+    await closeWithin(this.logger, 'SEO usage queue', () => this.queue.drain());
+  }
+
+  /**
+   * `refresh` после уже сохранённого текста: сбой — в лог, а не в ответ (Q7). Пересчёт идёт
+   * очередью процесса (`SeoUsageQueue`), вызывающий ждёт его не дольше `SEO_USAGE_WAIT_MS`.
+   */
   async refreshQuietly(
     versionId: string,
     target: SeoUsageTarget,
     entityKeys?: readonly string[],
   ): Promise<void> {
-    await this.quietly(`${target} of version ${versionId}`, () =>
-      this.refresh(versionId, target, entityKeys),
-    );
+    const keys = entityKeys ? new Set(entityKeys) : null;
+    await settledWithin(this.queue.push(versionId, new Map([[target, keys]])), SEO_USAGE_WAIT_MS);
+  }
+
+  /** `refreshAll` после смены названия или автора версии: ожидание — как у `refreshQuietly`. */
+  async refreshAllSoon(versionId: string): Promise<void> {
+    await settledWithin(this.queue.push(versionId, 'all'), SEO_USAGE_WAIT_MS);
   }
 
   /**
-   * Пересчёт раздела `main_faq` после правки пар FAQ версии (ручки `book-faq`, ход `faq_write`):
+   * Пересчёт раздела `main_faq` после правки пар FAQ версии (ручки `book-faq`; ход `faq_write` ждёт пересчёт до конца сам):
    * принятый текст — вопросы и ответы пар `read`, сбой — в лог, а не в ответ (`F09-7a` Q10).
    */
   async markFaqUsageQuietly(versionId: string): Promise<void> {
     await this.refreshQuietly(versionId, 'main_faq');
   }
 
-  /** `refreshAll` после записи ядра: сбой — в лог (S8). */
+  /**
+   * `refreshAll` после записи ядра: сбой — в лог (S8). Ждёт до конца и мимо очереди: писатели ядра
+   * читают отметку сразу после пересчёта (решение `T199 | LEGACY-511`).
+   */
   async refreshAllQuietly(versionId: string): Promise<void> {
     await this.quietly(`all sections of version ${versionId}`, () => this.refreshAll(versionId));
   }
@@ -272,6 +296,32 @@ export class SeoUsageService {
     } catch (error) {
       this.logger.warn(`SEO usage of ${what} not updated: ${String(error)}`);
     }
+  }
+
+  /**
+   * Проход очереди: названные разделы — каждый своей транзакцией, сбой одного не отменяет
+   * остальные; `all` — одной транзакцией `refreshAll`.
+   */
+  private async runAsk(versionId: string, ask: SeoUsageAsk): Promise<void> {
+    if (ask === 'all') return this.refreshAllQuietly(versionId);
+    for (const [target, keys] of ask) {
+      await this.quietly(`${target} of version ${versionId}`, () =>
+        this.refresh(versionId, target, keys ? [...keys] : undefined),
+      );
+    }
+  }
+}
+
+/** Ждёт `work` не дольше `ms`; сама работа при этом не прерывается. */
+async function settledWithin(work: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

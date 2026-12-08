@@ -77,7 +77,7 @@ export class FaqWriteHandler {
     private readonly prisma: PrismaService,
     private readonly llm: LlmService,
     private readonly tasks: LlmTaskService,
-    private readonly usage: SeoUsageService,
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   readonly handler: LlmTaskHandler = {
@@ -104,7 +104,7 @@ export class FaqWriteHandler {
     if (data.step === FAQ_STEPS.length + 1) {
       // Запись пройдена, ход не закрыт (попытка умерла после записи): покрытие `main_faq` — заново,
       // пересчёт повторяемый (F09-7b круг 8).
-      await this.usage.markFaqUsageQuietly(row.bookVersionId);
+      await this.noteFaqUsage(row.bookVersionId);
       return finishRun(this.tasks, row);
     }
     const name = faqStepName(data.step);
@@ -249,8 +249,19 @@ export class FaqWriteHandler {
     if (written === null) return stepGone(this.tasks, row.operationId);
     // Покрытие раздела `main_faq` (решение `F09 | F09-7a` Q10): сбой учёта пары не отменяет. И при
     // 'passed': первая попытка могла умереть после записи, не пересчитав покрытие (пересчёт повторяемый).
-    await this.usage.markFaqUsageQuietly(row.bookVersionId);
+    await this.noteFaqUsage(row.bookVersionId);
     return finishRun(this.tasks, row);
+  }
+
+  /**
+   * Пересчёт `main_faq` до конца и мимо очереди, без предела ручек (`markFaqUsageQuietly`): ход
+   * закрывается только после него, иначе умерший процесс отметку не повторит (решение
+   * `T199 | LEGACY-511 круг 1`).
+   */
+  private noteFaqUsage(versionId: string): Promise<void> {
+    return this.seoUsage.quietly(`main_faq of version ${versionId}`, () =>
+      this.seoUsage.refresh(versionId, 'main_faq'),
+    );
   }
 
   /** Ответ не по форме после повтора: оплаченное записано, ход падает, пары версии не трогаются. */
