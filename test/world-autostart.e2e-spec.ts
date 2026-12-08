@@ -596,6 +596,40 @@ describe('World autostart from a translation run (e2e)', () => {
     });
   });
 
+  it('the analysis operation without a run: paused - the world waits; active with a failed task (a database failure) - WORLD_ANALYSIS_MISSING, not an endless wait (LEGACY-512)', async () => {
+    const { run, langs } = await translationRun({ writeWorld: true });
+    await finish(langs.fr.id);
+    const [analysisOp] = await autostartOps(run.id, 'analysis_write');
+    const [worldOp] = await autostartOps(run.id, 'world_write');
+    const setAnalysis = async (status: 'paused' | 'active', task: 'cancelled' | 'failed') => {
+      await prisma.llmTask.updateMany({
+        where: { operationId: analysisOp.id },
+        data: { status: task },
+      });
+      await prisma.llmOperation.update({ where: { id: analysisOp.id }, data: { status } });
+    };
+    const worldTask = () => prisma.llmTask.findFirstOrThrow({ where: { operationId: worldOp.id } });
+
+    await setAnalysis('paused', 'cancelled');
+    for (let i = 0; i < 40; i++) {
+      if ((await worldTask()).lastError === WORLD_AUTOSTART_WAITS_FOR_ANALYSIS) break;
+      await prisma.llmTask.updateMany({
+        where: { status: 'pending', runAfter: { gt: new Date() } },
+        data: { runAfter: new Date(Date.now() - 1000) },
+      });
+      await worker.runOnce();
+    }
+    expect(await worldTask()).toMatchObject({
+      status: 'pending',
+      lastError: WORLD_AUTOSTART_WAITS_FOR_ANALYSIS,
+    });
+
+    await setAnalysis('active', 'failed');
+    await drain();
+    const [world] = await rowsOf(langs.fr.id, 'world_write');
+    expect(world).toMatchObject({ status: 'failed', failedReason: 'WORLD_ANALYSIS_MISSING' });
+  });
+
   it('a manual world run ready on the version at done: the autostart does not start a second one and keeps the editor run (AUTOSTART_SKIPPED_EXISTING)', async () => {
     const { run, langs } = await translationRun({ writeWorld: true });
     // Ход мира, начатый на вкладке до `done` языка (ручной старт - без ссылки на язык).

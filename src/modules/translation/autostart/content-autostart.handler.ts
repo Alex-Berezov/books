@@ -87,6 +87,15 @@ export type AutostartOutcome =
   | { kind: 'retry' }
   | { kind: 'quiet' };
 
+/**
+ * `active` операция жива, только пока у неё есть такая задача: все `failed`/`cancelled` при незакрытой
+ * операции - след сбоя базы в `onFailed` (LEGACY-512). Задачу старт и «Continue» ставят одной
+ * транзакцией с `active`; `done` - с запасом: мёртвыми считаются только `failed`/`cancelled`.
+ */
+const LIVE_TASKS = {
+  some: { status: { in: ['pending', 'running', 'done'] } },
+} satisfies Prisma.LlmTaskListRelationFilter;
+
 const isWindowOver = (from: Date): boolean =>
   Date.now() - from.getTime() > AUTOSTART_RETRY_WINDOW_MS;
 
@@ -133,8 +142,8 @@ export class ContentAutostartHandler {
     run: (task, ctx) => this.runOrWait(task, ctx),
     // Сбой, который не снял повтор задачи: операция `failed`, «Continue» ей продолжать нечего.
     onFailed: async (task) => {
-      // Строку завести не удалось (сбой базы) - операция всё равно закрывается: `active` держала бы
-      // разделы до конца срока ожидания.
+      // Строку завести не удалось (сбой базы) - операция всё равно закрывается, а не висит
+      // `active` на странице операций.
       const isClosed = await this.failSeoCoreTask(task).catch((error: unknown) => {
         this.logger.error(
           `Autostart operation ${task.operationId}: failed run not written, ${errorName(error)}`,
@@ -149,14 +158,18 @@ export class ContentAutostartHandler {
    * Сбой базы при опросе - повтор, а не `AUTOSTART_FAILED`: раздел опрашивает сборку ядра до получаса
    * раз в 30 секунд, и одна осечка снимала бы его автозапуск навсегда. Повтор безопасен: ход, который
    * успел стартовать, закрывает задачу. Срок - от создания задачи: окно повторов (R2), у разделов к нему
-   * ожидание ядра (решение `F09 | F09-8` R13; мир при долгом анализе - LEGACY-512).
+   * ожидание ядра (решение `F09 | F09-8` R13). Мир ждёт анализ без срока, поэтому после срока у него
+   * наружу уходит только вторая осечка подряд (LEGACY-512): исправный опрос между ними меняет `lastError`.
    */
   private async runOrWait(task: LlmTask, ctx: LlmTaskContext): Promise<LlmTaskStepResult> {
     try {
       return await this.run(task, ctx);
     } catch (error) {
-      const waitMs = autostartKindOfTask(task.kind) === 'seo_core_write' ? 0 : SEO_CORE_WAIT_MS;
-      if (isForWorker(error, ctx) || isWindowOver(new Date(task.createdAt.getTime() + waitMs))) {
+      const kind = autostartKindOfTask(task.kind);
+      const waitMs = kind === 'seo_core_write' ? 0 : SEO_CORE_WAIT_MS;
+      const isWorldAfterGoodPoll = kind === 'world_write' && task.lastError !== STEP_ERROR;
+      const isLate = isWindowOver(new Date(task.createdAt.getTime() + waitMs));
+      if (isForWorker(error, ctx) || (isLate && !isWorldAfterGoodPoll)) {
         throw error;
       }
       this.logger.error(
@@ -322,7 +335,13 @@ export class ContentAutostartHandler {
    */
   private async isSeoCoreBuilding(bookVersionId: string): Promise<boolean> {
     const op = await this.prisma.llmOperation.findFirst({
-      where: { bookVersionId, kind: 'draft', contentKind: 'seo_core_write', status: 'active' },
+      where: {
+        bookVersionId,
+        kind: 'draft',
+        contentKind: 'seo_core_write',
+        status: 'active',
+        tasks: LIVE_TASKS,
+      },
       select: { id: true },
     });
     return op !== null;
@@ -386,7 +405,7 @@ export class ContentAutostartHandler {
         bookVersionId,
         kind: 'draft',
         contentKind: 'analysis_write',
-        status: { in: ['active', 'paused'] },
+        OR: [{ status: 'paused' }, { status: 'active', tasks: LIVE_TASKS }],
       },
       select: { id: true },
     });

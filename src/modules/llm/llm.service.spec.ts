@@ -207,7 +207,26 @@ describe('LlmService', () => {
       const before = new Date('2026-11-14T10:00:00Z');
       await expect(service.pollOpenBatches(before, 20)).resolves.toBe(3);
       expect(polled).toHaveBeenCalledTimes(1);
-      expect(polled.mock.calls[0]).toEqual([before, 20]);
+      expect(polled.mock.calls[0].slice(0, 3)).toEqual([before, 20, undefined]);
+      expect(typeof polled.mock.calls[0][3]).toBe('function');
+    });
+
+    it('pollOpenBatches gives the client the catalog price of a row model, none for an unpriced or unknown one or without the catalog', async () => {
+      const polled = jest.fn().mockResolvedValue(0);
+      (client as unknown as { pollOpenBatches: jest.Mock }).pollOpenBatches = polled;
+      await service.pollOpenBatches(new Date(), 20);
+      const modelOf = polled.mock.calls[0][3] as (id: string) => Promise<LlmCallModel | null>;
+      // Каталог читается только по требованию: проход без таких батчей его не ждёт.
+      expect(models.list).toHaveBeenCalledTimes(0);
+      const model = await modelOf('a/priced');
+      expect([model?.inputPrice.toFixed(6), model?.outputPrice.toFixed(6)]).toEqual([
+        '0.000001',
+        '0.000002',
+      ]);
+      await expect(modelOf('c/dynamic')).resolves.toBeNull();
+      await expect(modelOf('nobody/unknown')).resolves.toBeNull();
+      models.list.mockRejectedValueOnce(new Error('models down'));
+      await expect(modelOf('a/priced')).resolves.toBeNull();
     });
 
     it('the catalog flag goes out in the model list for the settings screen', async () => {

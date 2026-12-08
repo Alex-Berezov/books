@@ -684,7 +684,7 @@ export class OpenRouterClient {
       // фактом = резерв, и следующий опрос перейдёт к запасной; до тех пор - ждём.
       throw new LlmBatchPendingError(row.id, 'submit_unconfirmed');
     }
-    const state = await this.advanceBatch(row, model, request.signal);
+    const state = await this.advanceBatch(row, () => Promise.resolve(model), request.signal);
     if (state.kind === 'pending') throw new LlmBatchPendingError(row.batchId, state.status);
     if (state.kind === 'failed') {
       this.warn(request.stage, model.id, attempt, state.errorClass);
@@ -710,8 +710,15 @@ export class OpenRouterClient {
    * Опрос брошенных батчей чисткой исполнителя: батч, чей шаг больше не придёт (операцию
    * остановили, вход шага сменился), иначе держал бы резерв вечно. Тот же шаг батча, что у
    * этапа (`advanceBatch`); сбой одной строки не останавливает остальные. Возвращает число закрытых.
+   * `modelOf` - модель строки с ценой каталога: спрашивается только у ответа без `usage.cost`
+   * (LEGACY-502); цены нет - факт = резерв.
    */
-  async pollOpenBatches(polledBefore: Date, limit: number, signal?: AbortSignal): Promise<number> {
+  async pollOpenBatches(
+    polledBefore: Date,
+    limit: number,
+    signal?: AbortSignal,
+    modelOf?: (requestedModel: string) => Promise<LlmCallModel | null>,
+  ): Promise<number> {
     const rows = await this.budget.openBatchCalls(polledBefore, limit);
     let settled = 0;
     // Группами по BATCH_POLL_PARALLEL: медленный OpenRouter не растягивает проход уборки на минуты.
@@ -719,7 +726,9 @@ export class OpenRouterClient {
       if (signal?.aborted) break;
       const group = rows.slice(i, i + BATCH_POLL_PARALLEL);
       const states = await Promise.allSettled(
-        group.map((row) => this.advanceBatch(row, null, signal)),
+        group.map((row) =>
+          this.advanceBatch(row, async () => (await modelOf?.(row.requestedModel)) ?? null, signal),
+        ),
       );
       states.forEach((state, n) => {
         if (state.status === 'fulfilled') {
@@ -741,7 +750,7 @@ export class OpenRouterClient {
    */
   private async advanceBatch(
     row: BatchCallRow,
-    model: LlmCallModel | null,
+    modelOf: () => Promise<LlmCallModel | null>,
     signal: AbortSignal | undefined,
   ): Promise<
     | { kind: 'pending'; status: string }
@@ -796,7 +805,7 @@ export class OpenRouterClient {
       return this.failBatch(row, `batch_poll_http_${fetched.httpStatus}`, row.reservedUsd);
     }
     const result = batchResult(fetched.batch, row.id);
-    const paid = await this.settleTerminal(row, fetched.batch, result, model);
+    const paid = await this.settleTerminal(row, fetched.batch, result, modelOf);
     if (result.kind === 'failed') return { kind: 'failed', errorClass: result.errorClass };
     // Цена - при каждом чтении: шаг суммирует свои вызовы заново на каждом проходе (`callShaped`),
     // а проход, оборванный ожиданием следующего батча, свою сумму теряет. Деньги бюджета - один
@@ -830,13 +839,13 @@ export class OpenRouterClient {
    * Факт законченного батча - один раз (`settle` условием `reserveReleasedAt IS NULL`), вместе со
    * статусом одним `UPDATE`; строка уже закрыта - её факт. `usage.cost` батча на один запрос и есть
    * цена вызова: по запросу Batch API стоимость не даёт (решение арбитра 14.11.2026). Без `cost` -
-   * токены по цене модели, без модели (опрос чистки) - резерв, оба помечены оценкой.
+   * токены по цене модели, без цены (чистка: модели нет в каталоге) - резерв, оба помечены оценкой.
    */
   private async settleTerminal(
     row: BatchCallRow,
     batch: OpenRouterBatch,
     result: BatchResult,
-    model: LlmCallModel | null,
+    modelOf: () => Promise<LlmCallModel | null>,
   ): Promise<Prisma.Decimal> {
     if (row.reserveReleasedAt) return row.costUsd ?? ZERO;
     const reported = parsePrice(batch.usage?.cost);
@@ -847,8 +856,13 @@ export class OpenRouterClient {
       fact = { cost: reported ?? ZERO, estimated: false };
     else if (result.kind === 'failed')
       fact = { cost: reported ?? row.reservedUsd, estimated: !reported };
-    else if (model) fact = factCost(reported, tokens.input, tokens.output, model, row.reservedUsd);
-    else fact = { cost: reported ?? row.reservedUsd, estimated: !reported };
+    else if (reported) fact = { cost: reported, estimated: false };
+    else {
+      const model = await modelOf();
+      fact = model
+        ? factCost(null, tokens.input, tokens.output, model, row.reservedUsd)
+        : { cost: row.reservedUsd, estimated: true };
+    }
     const won = await this.settleBatch(row, {
       costUsd: fact.cost,
       costEstimated: fact.estimated,

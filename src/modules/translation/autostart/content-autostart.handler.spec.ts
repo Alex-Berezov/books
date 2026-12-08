@@ -474,7 +474,13 @@ describe('ContentAutostartHandler', () => {
           bookVersionId: 'v-fr',
           kind: 'draft',
           contentKind: 'analysis_write',
-          status: { in: ['active', 'paused'] },
+          OR: [
+            { status: 'paused' },
+            {
+              status: 'active',
+              tasks: { some: { status: { in: ['pending', 'running', 'done'] } } },
+            },
+          ],
         },
         select: { id: true },
       });
@@ -615,6 +621,7 @@ describe('ContentAutostartHandler: SEO-ядро перед разделами (F
         kind: 'draft',
         contentKind: 'seo_core_write',
         status: 'active',
+        tasks: { some: { status: { in: ['pending', 'running', 'done'] } } },
       },
       select: { id: true },
     });
@@ -664,6 +671,31 @@ describe('ContentAutostartHandler: SEO-ядро перед разделами (F
     const lost = new LlmTaskLeaseLostError('t1');
     env.prisma.translationRunLanguage.findUnique.mockRejectedValue(lost);
     await expect(env.handler.handler.run(aged(0), ctx)).rejects.toBe(lost);
+    error.mockRestore();
+  });
+
+  // LEGACY-512: мир ждёт анализ без срока, окно от создания задачи к первой осечке уже прошло.
+  it('мир позже окна: сбой базы после исправного опроса - повтор, второй подряд - наружу', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const env = setup();
+    const failure = new Error('pool timeout');
+    env.prisma.translationRunLanguage.findUnique.mockRejectedValue(failure);
+    const old = new Date(Date.now() - SEO_CORE_WAIT_MS - AUTOSTART_RETRY_WINDOW_MS - MINUTE);
+    const world = (lastError: string | null) =>
+      ({ ...task, kind: WORLD_AUTOSTART_TASK_KIND, createdAt: old, lastError }) as LlmTask;
+    // Ожидание анализа и временный отказ старта после готового анализа.
+    for (const last of [WORLD_AUTOSTART_WAITS_FOR_ANALYSIS, 'LLM_MODELS_UNAVAILABLE']) {
+      await expect(env.handler.handler.run(world(last), ctx)).resolves.toMatchObject({
+        kind: 'wait',
+        reason: 'STEP_ERROR',
+      });
+    }
+    await expect(env.handler.handler.run(world('STEP_ERROR'), ctx)).rejects.toBe(failure);
+    // Остальные виды срок не продлевают.
+    for (const kind of [CONTENT_AUTOSTART_TASK_KIND, SEO_CORE_AUTOSTART_TASK_KIND]) {
+      const other = { ...world('WAITS'), kind } as LlmTask;
+      await expect(env.handler.handler.run(other, ctx)).rejects.toBe(failure);
+    }
     error.mockRestore();
   });
 

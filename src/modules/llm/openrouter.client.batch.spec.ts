@@ -981,6 +981,42 @@ describe('OpenRouterClient - models `:batch`', () => {
       expect(settled[0].costUsd.toFixed(8)).toBe('0.01000000');
     });
 
+    it('a finished batch without usage.cost and with a known model price is tokens × price, not the reserve', async () => {
+      fetchSpy
+        .mockResolvedValueOnce(created('batch-1'))
+        .mockResolvedValueOnce(completed('batch-1', 'call-1', '{}', null));
+      await pending();
+
+      const modelOf = jest.fn().mockResolvedValue({
+        id: 'e/m:batch',
+        inputPrice: new Prisma.Decimal('0.000001'),
+        outputPrice: new Prisma.Decimal('0.000002'),
+        structuredOutputs: true,
+        batch: true,
+      });
+      expect(await client.pollOpenBatches(new Date(), 20, undefined, modelOf)).toBe(1);
+      expect(modelOf.mock.calls).toEqual([[rows.get('call-1')?.requestedModel]]);
+      expect(settled[0]).toMatchObject({ costEstimated: true, inputTokens: 120, outputTokens: 30 });
+      expect(settled[0].costUsd.toFixed(8)).toBe('0.00018000');
+    });
+
+    it('modelOf is not asked when usage.cost came; no price for the model - the reserve', async () => {
+      fetchSpy
+        .mockResolvedValueOnce(created('batch-1'))
+        .mockResolvedValueOnce(created('batch-2'))
+        .mockResolvedValueOnce(completed('batch-1', 'call-1', '{}', 0.002))
+        .mockResolvedValueOnce(completed('batch-2', 'call-2', '{}', null));
+      await pending();
+      await pending({ messages: [{ role: 'user', content: 'other' }] });
+
+      const modelOf = jest.fn().mockResolvedValue(null);
+      expect(await client.pollOpenBatches(new Date(), 20, undefined, modelOf)).toBe(2);
+      expect(modelOf).toHaveBeenCalledTimes(1);
+      const facts = new Map(settled.map((s) => [s.id, [s.costUsd.toFixed(8), s.costEstimated]]));
+      expect(facts.get('call-1')).toEqual(['0.00200000', false]);
+      expect(facts.get('call-2')).toEqual(['0.01000000', true]);
+    });
+
     it('a failing row does not stop the pass', async () => {
       fetchSpy
         .mockResolvedValueOnce(created('batch-1'))

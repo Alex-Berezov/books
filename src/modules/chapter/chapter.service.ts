@@ -21,6 +21,12 @@ const CHAPTER_TITLES_MAX = 5_000;
 
 const CHAPTER_CHANGED = 'The chapter was changed after it was opened';
 
+/** `P2002` главы - занятый номер: другого уникального ключа, кроме `id`, у неё нет. Прочее - как есть. */
+const numberTakenOr = (error: unknown): unknown =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+    ? new BadRequestException('Chapter number must be unique within a version')
+    : error;
+
 /** Запись главы внутри `rewriteLocked`: все обращения - через транзакцию под замком прав. */
 export interface LockedChapterWriter {
   /** Статус версии под замком её строки; `null` - версии нет. */
@@ -144,10 +150,7 @@ export class ChapterService {
         content: dto.content,
       });
     } catch (e: unknown) {
-      if ((e as Prisma.PrismaClientKnownRequestError).code === 'P2002') {
-        throw new BadRequestException('Chapter number must be unique within a version');
-      }
-      throw e;
+      throw numberTakenOr(e);
     }
   }
 
@@ -293,7 +296,15 @@ export class ChapterService {
           if (!before) throw new NotFoundException('Chapter not found');
           assertRowAsExpected(before, { expectedUpdatedAt }, CHAPTER_CHANGED);
         }
-        const result = await tx.chapter.update({ where: { id }, data: dto });
+        // Проверка дубля выше идёт вне замка: две правки на один свободный номер проходят её обе, вторая
+        // упирается в уникальный индекс - 400, как у `create` (LEGACY-503).
+        // Главу удалили, пока правка ждала замок, - `P2025`, 404.
+        const result = await tx.chapter.update({ where: { id }, data: dto }).catch((e: unknown) => {
+          if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
+            throw new NotFoundException('Chapter not found');
+          }
+          throw numberTakenOr(e);
+        });
         const needsRecount =
           (dto.content !== undefined && dto.content !== before?.content) ||
           (dto.number !== undefined && dto.number !== before?.number);

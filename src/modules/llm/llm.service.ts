@@ -437,7 +437,19 @@ export class LlmService implements OnModuleInit {
    * факт, открытый - отметка опроса. Вход модуля для исполнителя - здесь, а не клиент (ADR-021).
    */
   pollOpenBatches(polledBefore: Date, limit: number, signal?: AbortSignal): Promise<number> {
-    return this.client.pollOpenBatches(polledBefore, limit, signal);
+    return this.client.pollOpenBatches(polledBefore, limit, signal, (id) => this.catalogModel(id));
+  }
+
+  /** Модель с ценой каталога для факта батча без `usage.cost`; `null` - факт = резерв (LEGACY-502). */
+  private async catalogModel(id: string): Promise<LlmCallModel | null> {
+    try {
+      return priced(id, (await this.known()).get(id), null);
+    } catch (error) {
+      this.logger.warn(
+        `LLM batch of ${id} has no usage.cost and no catalog price, booked at the reserve: ${error instanceof Error ? error.message : typeof error}`,
+      );
+      return null;
+    }
   }
 
   /** Вызов этапа на текущих настройках: смена модели `PUT` действует со следующего вызова. */

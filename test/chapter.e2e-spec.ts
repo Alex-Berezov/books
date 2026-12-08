@@ -126,6 +126,29 @@ describe('Chapters e2e', () => {
     await prisma.chapter.delete({ where: { id } });
   });
 
+  it('two parallel renumberings to one free number: one wins, the other gets 400 (LEGACY-503)', async () => {
+    const numbers = [60, 61];
+    const rows = await Promise.all(
+      numbers.map((number) =>
+        prisma.chapter.create({
+          data: { bookVersionId: versionId, number, title: `Ch${number}`, content: 'Text' },
+        }),
+      ),
+    );
+    const answers = await Promise.all(
+      rows.map(({ id }) =>
+        request(http())
+          .patch(`/chapters/${id}`)
+          .set('Authorization', `Bearer ${adminAccess}`)
+          .send({ number: 62 }),
+      ),
+    );
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 400]);
+    const refused = answers.find((r) => r.status === 400);
+    expect(refused?.body.message).toBe('Chapter number must be unique within a version');
+    await prisma.chapter.deleteMany({ where: { id: { in: rows.map((r) => r.id) } } });
+  });
+
   it('admin can create/list/get/update/delete chapter and pagination works', async () => {
     // Create
     const created = await request(http())

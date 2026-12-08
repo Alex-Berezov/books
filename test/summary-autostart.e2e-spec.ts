@@ -683,6 +683,23 @@ describe('Summary autostart from a translation run (e2e)', () => {
       expect(firstSummary).toBeGreaterThan(lastSeo);
     });
 
+    it('a core operation left active with a failed task does not hold the summary (LEGACY-512)', async () => {
+      const { run, langs } = await translationRun();
+      await finish(langs.fr.id);
+      const core = await prisma.llmOperation.findFirstOrThrow({
+        where: { translationRunId: run.id, contentKind: 'seo_core_write' },
+      });
+      const dead = await prisma.llmTask.updateMany({
+        where: { operationId: core.id },
+        data: { status: 'failed' },
+      });
+      expect([core.status, dead.count]).toEqual(['active', 1]);
+      await drain();
+      expect((await autoRows(langs.fr.id))[0]).toMatchObject({ status: 'ready' });
+      const after = await prisma.llmOperation.findUniqueOrThrow({ where: { id: core.id } });
+      expect(after.status).toBe('active');
+    });
+
     it('two parallel starts of one language: one core run, the second is a duplicate or in progress (L-019)', async () => {
       const { run, langs } = await translationRun();
       const svc = app.get(SeoCoreWriteService);

@@ -443,6 +443,53 @@ describe('ChapterService', () => {
     expect(res.number).toBe(2);
   });
 
+  /** LEGACY-503: проверка дубля вне замка пропустила гонку - уникальный индекс даёт 400, а не 500. */
+  it('update: P2002 при записи номера — 400, как у create', async () => {
+    (prisma.chapter.findUnique as jest.Mock).mockResolvedValue({
+      id: 'c1',
+      bookVersionId: 'v1',
+      number: 1,
+    });
+    (prisma.chapter.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.chapter.update as jest.Mock).mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' }),
+    );
+    await expect(service.update('c1', { number: 2 })).rejects.toMatchObject({
+      status: 400,
+      message: 'Chapter number must be unique within a version',
+    });
+    (prisma.chapter.update as jest.Mock).mockRejectedValue(new Error('boom'));
+    await expect(service.update('c1', { number: 2 })).rejects.toThrow('boom');
+  });
+
+  it('update: главу удалили, пока правка ждала замок (P2025) — 404', async () => {
+    (prisma.chapter.findUnique as jest.Mock).mockResolvedValue({
+      id: 'c1',
+      bookVersionId: 'v1',
+      number: 1,
+    });
+    (prisma.chapter.update as jest.Mock).mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('gone', { code: 'P2025', clientVersion: 'x' }),
+    );
+    await expect(service.update('c1', { title: 'T' })).rejects.toMatchObject({
+      status: 404,
+      message: 'Chapter not found',
+    });
+  });
+
+  it('create: номер заняли между проверкой и записью (P2002) — 400', async () => {
+    (prisma.chapter.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.chapter.create as jest.Mock).mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' }),
+    );
+    await expect(
+      service.create('v1', { number: 2, title: 'T', content: 'C' }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Chapter number must be unique within a version',
+    });
+  });
+
   /** LEGACY-501: сверка `expectedUpdatedAt` с главой под замком. */
   describe('update: expectedUpdatedAt', () => {
     const seen = '2026-12-08T10:00:00.000Z';

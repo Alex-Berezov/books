@@ -97,9 +97,9 @@ export class LlmModelsService {
       failure = String(error);
     }
     if (!body) {
-      // Устаревший список лучше отказа: факт берётся из `usage.cost`, старая цена влияет только
-      // на резерв (решение арбитра `F05 | F05-1`, Р-Е). `cache.at` не трогаем: список остаётся
-      // устаревшим, новая попытка - не раньше чем через минуту.
+      // Устаревший список лучше отказа: факт берётся из `usage.cost`, старая цена влияет на резерв
+      // и на оценку факта без `usage.cost` (решения арбитра `F05 | F05-1`, Р-Е, и `T200 | LEGACY-502`).
+      // `cache.at` не трогаем: список остаётся устаревшим, новая попытка - не раньше чем через минуту.
       this.retryAt = Date.now() + RETRY_AFTER_FAILURE_MS;
       if (this.cache) {
         this.logger.warn(`OpenRouter model list unavailable, serving a stale one: ${failure}`);
