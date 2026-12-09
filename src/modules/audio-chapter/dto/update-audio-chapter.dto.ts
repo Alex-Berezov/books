@@ -9,8 +9,10 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { CreateAudioChapterDto } from './create-audio-chapter.dto';
+import { IsIsoDateTimeWithZone } from '../../../shared/validators/iso-date-time-with-zone.decorator';
 
 export class UpdateAudioChapterDto implements Partial<CreateAudioChapterDto> {
   @ApiPropertyOptional({ description: 'Sequential number of the audio chapter', example: 2 })
@@ -56,4 +58,15 @@ export class UpdateAudioChapterDto implements Partial<CreateAudioChapterDto> {
   @IsOptional()
   @IsUUID()
   mediaId?: string;
+
+  /** Сверка, а не колонка: в запись не идёт. Без поля сверки нет, `null` — 400 (`T203`). */
+  @ApiPropertyOptional({
+    type: String,
+    format: 'date-time',
+    description:
+      'updatedAt of the audio chapter the editor opened; the chapter changed since - 409 RECORD_CHANGED',
+  })
+  @ValidateIf((_o, value) => value !== undefined)
+  @IsIsoDateTimeWithZone()
+  expectedUpdatedAt?: string;
 }

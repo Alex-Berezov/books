@@ -192,6 +192,46 @@ describe('AudioChapters e2e', () => {
       .expect(400);
   });
 
+  it('a save over an audio chapter changed meanwhile is refused and writes nothing (LEGACY-515)', async () => {
+    const created = await request(http())
+      .post(`/versions/${versionId}/audio-chapters`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .send({
+        number: 50,
+        title: 'A50',
+        audioUrl: 'https://example.com/50.mp3',
+        duration: 10,
+        transcript: 'Opened',
+      })
+      .expect(201);
+    const id = created.body.id as string;
+    const opened = created.body.updatedAt as string;
+    const patch = (body: object) =>
+      request(http())
+        .patch(`/audio-chapters/${id}`)
+        .set('Authorization', `Bearer ${adminAccess}`)
+        .send(body);
+
+    try {
+      // No field - no check: a tab with the previous bundle keeps saving.
+      const other = await patch({ transcript: 'By another editor' }).expect(200);
+      expect(other.body.updatedAt).not.toBe(opened);
+
+      const refused = await patch({ transcript: 'Mine', expectedUpdatedAt: opened }).expect(409);
+      expect(refused.body.code).toBe('RECORD_CHANGED');
+      const row = await prisma.audioChapter.findUniqueOrThrow({ where: { id } });
+      expect(row.transcript).toBe('By another editor');
+
+      await patch({ transcript: 'Mine', expectedUpdatedAt: other.body.updatedAt as string }).expect(
+        200,
+      );
+      await patch({ transcript: 'Mine', expectedUpdatedAt: 'yesterday' }).expect(400);
+      await patch({ transcript: 'Mine', expectedUpdatedAt: null }).expect(400);
+    } finally {
+      await prisma.audioChapter.delete({ where: { id } });
+    }
+  });
+
   it('reorders audio chapters atomically', async () => {
     // Create a fresh version with 3 chapters for deterministic reorder
     const book = await createBookFixture(prisma, `book-audio-reorder-${Date.now()}`);
@@ -229,6 +269,14 @@ describe('AudioChapters e2e', () => {
       .send({ audioChapterIds: [c.body.id, a.body.id, b.body.id] })
       .expect(201);
     expect(reorder.body.map((x: { title: string }) => x.title)).toEqual(['C', 'A', 'B']);
+
+    // A window opened before the reorder holds the old number: its save is refused (T203 | LEGACY-515).
+    const stale = await request(http())
+      .patch(`/audio-chapters/${a.body.id}`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .send({ number: 1, title: 'A', expectedUpdatedAt: a.body.updatedAt as string })
+      .expect(409);
+    expect(stale.body.code).toBe('RECORD_CHANGED');
 
     // Rejects mismatched set
     await request(http())

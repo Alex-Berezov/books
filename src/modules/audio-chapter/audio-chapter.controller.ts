@@ -144,9 +144,15 @@ export class AudioChapterController {
   }
 
   @Patch('audio-chapters/:id')
-  @ApiOperation({ summary: 'Update audio chapter by id' })
+  @ApiOperation({
+    summary: 'Update audio chapter by id; 409 RECORD_CHANGED when expectedUpdatedAt is stale',
+  })
   @ApiOkResponse({ type: AudioChapterResponseDto })
-  @ApiResponse({ status: 409, description: 'Audio chapter number already exists' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Audio chapter number already exists, or RECORD_CHANGED for a stale expectedUpdatedAt',
+  })
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.Admin, Role.ContentManager)

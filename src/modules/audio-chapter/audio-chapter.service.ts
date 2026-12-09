@@ -13,6 +13,9 @@ import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service'
 import { Prisma, AdminAuditAction, AdminAuditTargetType } from '@prisma/client';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
 import { GeoBlockScope } from '../geo-block/dto/geo-block.dto';
+import { assertRowAsExpected } from '../../shared/dto/expected-row.util';
+
+const AUDIO_CHAPTER_CHANGED = 'The audio chapter was changed after it was opened';
 
 export interface PaginatedAudioChapters<T> {
   items: T[];
@@ -195,9 +198,16 @@ export class AudioChapterService {
     return item;
   }
 
-  async update(id: string, dto: UpdateAudioChapterDto) {
+  /**
+   * `expectedUpdatedAt` — `updatedAt`, который видел редактор; аудиоглаву успели изменить, в том
+   * числе перестановкой, — 409 `RECORD_CHANGED`, ничего не записано (LEGACY-515, решение арбитра
+   * `T203 | LEGACY-515`). Сверка — под замком, в запись поле не идёт.
+   */
+  async update(id: string, { expectedUpdatedAt, ...dto }: UpdateAudioChapterDto) {
     const item = await this.prisma.audioChapter.findUnique({ where: { id } });
     if (!item) throw new NotFoundException('Audio chapter not found');
+    // До проверки номера: иначе переставленная соседом глава ответит «номер занят», а не 409.
+    assertRowAsExpected(item, { expectedUpdatedAt }, AUDIO_CHAPTER_CHANGED);
 
     if (dto.mediaId !== undefined) {
       await this.validateMediaId(dto.mediaId);
@@ -215,6 +225,15 @@ export class AudioChapterService {
       const updated = await this.clearanceLock.runInLockedClearance(
         item.bookVersionId,
         async (tx) => {
+          // Чтение до замка не видит правку соседа: под замком строка перечитывается.
+          if (expectedUpdatedAt !== undefined) {
+            const current = await tx.audioChapter.findUnique({
+              where: { id },
+              select: { updatedAt: true },
+            });
+            if (!current) throw new NotFoundException('Audio chapter not found');
+            assertRowAsExpected(current, { expectedUpdatedAt }, AUDIO_CHAPTER_CHANGED);
+          }
           const result = await tx.audioChapter.update({ where: { id }, data: dto });
           await this.rightsContentHashService.checkVersionStaleness(
             item.bookVersionId,

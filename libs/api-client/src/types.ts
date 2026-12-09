@@ -3665,7 +3665,7 @@ export interface paths {
     delete: operations['AudioChapterController_remove'];
     options?: never;
     head?: never;
-    /** Update audio chapter by id */
+    /** Update audio chapter by id; 409 RECORD_CHANGED when expectedUpdatedAt is stale */
     patch: operations['AudioChapterController_update'];
     trace?: never;
   };
@@ -16389,6 +16389,11 @@ export interface components {
       description?: string;
       /** @description Duration in seconds (0..86400) */
       duration?: number;
+      /**
+       * Format: date-time
+       * @description updatedAt of the audio chapter the editor opened; the chapter changed since - 409 RECORD_CHANGED
+       */
+      expectedUpdatedAt?: string;
       /** @description Associated MediaAsset id */
       mediaId?: string;
       /**
@@ -25480,7 +25485,7 @@ export interface operations {
           'application/json': components['schemas']['AudioChapterResponseDto'];
         };
       };
-      /** @description Audio chapter number already exists */
+      /** @description Audio chapter number already exists, or RECORD_CHANGED for a stale expectedUpdatedAt */
       409: {
         headers: {
           [name: string]: unknown;

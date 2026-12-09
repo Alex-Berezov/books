@@ -32427,6 +32427,11 @@
             "minimum": 0,
             "type": "number"
           },
+          "expectedUpdatedAt": {
+            "description": "updatedAt of the audio chapter the editor opened; the chapter changed since - 409 RECORD_CHANGED",
+            "format": "date-time",
+            "type": "string"
+          },
           "mediaId": {
             "description": "Associated MediaAsset id",
             "type": "string"
@@ -50384,7 +50389,7 @@
             "description": ""
           },
           "409": {
-            "description": "Audio chapter number already exists"
+            "description": "Audio chapter number already exists, or RECORD_CHANGED for a stale expectedUpdatedAt"
           }
         },
         "security": [
@@ -50392,7 +50397,7 @@
             "bearer": []
           }
         ],
-        "summary": "Update audio chapter by id",
+        "summary": "Update audio chapter by id; 409 RECORD_CHANGED when expectedUpdatedAt is stale",
         "tags": [
           "audio-chapters"
         ]

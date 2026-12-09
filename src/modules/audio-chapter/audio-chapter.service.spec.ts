@@ -125,6 +125,92 @@ describe('AudioChapterService clearance lock', () => {
   });
 });
 
+/** LEGACY-515: сверка `expectedUpdatedAt` с аудиоглавой до замка и под ним. */
+describe('AudioChapterService update: expectedUpdatedAt', () => {
+  const seen = '2026-12-09T10:00:00.000Z';
+  const stored = (updatedAt: string, number = 1) => ({
+    id: 'a1',
+    bookVersionId: 'v1',
+    number,
+    updatedAt: new Date(updatedAt),
+  });
+  let prisma: ReturnType<typeof createPrismaStub>;
+  let clearanceLock: ClearanceLockFake;
+  let service: AudioChapterService;
+
+  beforeEach(() => {
+    prisma = createPrismaStub();
+    clearanceLock = createClearanceLockFake(prisma);
+    service = new AudioChapterService(
+      prisma as unknown as PrismaService,
+      { checkVersionStaleness: jest.fn() } as unknown as RightsContentHashService,
+      { assertAccess: jest.fn() } as unknown as GeoBlockRuleService,
+      clearanceLock.service,
+      {} as AdminAuditService,
+    );
+  });
+
+  it('изменили после чтения до замка — 409 RECORD_CHANGED, записи нет', async () => {
+    const reads: string[] = [];
+    const reply = (row: unknown) => (): Promise<unknown> => {
+      reads.push(clearanceLock.isLocked() ? 'locked' : 'open');
+      return Promise.resolve(row);
+    };
+    prisma.audioChapter.findUnique
+      .mockImplementationOnce(reply(stored(seen)))
+      .mockImplementationOnce(reply(stored('2026-12-09T10:00:00.001Z')));
+    await expect(
+      service.update('a1', { transcript: 'T', expectedUpdatedAt: seen }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'RECORD_CHANGED' } });
+    expect(prisma.audioChapter.update).not.toHaveBeenCalled();
+    // Сверка от гонки — только та, что под замком, и по своей строке.
+    expect(reads).toEqual(['open', 'locked']);
+    expect(prisma.audioChapter.findUnique.mock.calls[1]).toEqual([
+      { where: { id: 'a1' }, select: { updatedAt: true } },
+    ]);
+  });
+
+  it('изменили до открытия запроса — 409 до замка', async () => {
+    prisma.audioChapter.findUnique.mockResolvedValue(stored('2026-12-09T11:00:00.000Z'));
+    await expect(
+      service.update('a1', { description: 'D', expectedUpdatedAt: seen }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'RECORD_CHANGED' } });
+    expect(prisma.audioChapter.update).not.toHaveBeenCalled();
+    expect(clearanceLock.lockedVersions).toEqual([]);
+  });
+
+  it('совпало — запись идёт, поле сверки в неё не попадает', async () => {
+    prisma.audioChapter.findUnique.mockResolvedValue(stored(seen));
+    await service.update('a1', { transcript: 'T', expectedUpdatedAt: seen });
+    expect(prisma.audioChapter.update.mock.calls).toEqual([
+      [{ where: { id: 'a1' }, data: { transcript: 'T' } }],
+    ]);
+  });
+
+  it('главу переставили, её прежний номер занят — 409, а не «номер занят»', async () => {
+    prisma.audioChapter.findUnique.mockResolvedValue(stored('2026-12-09T11:00:00.000Z', 3));
+    prisma.audioChapter.findFirst.mockResolvedValue({ id: 'a2' });
+    await expect(
+      service.update('a1', { number: 1, expectedUpdatedAt: seen }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'RECORD_CHANGED' } });
+  });
+
+  it('глава пропала до замка — 404', async () => {
+    prisma.audioChapter.findUnique.mockResolvedValueOnce(stored(seen)).mockResolvedValueOnce(null);
+    await expect(
+      service.update('a1', { title: 'T', expectedUpdatedAt: seen }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(prisma.audioChapter.update).not.toHaveBeenCalled();
+  });
+
+  it('без поля сверки нет — прежний бандл сохраняет', async () => {
+    prisma.audioChapter.findUnique.mockResolvedValue(stored('2026-12-09T11:00:00.000Z'));
+    await service.update('a1', { title: 'T' });
+    expect(prisma.audioChapter.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.audioChapter.update).toHaveBeenCalledTimes(1);
+  });
+});
+
 /** `T82` (`LEGACY-016`): исключение из `totalPagesOf`, причина — у `totalPages` в сервисе. */
 describe('AudioChapterService totalPages', () => {
   const build = (total: number) => {
