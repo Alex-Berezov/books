@@ -52,12 +52,31 @@ jobs:
           node-version: '24'
           cache: 'yarn'
 
+      # LEGACY-516. Кэш транспиляции юнитов: без него `yarn ci` на `main` каждый раз
+      # собирает все наборы заново, а выкат по тегу видит только кэш `main`.
+      # Ключ начинается с `jest-<os>-<хэш>-`, как `restore-keys` job'а `test` в
+      # `deploy.yml`, и кончается `-ci-<sha>`: так запись `main` не совпадает с ключом
+      # job'а `test` выката, запущенного вручную на `main` (`workflow_dispatch`) на том
+      # же SHA; кэш тега живёт в своей области и с ней не конфликтует. Каталог задан явно (`JEST_CACHE_DIR`
+      # -> `--cacheDirectory` в `scripts/ci.sh`): прежний путь кэша на
+      # раннере не существовал, и кэш не сохранялся ни разу. Почему - не проверено
+      # (гипотеза: умолчание Jest `/tmp/jest_<uid в base36>`, а uid раннера не 1000);
+      # явный каталог от причины не зависит.
+      - name: Cache Jest transform
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/jest_cache
+          key: jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-ci-${{ github.sha }}
+          restore-keys: |
+            jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
+
       - name: Run portable CI script
         run: |
           yarn --version
           yarn ci
         env:
           CI: true
+          JEST_CACHE_DIR: /tmp/jest_cache
           # LEGACY-149. Остаётся '0' сознательно, и это больше не пробел: e2e гоняет
           # соседний job `e2e`, где postgres и redis подняты сервисами runner'а.
           # Ветка e2e внутри `scripts/ci.sh` зовёт `test:e2e:serial` (`--runInBand`),
@@ -157,11 +176,10 @@ jobs:
       - name: Cache Jest transform
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: /tmp/jest_rs
+          path: /tmp/jest_cache
           key: jest-e2e-ci-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             jest-e2e-ci-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-            jest-e2e-ci-${{ runner.os }}-
 
       # Отдельного шага `prisma migrate deploy` + `prisma db seed` здесь нет
       # намеренно: `test/setup-e2e.ts` сам создаёт базу-шаблон, накатывает на неё
@@ -181,7 +199,7 @@ jobs:
       # свой (`--max-old-space-size=8192 --expose-gc`) прямо в команде, и он
       # перекрывает любое значение из окружения job'а.
       - name: E2E tests
-        run: yarn test:e2e:parallel --maxWorkers=2
+        run: yarn test:e2e:parallel --maxWorkers=2 --cacheDirectory=/tmp/jest_cache
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://test_user:test_pass@localhost:5432/books_test?schema=public

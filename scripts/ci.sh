@@ -184,7 +184,8 @@ docker run --rm --entrypoint promtool \
 # большой: у фронта порог с зазором 0.1 п.п. краснел от любого коммита и
 # приучал игнорировать CI (LEGACY-078).
 step "Unit tests (with coverage thresholds)"
-yarn test:cov
+# LEGACY-516: каталог кэша транспиляции задаётся снаружи (CI), локально остаётся умолчание Jest.
+yarn test:cov ${JEST_CACHE_DIR:+--cacheDirectory="$JEST_CACHE_DIR"}
 
 # E2E are optional by default to keep the script provider-agnostic.
 # Enable by setting CI_E2E=1 and providing a working DATABASE_URL.
@@ -193,7 +194,7 @@ if [[ "${CI_E2E:-0}" == "1" ]]; then
     echo "[CI] CI_E2E=1, but DATABASE_URL is not set — skipping e2e."
   else
     step "E2E tests (serial)"
-    yarn test:e2e:serial
+    yarn test:e2e:serial ${JEST_CACHE_DIR:+--cacheDirectory="$JEST_CACHE_DIR"}
   fi
 else
   echo "[CI] E2E disabled (set CI_E2E=1 to enable)."

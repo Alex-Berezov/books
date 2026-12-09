@@ -339,7 +339,9 @@ describe('DevOps: e2e на pull request (LEGACY-149)', () => {
     // Команда целиком, а не «начинается с»: `--testPathPattern=health`, `-t 'smoke'`
     // и `--onlyChanged` оставляют начало строки на месте и сводят прогон к одному
     // набору из всех — job зелёный, e2e «идут», регрессия проходит.
-    expect(run).toMatch(/^yarn test:e2e:parallel --maxWorkers=\d+$/);
+    expect(run).toMatch(
+      /^yarn test:e2e:parallel --maxWorkers=\d+ --cacheDirectory=\/tmp\/jest_cache$/,
+    );
     expect(body.some((l) => /^\s*continue-on-error:\s*true/.test(l))).toBe(false);
     expect(body.filter((l) => /^\s+if:/.test(l))).toEqual([]);
 
@@ -420,7 +422,9 @@ describe('DevOps: e2e на pull request (LEGACY-149)', () => {
     // возврата, а `--testPathPattern=health`, `-t 'smoke'` и `--onlyChanged`
     // оставляют начало строки на месте и сводят прогон к одному набору из всех —
     // job зелёный, e2e «идут», регрессия проходит.
-    expect(run).toMatch(/^yarn test:e2e:parallel --maxWorkers=\d+$/);
+    expect(run).toMatch(
+      /^yarn test:e2e:parallel --maxWorkers=\d+ --cacheDirectory=\/tmp\/jest_cache$/,
+    );
     expect(body.some((l) => /^\s*continue-on-error:\s*true/.test(l))).toBe(false);
     // 🔴 `if:` ищется на **любом** уровне job'а, а не только у него самого:
     // условие у шага возвращает исходный дефект ровно так же, как у job'а

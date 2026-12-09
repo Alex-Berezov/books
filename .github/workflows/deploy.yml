@@ -312,11 +312,10 @@ jobs:
       - name: ♻️ Cache Jest transform
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: /tmp/jest_rs
+          path: /tmp/jest_cache
           key: jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-            jest-${{ runner.os }}-
 
       # ⚠️ `test:cov`, а не `test`: порог покрытия живёт в `jest.coverageThreshold`
       # и проверяется только при `--coverage`. Если здесь оставить `yarn test`,
@@ -324,7 +323,7 @@ jobs:
       # конвейеров, которое закрывал LEGACY-078 на фронте. Цена — прогон дольше
       # обычного, и она принята сознательно.
       - name: 🧪 Unit Tests (with coverage thresholds)
-        run: yarn test:cov
+        run: yarn test:cov --cacheDirectory=/tmp/jest_cache
         env:
           NODE_ENV: test
 
@@ -419,14 +418,19 @@ jobs:
       # Ключ отличается от кэша job'а `test`: тот греется юнитами, этот —
       # наборами e2e, и общий ключ давал бы гонку двух параллельных job'ов
       # за одну запись.
+      # LEGACY-516: кэш, сохранённый на теге, другому тегу не виден - виден только кэш
+      # `main`. Поэтому первым в `restore-keys` стоит кэш e2e из `ci.yml` (`jest-e2e-ci-`)
+      # с тем же хэшем: `restore-keys` берут первое совпадение, и любой ключ выше отдал бы
+      # кэш старее того, что `main` сохраняет на каждом push (ручной выкат на `main`
+      # оставляет `jest-e2e-deploy-` и больше его не обновляет).
       - name: ♻️ Cache Jest transform
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: /tmp/jest_rs
+          path: /tmp/jest_cache
           key: jest-e2e-deploy-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
+            jest-e2e-ci-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
             jest-e2e-deploy-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-            jest-e2e-deploy-${{ runner.os }}-
 
       - name: 🔧 Setup Test Database
         run: |
@@ -450,7 +454,7 @@ jobs:
         # мало ядер, и доля легко даёт одного воркера — параллельность
         # «включена», а прогон идёт как прежде. `E2E_WORKERS` читает globalSetup,
         # чтобы создать ровно столько баз, сколько будет воркеров.
-        run: yarn test:e2e:parallel --maxWorkers=2
+        run: yarn test:e2e:parallel --maxWorkers=2 --cacheDirectory=/tmp/jest_cache
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://test_user:test_pass@localhost:5432/books_test?schema=public
