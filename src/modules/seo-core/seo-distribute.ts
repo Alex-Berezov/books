@@ -113,6 +113,12 @@ export interface SeoModelVerdict {
   intent: SeoIntent | null;
   worldEntityId: string | null;
   noPage: boolean;
+  /**
+   * Модель назвала строку героем без ключа (`entity ""`, `F09-9` п.5): строка правила 2 с этим ответом
+   * уходит в `World` «нет страницы», если в ней есть слова сверх формы имени (решение `F09 | F09-9` Q2б).
+   * Нет поля — ответ записан до `F09-9`, признака нет.
+   */
+  heroWithoutKey?: boolean;
 }
 
 /** Место кандидата в `main_meta` при равной частоте (п.4): меньше — выше. */
@@ -129,6 +135,11 @@ interface RulePlacement extends SeoPlacement {
   /** Только у правила 7: место в очереди на пятёрку `main_meta`. */
   metaRank: number | null;
   rule: SeoRule;
+  /**
+   * Только у правила 2: в строке нет слов, кроме названия, автора, формы имени сущности и маркеров
+   * характеристики — голое имя героя ответом модели со страницы не уводится (`F09 | F09-9` Q2б).
+   */
+  nameOnly?: boolean;
 }
 
 function tokenMatches(word: string, token: string): boolean {
@@ -172,26 +183,100 @@ function without(words: readonly string[], remove: readonly string[]): string[] 
 
 /**
  * Правило 2: сущность с самой длинной формой, засчитанной по п.7. Форма из одних слов названия
- * или автора («Fyodor» у Достоевского) без маркера характеристики не засчитывается.
+ * или автора («Fyodor» у Достоевского) без маркера характеристики не засчитывается. Вместе с id —
+ * слова найденной формы (для `nameOnly`).
  */
 function matchEntity(
   words: readonly string[],
   knownWords: ReadonlySet<string>,
   characterMarker: boolean,
   entities: readonly SeoEntityForms[],
-): string | null {
-  let best: { id: string; length: number } | null = null;
+): { id: string; formWords: readonly string[] } | null {
+  let best: { id: string; length: number; formWords: readonly string[] } | null = null;
   for (const entity of entities) {
     for (const form of entity.forms) {
       const formWords = seoWords(form);
       if (indexOfSequence(words, formWords) === -1) continue;
       const counts = characterMarker || formWords.some((word) => !knownWords.has(word));
       if (counts && (best === null || formWords.length > best.length)) {
-        best = { id: entity.id, length: formWords.length };
+        best = { id: entity.id, length: formWords.length, formWords };
       }
     }
   }
-  return best?.id ?? null;
+  return best;
+}
+
+const FUNCTION_WORDS = new WeakMap<SeoLexicon, ReadonlySet<string>>();
+
+/** Служебные слова словаря одним множеством на словарь. */
+function functionWordsOf(lexicon: SeoLexicon): ReadonlySet<string> {
+  let set = FUNCTION_WORDS.get(lexicon);
+  if (!set) {
+    set = new Set(lexicon.functionWords);
+    FUNCTION_WORDS.set(lexicon, set);
+  }
+  return set;
+}
+
+/** Слово короче трёх букв и только из букв (`в`, `и`, `of`): служебное, даже если словарь его не знает. */
+const isShortWord = (word: string): boolean => word.length < 3 && /^\p{L}+$/u.test(word);
+
+/**
+ * Слов сверх имени нет: после формы имени (все её вхождения) остались только маркеры
+ * характеристики, слова названия и автора (и по отдельности: «курц конрад») и служебные слова
+ * словаря и короткие слова из букв — предлоги и союзы вне словаря («курц в сердце тьмы»).
+ * Число («курц 18») — сверх имени.
+ */
+function isNameOnly(
+  words: readonly string[],
+  formWords: readonly string[],
+  knownWords: ReadonlySet<string>,
+  lexicon: SeoLexicon,
+): boolean {
+  let left = [...words];
+  for (let next = without(left, formWords); next.length < left.length; ) {
+    left = next;
+    next = without(left, formWords);
+  }
+  const markers = markerPositions(left, lexicon.character);
+  const functionWords = functionWordsOf(lexicon);
+  return left.every(
+    (word, i) =>
+      markers.has(i) || knownWords.has(word) || functionWords.has(word) || isShortWord(word),
+  );
+}
+
+/** Названия и автор версии и словарь языка — вход правила 2 (`SeoDistributeContext`). */
+export type SeoNameOnlyContext = Pick<
+  SeoDistributeContext,
+  'lexicon' | 'title' | 'altTitles' | 'author'
+>;
+
+/** Разбор фразы для правила 2: слова, остаток без названия и автора, их слова, маркер героя. */
+function phraseParts(normalized: string, ctx: SeoNameOnlyContext) {
+  const words = seoWords(normalized);
+  const authorWords = seoWords(ctx.author);
+  const allTitles = [ctx.title, ...(ctx.altTitles ?? [])].map(seoWords);
+  const titleWords = matchedTitleWords(words, allTitles) ?? allTitles[0];
+  const rest = without(without(words, titleWords), authorWords);
+  const characterMarker = hasMarker(rest, ctx.lexicon.character);
+  const knownWords: ReadonlySet<string> = new Set([...allTitles.flat(), ...authorWords]);
+  return { words, titleWords, authorWords, rest, characterMarker, knownWords };
+}
+
+/**
+ * Строка «голая» относительно форм имени одной сущности — ровно правило 2 раскладки: форма
+ * засчитывается по `matchEntity`, слова сверх неё — по `isNameOnly` (`F09-9` п.10, решение
+ * `F09 | F09-9` круг 1). Форма не засчитана — `false`.
+ */
+export function seoNameOnlyFor(
+  normalized: string,
+  forms: readonly string[],
+  ctx: SeoNameOnlyContext,
+): boolean {
+  const { words, characterMarker, knownWords } = phraseParts(normalized, ctx);
+  const match = matchEntity(words, knownWords, characterMarker, [{ id: '', forms }]);
+  return match !== null && isNameOnly(words, match.formWords, knownWords, ctx.lexicon);
 }
 
 function placement(
@@ -223,20 +308,20 @@ function placeByRules(
   measured = false,
 ): RulePlacement {
   const { lexicon } = ctx;
-  const words = seoWords(normalized);
-  const authorWords = seoWords(ctx.author);
-  const allTitles = [ctx.title, ...(ctx.altTitles ?? [])].map(seoWords);
-  const titleWords = matchedTitleWords(words, allTitles) ?? allTitles[0];
-  const rest = without(without(words, titleWords), authorWords);
+  const { words, titleWords, authorWords, rest, characterMarker, knownWords } = phraseParts(
+    normalized,
+    ctx,
+  );
 
   if (hasMarker(rest, lexicon.piracy)) {
     return placement('excluded', 'offtopic', 'piracy', { excludeReason: SEO_EXCLUDE_PIRACY });
   }
-  const characterMarker = hasMarker(rest, lexicon.character);
-  const knownWords = new Set([...allTitles.flat(), ...authorWords]);
-  const entityId = matchEntity(words, knownWords, characterMarker, ctx.entities);
-  if (entityId !== null) {
-    return placement('world_entity', 'character', 'entity', { worldEntityId: entityId });
+  const entity = matchEntity(words, knownWords, characterMarker, ctx.entities);
+  if (entity !== null) {
+    return placement('world_entity', 'character', 'entity', {
+      worldEntityId: entity.id,
+      nameOnly: isNameOnly(words, entity.formWords, knownWords, lexicon),
+    });
   }
   // Скрытая сущность — героя на сайте нет: раздел `World` с пометкой «нет страницы» (Q5).
   if (matchEntity(words, knownWords, characterMarker, ctx.hiddenEntities ?? []) !== null) {
@@ -364,6 +449,11 @@ function placeWithModel(row: SeoDistributeInput, ctx: SeoDistributeContext): Rul
   if (byRules.rule === 'piracy') return byRules;
   if (model && model.excludeReason !== null) {
     return placement('excluded', 'offtopic', 'model', { excludeReason: model.excludeReason });
+  }
+  // Модель знает героя строки, но страницы у него нет («невеста курца» при форме «курц» у Курца):
+  // ответ модели главнее правила 2, если в строке есть слова сверх имени (`F09 | F09-9` Q2б).
+  if (byRules.rule === 'entity' && byRules.nameOnly === false && model?.heroWithoutKey === true) {
+    return placement('world', model.intent ?? 'character', 'model', { noPage: true });
   }
   if (byRules.rule !== 'fallback') return byRules;
   if (!model || model.target === null) {

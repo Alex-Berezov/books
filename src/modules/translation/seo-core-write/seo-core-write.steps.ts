@@ -223,7 +223,15 @@ export function verdictOf(
     return { excludeReason, target: item.target, intent, worldEntityId: null, noPage: false };
   }
   if (item.entity === '') {
-    return { excludeReason, target: 'world', intent, worldEntityId: null, noPage: true };
+    // Герой без ключа: признак отличает его от скрытой сущности ниже (`F09 | F09-9` Q2б).
+    return {
+      excludeReason,
+      target: 'world',
+      intent,
+      worldEntityId: null,
+      noPage: true,
+      heroWithoutKey: true,
+    };
   }
   const entity = entities.get(item.entity);
   if (!entity) return lost;

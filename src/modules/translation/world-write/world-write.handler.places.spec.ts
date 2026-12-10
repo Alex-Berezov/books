@@ -499,6 +499,60 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     expect(sent).not.toContain('SEO_KEYWORDS');
   });
 
+  // F09-9 п.10 (решение `F09 | F09-9` круг 1): своих строк нет - голые строки «нет страницы» по формам
+  // имени своего кандидата шага (место garret, форма из aliases), чужие и со словами сверх имени - нет.
+  it('no own keys - the bare no-page rows of the candidate of the step', async () => {
+    const llm = {
+      stageFit: jest.fn().mockResolvedValue({ fits: true }),
+      stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      getStageSetting: jest.fn().mockResolvedValue({}),
+    };
+    const noPage = [
+      { id: 'w1', phrase: 'garret', normalized: 'garret', volume: 30, tier: null },
+      { id: 'w2', phrase: 'anna', normalized: 'anna', volume: 20, tier: null },
+      { id: 'w3', phrase: 'garret door', normalized: 'garret door', volume: 10, tier: null },
+    ];
+    const findMany = jest
+      .fn()
+      .mockImplementation(({ where }: { where: { target: string } }) =>
+        Promise.resolve(where.target === 'world' ? noPage : []),
+      );
+    const version = { language: 'en', title: 'B', alternativeTitles: null, author: 'A' };
+    const prisma = {
+      seoKeyword: { findMany },
+      bookVersion: { findUnique: jest.fn().mockResolvedValue(version) },
+      bookWorldEntity: { findUnique: jest.fn().mockResolvedValue(null) },
+    };
+    const handler = worldWriteHandler({ llm, prisma });
+    const inner = handler as unknown as {
+      loop: jest.Mock;
+      produceStep: (...a: unknown[]) => Promise<unknown>;
+    };
+    inner.loop = jest.fn().mockResolvedValue(null);
+    await inner.produceStep(
+      { id: 'd1', bookVersionId: 'v1' },
+      { kind: 'run', operationId: 'op1' },
+      3,
+      context(),
+      data,
+      null,
+      {},
+      null,
+    );
+    const input = inner.loop.mock.calls[0][2] as {
+      author: (redo: null) => { messages: unknown };
+    };
+    const sent = JSON.stringify(input.author(null).messages);
+    expect(sent).toContain('- garret');
+    expect(sent).not.toContain('- anna');
+    expect(sent).not.toContain('garret door');
+    expect(prisma.bookWorldEntity.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { bookVersionId_key: { bookVersionId: 'v1', key: 'garret' } },
+      }),
+    );
+  });
+
   // F09-5 круг 2: ТЗ картинки - служебное поле, не текст страницы: ключам в нём не место.
   it.each([
     [1, 'a hero'],

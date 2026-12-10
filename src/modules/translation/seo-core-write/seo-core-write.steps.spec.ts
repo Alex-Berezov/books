@@ -176,6 +176,19 @@ describe('seo-core-write steps (F09-3)', () => {
     expect(verdictOf(item(over), entities)).toMatchObject(expected);
   });
 
+  // `F09 | F09-9` Q2б: герой без ключа отличим от скрытой сущности — только он перебивает правило 2.
+  it('only the hero without a key carries heroWithoutKey', () => {
+    expect(verdictOf(item({ target: 'world_entity', entity: '' }), entities).heroWithoutKey).toBe(
+      true,
+    );
+    expect(
+      verdictOf(item({ target: 'world_entity', entity: 'zakhar' }), entities).heroWithoutKey,
+    ).toBeUndefined();
+    expect(
+      verdictOf(item({ target: 'world_entity', entity: 'stolz' }), entities).heroWithoutKey,
+    ).toBeUndefined();
+  });
+
   it('an unknown exclusion is no exclusion; an unknown tier is no tier', () => {
     expect(verdictOf(item({ exclude: 'piracy' }), entities).excludeReason).toBeNull();
     const rows = cleanRows([], fromModel('обломов фильм'), [], input);

@@ -753,6 +753,74 @@ describe('F09-3: rule 7 only with the title, hidden entities, the model verdict'
     expect(piracy).toMatchObject({ target: 'excluded', excludeReason: 'piracy' });
   });
 
+  // `F09 | F09-9` Q2б (хвост `F09-5` R3): модель назвала строку героем без ключа — со страницы
+  // сущности уходят только строки со словами сверх имени; голое имя, имя с маркером характеристики,
+  // с названием или автором остаются за правилом 2.
+  it('a hero without a key beats rule 2 only with words beyond the name', () => {
+    const heart = ctx('ru', {
+      title: 'Сердце тьмы',
+      author: 'Джозеф Конрад',
+      entities: [{ id: 'kurtz', forms: ['Курц', 'Курца'] }],
+    });
+    const hero = model({ target: 'world', noPage: true, heroWithoutKey: true });
+    const [bride, bare, marker, titled, withPreposition, withSurname] = distributeSeoCore(
+      [
+        'невеста курца',
+        'курц',
+        'курц характеристика',
+        'курц сердце тьмы',
+        'курц в сердце тьмы',
+        'курц конрад',
+      ].map((phrase) => ({
+        normalized: normalizeSeoPhrase(phrase),
+        volume: null,
+        tier: null,
+        model: hero as never,
+      })),
+      heart,
+    );
+    expect(bride).toMatchObject({
+      target: 'world',
+      worldEntityId: null,
+      noPage: true,
+      intent: 'character',
+    });
+    // Число — сверх имени, буквенное слово короче трёх букв — служебное (ревью F09-9 круги 2-3); намерение — от модели.
+    const [numbered] = distributeSeoCore(
+      [
+        {
+          normalized: normalizeSeoPhrase('курц 18'),
+          volume: null,
+          tier: null,
+          model: model({
+            target: 'world',
+            noPage: true,
+            heroWithoutKey: true,
+            intent: 'quote',
+          }) as never,
+        },
+      ],
+      heart,
+    );
+    expect(numbered).toMatchObject({ target: 'world', noPage: true, intent: 'quote' });
+    for (const place of [bare, marker, titled, withPreposition, withSurname]) {
+      expect(place).toMatchObject({ target: 'world_entity', worldEntityId: 'kurtz' });
+    }
+    // Ответ до `F09-9` (без признака) правило 2 не перебивает.
+    const [hidden] = distributeSeoCore(
+      [
+        {
+          normalized: normalizeSeoPhrase('невеста курца'),
+          volume: null,
+          tier: null,
+          model: model({ target: 'world', noPage: true }) as never,
+        },
+      ],
+      heart,
+    );
+    expect(hidden).toMatchObject({ target: 'world_entity', worldEntityId: 'kurtz' });
+  });
+
   // Решение `F09 | F09-3 круг 2` R3: модель не даёт main_meta — `verdictOf` делает из него раздел
   // без места (`target: null`, ревью F09-4 круг 5), строка правила 8 идёт в main_description
   // с намерением модели, пятёрку собирает только правило 7.

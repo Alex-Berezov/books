@@ -1,6 +1,6 @@
 import type { Prisma, SeoTarget, SeoVolumeTier } from '@prisma/client';
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
-import { compareSeoRank } from './seo-distribute';
+import { compareSeoRank, seoNameOnlyFor, type SeoNameOnlyContext } from './seo-distribute';
 
 /** Главных ключей в промпте (`product.md` §6). */
 export const SEO_PRIMARY_LIMIT = 5;
@@ -113,6 +113,72 @@ export async function rankedKeywordsByEntity(
   }
   for (const list of byKey.values()) list.sort(compareSeoRank);
   return byKey;
+}
+
+/** Строки «нет страницы» без закреплённых редактором: его выбор не переносится на другую страницу (`F09 | F09-9` круг 3, F3). */
+const noPageWhere = (versionId: string) =>
+  ({
+    core: { bookVersionId: versionId },
+    target: 'world',
+    noPage: true,
+    editorLocked: false,
+  }) as const;
+
+/** Формы имени сущности (нормализованы) и названия книги — вход `seoNameOnlyFor`. */
+export interface SeoNameMatch {
+  forms: readonly string[];
+  names: SeoNameOnlyContext;
+}
+
+/**
+ * Строки `world` «нет страницы» версии, голые относительно форм имени сущности по правилу 2
+ * раскладки (`seoNameOnlyFor`), в порядке частоты (`F09-9` п.10, решения `F09 | F09-8` Q9 и
+ * `F09 | F09-9` круг 1): у свежего перевода мир пишется раньше, чем у ядра есть сущности, и запросы
+ * о герое лежат в `World` без страницы. Строки со словами сверх имени («невеста курца», «марлоу и
+ * курц») не берутся: страницы у них нет (Q2б). `matchOf` читается, только если строки есть;
+ * `null` — подбирать не по чему.
+ */
+export async function rankedNoPageKeywordsByForms(
+  db: KeywordReader,
+  versionId: string,
+  matchOf: () => Promise<SeoNameMatch | null>,
+): Promise<SeoKeywordRank[]> {
+  const rows = await db.seoKeyword.findMany({
+    where: noPageWhere(versionId),
+    select: { ...RANK_SELECT, normalized: true },
+    orderBy: RANK_ORDER,
+    take: SEO_CORE_MAX_KEYWORDS,
+  });
+  if (rows.length === 0) return [];
+  const match = await matchOf();
+  if (match === null || match.forms.length === 0) return [];
+  return rows
+    .filter((row) => seoNameOnlyFor(row.normalized, match.forms, match.names))
+    .map((row) => ({ id: row.id, phrase: row.phrase, volume: row.volume, tier: row.tier }))
+    .sort(compareSeoRank);
+}
+
+/**
+ * Верх запасного блока для оценки хода мира (`worldSeoUpper`): самые длинные фразы строк `world`
+ * «нет страницы» версии, не больше блока промпта. Блок любой сущности — подмножество этих строк, и
+ * не длиннее этого; кандидатов к оценке ещё нет, поэтому отбор по формам здесь не делается — верх
+ * выше отфильтрованного блока, но не ниже (уточнение решения `F09 | F09-9` круг 1, ревью круг 2).
+ */
+export async function longestNoPageKeywords(
+  db: KeywordReader,
+  versionId: string,
+): Promise<SeoPromptKeywords | null> {
+  const rows = await db.seoKeyword.findMany({
+    where: noPageWhere(versionId),
+    select: RANK_SELECT,
+    orderBy: RANK_ORDER,
+    take: SEO_CORE_MAX_KEYWORDS,
+  });
+  if (rows.length === 0) return null;
+  const longest = [...rows]
+    .sort((a, b) => b.phrase.length - a.phrase.length || a.id.localeCompare(b.id))
+    .slice(0, SEO_PRIMARY_LIMIT + SEO_SECONDARY_LIMIT);
+  return splitPromptKeywords(longest);
 }
 
 /** Главные и дополнительные по порядку `rankedKeywords`. */

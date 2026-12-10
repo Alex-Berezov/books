@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { SEO_KEYWORDS_LABEL } from '../../seo-core/prompt-keywords';
+import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.limits';
 import { worldEntityKeywords, worldSeoUpper } from './world-write.seo';
 import {
   objectInput,
@@ -115,8 +116,15 @@ describe('чтение ключей мира (F09-5)', () => {
     { id: 'b2', phrase: 'boris second', volume: 50, tier: null, worldEntity: { key: 'boris' } },
     { id: 'x1', phrase: 'detached', volume: 99, tier: null, worldEntity: null },
   ];
+  // Строки сущностей — на запрос `world_entity`; запасных строк «нет страницы» (`F09-9`) здесь нет.
   const db = (found: typeof rows) => ({
-    seoKeyword: { findMany: jest.fn().mockResolvedValue(found) },
+    seoKeyword: {
+      findMany: jest
+        .fn()
+        .mockImplementation(({ where }: { where: { target: string } }) =>
+          Promise.resolve(where.target === 'world_entity' ? found : []),
+        ),
+    },
   });
 
   it('сверху - самый длинный блок сущности версии, в порядке частоты; ключей нет - null', async () => {
@@ -140,13 +148,15 @@ describe('чтение ключей мира (F09-5)', () => {
         ],
       }),
     );
-    expect(reader.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+    // Второй запрос — верх запасного блока «нет страницы» (`F09-9` п.10, `longestNoPageKeywords`).
+    expect(reader.seoKeyword.findMany).toHaveBeenCalledTimes(2);
     await expect(worldSeoUpper(db([]) as never, 'v1')).resolves.toBeNull();
   });
 
   it('ключи страницы - раздел world_entity по ключу сущности', async () => {
     const reader = db([rows[0]]);
-    await expect(worldEntityKeywords(reader as never, 'v1', 'anna')).resolves.toEqual({
+    const anna = { key: 'anna', name: 'Anna', aliases: [] };
+    await expect(worldEntityKeywords(reader as never, 'v1', anna)).resolves.toEqual({
       primary: ['anna'],
       secondary: [],
     });
@@ -160,5 +170,163 @@ describe('чтение ключей мира (F09-5)', () => {
       }),
     );
     expect(reader.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * `F09-9` п.10 (решения `F09 | F09-8` Q9, `F09 | F09-9` круг 1): у свежего перевода сущностей в ядре
+ * нет — в промпт страницы идут строки `world` «нет страницы», голые относительно форм имени кандидата
+ * по правилу 2 раскладки (вход — версия и сущность, как у сборки ядра); строки со словами сверх имени —
+ * никому; свои строки главнее; скрытой сущности — ничего.
+ */
+describe('ключи свежего перевода по формам имени (F09-9)', () => {
+  const kurtz = { key: 'kurtz', name: 'Курц', aliases: ['Курца', 'мистер Курц'] };
+  const version = {
+    language: 'ru',
+    title: 'Сердце тьмы',
+    alternativeTitles: ['Во мраке'],
+    author: 'Джозеф Конрад',
+  };
+  const row = (id: string, phrase: string, volume: number) => ({
+    id,
+    phrase,
+    normalized: phrase.toLowerCase(),
+    volume,
+    tier: null,
+  });
+  const noPage = [
+    row('w1', 'Невеста Курца', 90),
+    row('w2', 'курц характеристика', 40),
+    row('w3', 'курц сердце тьмы', 30),
+    row('w4', 'марлоу и курц', 80),
+    row('w5', 'курц цитаты', 70),
+    row('w6', 'курцевич', 99),
+    row('w7', 'кто такой курц', 20),
+    row('w8', 'курц во мраке', 15),
+    row('w9', 'курц heart of darkness', 60),
+    row('w10', 'курц 18', 65),
+  ];
+  const reader = (own: unknown[], world: unknown[], stored: unknown = null) => ({
+    seoKeyword: {
+      findMany: jest
+        .fn()
+        .mockImplementation(({ where }: { where: { target: string } }) =>
+          Promise.resolve(where.target === 'world_entity' ? own : world),
+        ),
+    },
+    bookVersion: { findUnique: jest.fn().mockResolvedValue(version) },
+    bookWorldEntity: { findUnique: jest.fn().mockResolvedValue(stored) },
+  });
+
+  // Альтернативное название своей версии — не «сверх имени», название чужой версии — сверх (ревью круг 2).
+  it('строк сущности нет — голые строки «нет страницы» по правилу 2, по частоте', async () => {
+    const db = reader([], noPage);
+    await expect(worldEntityKeywords(db as never, 'v1', kurtz)).resolves.toEqual({
+      primary: ['курц характеристика', 'курц сердце тьмы', 'кто такой курц', 'курц во мраке'],
+      secondary: [],
+    });
+    expect(db.seoKeyword.findMany).toHaveBeenCalledTimes(2);
+    expect(db.seoKeyword.findMany).toHaveBeenLastCalledWith({
+      where: { core: { bookVersionId: 'v1' }, target: 'world', noPage: true, editorLocked: false },
+      select: { id: true, phrase: true, volume: true, tier: true, normalized: true },
+      orderBy: [
+        { volume: { sort: 'desc', nulls: 'last' } },
+        { tier: { sort: 'asc', nulls: 'last' } },
+        { id: 'asc' },
+      ],
+      take: SEO_CORE_MAX_KEYWORDS,
+    });
+  });
+
+  it('строк «нет страницы» нет — версия и сущность не читаются', async () => {
+    const db = reader([], []);
+    await expect(worldEntityKeywords(db as never, 'v1', kurtz)).resolves.toBeNull();
+    expect(db.bookVersion.findUnique).not.toHaveBeenCalled();
+    expect(db.bookWorldEntity.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('форма, исключённая редактором у сохранённой сущности, не подбирает строк', async () => {
+    const stored = {
+      type: 'character',
+      name: 'Курц',
+      aliases: ['старик'],
+      aliasExclusions: ['старик'],
+      isVisible: true,
+    };
+    const db = reader([], [row('s1', 'старик', 10), row('s2', 'курц', 5)], stored);
+    const old = { key: 'kurtz', name: 'Курц', aliases: ['старик'] };
+    await expect(worldEntityKeywords(db as never, 'v1', old)).resolves.toEqual({
+      primary: ['курц'],
+      secondary: [],
+    });
+  });
+
+  // Ход не возвращает форму, снятую редактором из aliases (решение `F09 | F09-9` круг 3, F4).
+  it('у сохранённой сущности — только её формы, как у сборки ядра; формы хода не добавляются', async () => {
+    const stored = {
+      type: 'character',
+      name: 'Курц',
+      aliases: [],
+      aliasExclusions: null,
+      isVisible: true,
+    };
+    const db = reader([], [row('s1', 'старик', 10), row('s2', 'курц', 5)], stored);
+    const old = { key: 'kurtz', name: 'Старик', aliases: ['старик'] };
+    await expect(worldEntityKeywords(db as never, 'v1', old)).resolves.toEqual({
+      primary: ['курц'],
+      secondary: [],
+    });
+    expect(db.bookWorldEntity.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it('скрытой сущности запасных ключей нет (Q5)', async () => {
+    const hidden = {
+      type: 'character',
+      name: 'Курц',
+      aliases: [],
+      aliasExclusions: null,
+      isVisible: false,
+    };
+    await expect(
+      worldEntityKeywords(reader([], noPage, hidden) as never, 'v1', kurtz),
+    ).resolves.toBeNull();
+  });
+
+  it('свои строки сущности главнее; без совпадений по имени — null', async () => {
+    const own = [{ id: 'k1', phrase: 'курц', volume: 5, tier: null }];
+    const db = reader(own, noPage);
+    await expect(worldEntityKeywords(db as never, 'v1', kurtz)).resolves.toEqual({
+      primary: ['курц'],
+      secondary: [],
+    });
+    expect(db.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+    const stranger = { key: 'nobody', name: 'Никто', aliases: [] };
+    await expect(
+      worldEntityKeywords(reader([], noPage) as never, 'v1', stranger),
+    ).resolves.toBeNull();
+  });
+
+  it('оценка сверху — самый длинный из блоков сущностей и верха запасного блока', async () => {
+    const db = reader([], noPage);
+    const upper = await worldSeoUpper(db as never, 'v1');
+    // Верх запасного блока — самые длинные фразы «нет страницы» без отбора по формам.
+    expect(upper?.primary).toEqual([
+      'курц heart of darkness',
+      'курц характеристика',
+      'курц сердце тьмы',
+      'кто такой курц',
+      'Невеста Курца',
+    ]);
+    expect(db.seoKeyword.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          core: { bookVersionId: 'v1' },
+          target: 'world',
+          noPage: true,
+          editorLocked: false,
+        },
+      }),
+    );
+    await expect(worldSeoUpper(reader([], []) as never, 'v1')).resolves.toBeNull();
   });
 });

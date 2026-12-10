@@ -459,7 +459,7 @@ export class WorldWriteService {
       const context = await this.handler.contextOf(row, dossier.data);
       const book = pageBook(context, entry, null);
       // Ключи SEO сущности (`F09-5`) - как у шага перегенерации: ТЗ картинки без блока ключей.
-      const seo = await worldStepKeywords(this.prisma, row.bookVersionId, entry.key, spec);
+      const seo = await worldStepKeywords(this.prisma, row.bookVersionId, entry, spec);
       return type === 'place'
         ? worldStepUsd(
             calls.page,
@@ -485,7 +485,7 @@ export class WorldWriteService {
         calls.page.maxTokens,
       );
     }
-    const seo = await worldStepKeywords(this.prisma, row.bookVersionId, candidate.key, spec);
+    const seo = await worldStepKeywords(this.prisma, row.bookVersionId, candidate, spec);
     return worldStepUsd(
       calls.page,
       calls.review,

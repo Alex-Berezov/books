@@ -875,7 +875,7 @@ export class WorldWriteHandler {
       const seo = await worldStepKeywords(
         this.prisma,
         row.bookVersionId,
-        candidate.key,
+        candidate,
         regen?.spec ?? null,
       );
       const make = (top: number | null) =>
@@ -1140,12 +1140,7 @@ export class WorldWriteHandler {
     if (entry.mentions.chapters.length === 0) return fail(spec.refusals.notFound);
     const index = chapterIndexOf(context);
     // Ключи SEO сущности (`F09-5`): раздел `world_entity` по ключу кандидата; ТЗ картинки - без них.
-    const seo = await worldStepKeywords(
-      this.prisma,
-      row.bookVersionId,
-      entry.key,
-      regen?.spec ?? null,
-    );
+    const seo = await worldStepKeywords(this.prisma, row.bookVersionId, entry, regen?.spec ?? null);
     const fits = <I>(input: WorldStepInput<I>) => worldInputFits(this.llm, input);
     const input = await fittingInput(
       entry.mentions.chapters.length,
