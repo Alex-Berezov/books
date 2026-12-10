@@ -284,7 +284,7 @@ export class BookService {
   и `PaginationInfoDto` объявляются в `@ApiExtraModels` контроллера.
   Публичные списки — та же форма (`LEGACY-378`, 23.09.2026); бесконечный список кладёт
   `hasNext` внутрь `pagination` через `paginatedWithNext()`.
-  ⚠️ Исключение — два списка аудиоглав (`GET /versions/:id/audio-chapters`, `GET /admin/versions/:id/audio-chapters`): плоская `{items,total,page,limit,totalPages}` (`PagedAudioChaptersDto`), в перечень `LEGACY-378` не входили.
+  ⚠️ Исключение — два списка аудиоглав (`GET /versions/:id/audio-chapters`, `GET /admin/versions/:id/audio-chapters`): плоская `{items,total,page,limit,totalPages}` (`PagedAudioChaptersDto`; публичный — `PagedPublicAudioChaptersDto` с той же обёрткой, элементы без `transcript`, `LEGACY-518`), в перечень `LEGACY-378` не входили.
 - **`$transaction`** для мульти-мутаций
 - **`Promise.all`** для параллельных независимых запросов
 - **Идемпотентность**: если существует — вернуть существующее

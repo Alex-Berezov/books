@@ -26,6 +26,7 @@ import {
 import { AudioChapterService } from './audio-chapter.service';
 import { AudioChapterResponseDto } from './dto/audio-chapter-response.dto';
 import { PagedAudioChaptersDto } from './dto/paged-audio-chapters.dto';
+import { PagedPublicAudioChaptersDto } from './dto/paged-public-audio-chapters.dto';
 import { CreateAudioChapterDto } from './dto/create-audio-chapter.dto';
 import { UpdateAudioChapterDto } from './dto/update-audio-chapter.dto';
 import { ReorderAudioChaptersDto } from './dto/reorder-audio-chapters.dto';
@@ -64,7 +65,7 @@ export class AudioChapterController {
     required: false,
     schema: { type: 'integer', minimum: 1, maximum: 100 },
   })
-  @ApiOkResponse({ type: PagedAudioChaptersDto })
+  @ApiOkResponse({ type: PagedPublicAudioChaptersDto })
   list(
     @Param('bookVersionId') bookVersionId: string,
     @Query() pagination?: PaginationDto,

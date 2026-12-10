@@ -7,6 +7,8 @@ import { AudioChapterResponseDto } from './audio-chapter-response.dto';
  * берётся из `AudioChapterService.listInternal`: `{items,total,page,limit,totalPages}`,
  * не унифицируется с формой других модулей (`{data,meta}` у tags/categories,
  * `{items,total,page,limit}` без `totalPages` у users).
+ * Публичный список отдаёт ту же обёртку с элементами без `transcript` —
+ * `PagedPublicAudioChaptersDto` (`LEGACY-518`).
  */
 export class PagedAudioChaptersDto {
   @ApiProperty({ type: AudioChapterResponseDto, isArray: true })

@@ -203,7 +203,7 @@ Swagger отдаётся по `/docs-json`, не по `/api/docs-json`.
 - **Форма списочного ответа одна** (`LEGACY-177` за логином 13.09.2026,
   `LEGACY-378`/`379` на публичном контуре 23.09.2026): `{items, pagination:{page,limit,total,totalPages}}`,
   собирается хелпером `paginated()` из `src/shared/dto/paginated-response.dto.ts`; бесконечные
-  списки кладут `hasNext` внутрь `pagination` (`paginatedWithNext()`). Исключение — два списка аудиоглав (`GET /versions/:id/audio-chapters`, `GET /admin/versions/:id/audio-chapters`): плоская `{items,total,page,limit,totalPages}` (`PagedAudioChaptersDto`), в перечень `LEGACY-378` не входили.
+  списки кладут `hasNext` внутрь `pagination` (`paginatedWithNext()`). Исключение — два списка аудиоглав (`GET /versions/:id/audio-chapters`, `GET /admin/versions/:id/audio-chapters`): плоская `{items,total,page,limit,totalPages}` (`PagedAudioChaptersDto`; публичный — `PagedPublicAudioChaptersDto` с той же обёрткой, элементы без `transcript`, `LEGACY-518`), в перечень `LEGACY-378` не входили.
   ⚠️ Смена формы публичного
   списка - ломающая правка под edge-кэшем Cloudflare: выкат парный с фронтом и сбросом кэша
   владельцем (решение арбитра по `W7` в `books-app-docs/ai-context/decisions-log.md`, для `W9`

@@ -93,7 +93,13 @@ describe('AudioChapters e2e', () => {
     const created = await request(http())
       .post(`/versions/${versionId}/audio-chapters`)
       .set('Authorization', `Bearer ${adminAccess}`)
-      .send({ number: 1, title: 'Ch1', audioUrl: 'https://example.com/a/1.mp3', duration: 100 })
+      .send({
+        number: 1,
+        title: 'Ch1',
+        audioUrl: 'https://example.com/a/1.mp3',
+        duration: 100,
+        transcript: 'Full transcript of chapter one',
+      })
       .expect(201);
     const id = created.body.id as string;
 
@@ -112,6 +118,15 @@ describe('AudioChapters e2e', () => {
     expect(list1.body.page).toBe(1);
     expect(list1.body.limit).toBe(1);
     expect(list1.body.totalPages).toBeGreaterThanOrEqual(2);
+    // `LEGACY-518`: публичный список без расшифровки, админский — с ней.
+    expect(list1.body.items[0]).not.toHaveProperty('transcript');
+    expect(list1.body.items[0].title).toBe('Ch1');
+
+    const adminList = await request(http())
+      .get(`/admin/versions/${versionId}/audio-chapters?limit=1&page=1`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .expect(200);
+    expect(adminList.body.items[0].transcript).toBe('Full transcript of chapter one');
 
     const list2 = await request(http())
       .get(`/versions/${versionId}/audio-chapters?limit=1&page=2`)

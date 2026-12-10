@@ -1,4 +1,5 @@
 import { AudioChapterService } from './audio-chapter.service';
+import { PUBLIC_AUDIO_CHAPTER_SELECT } from '../../common/selects/public-audio-chapter.select';
 import { RightsContentHashService } from '../rights-intake/rights-content-hash.service';
 import {
   ClearanceLockFake,
@@ -215,7 +216,7 @@ describe('AudioChapterService update: expectedUpdatedAt', () => {
 describe('AudioChapterService totalPages', () => {
   const build = (total: number) => {
     const stub = {
-      bookVersion: { findUnique: jest.fn().mockResolvedValue({ id: 'v1' }) },
+      bookVersion: { findUnique: jest.fn().mockResolvedValue({ id: 'v1', status: 'published' }) },
       audioChapter: {
         findMany: jest.fn().mockReturnValue('findMany'),
         count: jest.fn().mockReturnValue('count'),
@@ -237,6 +238,43 @@ describe('AudioChapterService totalPages', () => {
     const res = await service.listAdmin('v1', 1, 50);
     expect(stub.$transaction).toHaveBeenCalledTimes(1);
     expect(res).toMatchObject({ total: 0, page: 1, limit: 50, totalPages: 1 });
+  });
+
+  /** `LEGACY-518`: публичный список без расшифровки, админский — полный. */
+  it('публичный список просит у базы без transcript, админский — целиком', async () => {
+    const { service, stub } = build(1);
+    await service.listPublic('v1', 1, 50);
+    expect(stub.audioChapter.findMany).toHaveBeenCalledTimes(1);
+    expect(stub.audioChapter.findMany).toHaveBeenCalledWith({
+      where: { bookVersionId: 'v1' },
+      orderBy: { number: 'asc' },
+      skip: 0,
+      take: 50,
+      select: PUBLIC_AUDIO_CHAPTER_SELECT,
+    });
+    expect(Object.keys(PUBLIC_AUDIO_CHAPTER_SELECT).sort()).toEqual([
+      'audioUrl',
+      'bookVersionId',
+      'createdAt',
+      'description',
+      'duration',
+      'id',
+      'mediaId',
+      'number',
+      'title',
+      'updatedAt',
+    ]);
+
+    stub.audioChapter.findMany.mockClear();
+    await service.listAdmin('v1', 1, 50);
+    expect(stub.audioChapter.findMany).toHaveBeenCalledTimes(1);
+    expect(stub.audioChapter.findMany).toHaveBeenCalledWith({
+      where: { bookVersionId: 'v1' },
+      orderBy: { number: 'asc' },
+      skip: 0,
+      take: 50,
+      select: undefined,
+    });
   });
 
   it('непустой список считает страницы по limit', async () => {

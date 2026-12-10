@@ -14,6 +14,7 @@ import { Prisma, AdminAuditAction, AdminAuditTargetType } from '@prisma/client';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
 import { GeoBlockScope } from '../geo-block/dto/geo-block.dto';
 import { assertRowAsExpected } from '../../shared/dto/expected-row.util';
+import { PUBLIC_AUDIO_CHAPTER_SELECT } from '../../common/selects/public-audio-chapter.select';
 
 const AUDIO_CHAPTER_CHANGED = 'The audio chapter was changed after it was opened';
 
@@ -93,7 +94,8 @@ export class AudioChapterService {
       countryCode,
       scope: GeoBlockScope.AUDIO,
     });
-    return this.listInternal(bookVersionId, page, limit);
+    // `LEGACY-518`: расшифровка главы плееру и миру книги не нужна, а вес ответа растёт с длиной книги.
+    return this.listInternal(bookVersionId, page, limit, PUBLIC_AUDIO_CHAPTER_SELECT);
   }
 
   async listAdmin(
@@ -109,6 +111,7 @@ export class AudioChapterService {
     bookVersionId: string,
     page: number,
     limit: number,
+    select?: Prisma.AudioChapterSelect,
   ): Promise<PaginatedAudioChapters<unknown>> {
     const { page: p, limit: l } = this.normalizePage(page, limit);
     const skip = (p - 1) * l;
@@ -118,6 +121,7 @@ export class AudioChapterService {
         orderBy: { number: 'asc' },
         skip,
         take: l,
+        select,
       }),
       this.prisma.audioChapter.count({ where: { bookVersionId } }),
     ]);

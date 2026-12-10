@@ -3,7 +3,8 @@ import { ApiProperty } from '@nestjs/swagger';
 /**
  * Полная форма аудиоглавы, как её возвращает `AudioChapterService` — методы сервиса
  * читают `prisma.audioChapter` без `select`, то есть отдают все колонки модели
- * `AudioChapter` (`prisma/schema.prisma`).
+ * `AudioChapter` (`prisma/schema.prisma`). Исключение — публичный список: он идёт
+ * без `transcript` (`PublicAudioChapterResponseDto`, `LEGACY-518`).
  */
 export class AudioChapterResponseDto {
   @ApiProperty({ type: String })

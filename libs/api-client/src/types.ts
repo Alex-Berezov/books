@@ -11807,6 +11807,17 @@ export interface components {
       items: components['schemas']['BookCardDto'][];
       pagination: components['schemas']['PaginationInfoDto'];
     };
+    PagedPublicAudioChaptersDto: {
+      items: components['schemas']['PublicAudioChapterResponseDto'][];
+      /** @example 50 */
+      limit: number;
+      /** @example 1 */
+      page: number;
+      /** @example 42 */
+      total: number;
+      /** @example 1 */
+      totalPages: number;
+    };
     PaginationInfoDto: {
       /** @description Applied page size */
       limit: number;
@@ -11951,6 +11962,20 @@ export interface components {
     ProbeResponseDto: {
       /** @description Всегда `true`: задача поставлена в очередь */
       ok: boolean;
+    };
+    PublicAudioChapterResponseDto: {
+      audioUrl: string;
+      bookVersionId: string;
+      /** Format: date-time */
+      createdAt: string;
+      description: string | null;
+      duration: number;
+      id: string;
+      mediaId: string | null;
+      number: number;
+      title: string;
+      /** Format: date-time */
+      updatedAt: string;
     };
     PublicAuthorAdaptationDto: {
       basedOn?: string;
@@ -27804,7 +27829,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['PagedAudioChaptersDto'];
+          'application/json': components['schemas']['PagedPublicAudioChaptersDto'];
         };
       };
     };

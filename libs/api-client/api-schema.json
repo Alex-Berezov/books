@@ -18223,6 +18223,40 @@
         ],
         "type": "object"
       },
+      "PagedPublicAudioChaptersDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAudioChapterResponseDto"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "example": 50,
+            "type": "number"
+          },
+          "page": {
+            "example": 1,
+            "type": "number"
+          },
+          "total": {
+            "example": 42,
+            "type": "number"
+          },
+          "totalPages": {
+            "example": 1,
+            "type": "number"
+          }
+        },
+        "required": [
+          "total",
+          "page",
+          "limit",
+          "totalPages",
+          "items"
+        ],
+        "type": "object"
+      },
       "PaginationInfoDto": {
         "properties": {
           "limit": {
@@ -18679,6 +18713,57 @@
         },
         "required": [
           "ok"
+        ],
+        "type": "object"
+      },
+      "PublicAudioChapterResponseDto": {
+        "properties": {
+          "audioUrl": {
+            "type": "string"
+          },
+          "bookVersionId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mediaId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "number": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bookVersionId",
+          "number",
+          "title",
+          "audioUrl",
+          "duration",
+          "description",
+          "mediaId",
+          "createdAt",
+          "updatedAt"
         ],
         "type": "object"
       },
@@ -54377,7 +54462,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PagedAudioChaptersDto"
+                  "$ref": "#/components/schemas/PagedPublicAudioChaptersDto"
                 }
               }
             },
