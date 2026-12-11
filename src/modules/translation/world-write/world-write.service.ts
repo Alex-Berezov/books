@@ -95,7 +95,7 @@ import {
   worldPipelineUsd,
   worldStepUsd,
 } from './world-write.steps';
-import { worldSeoUpper, worldStepKeywords } from './world-write.seo';
+import { runKeywordEntities, worldSeoUpper, worldStepKeywords } from './world-write.seo';
 import { placeStepsUpperBound } from './world-write.places';
 import { dossierStepsUpperBound } from './world-write.dossier-entities';
 
@@ -459,7 +459,13 @@ export class WorldWriteService {
       const context = await this.handler.contextOf(row, dossier.data);
       const book = pageBook(context, entry, null);
       // Ключи SEO сущности (`F09-5`) - как у шага перегенерации: ТЗ картинки без блока ключей.
-      const seo = await worldStepKeywords(this.prisma, row.bookVersionId, entry, spec);
+      const seo = await worldStepKeywords(
+        this.prisma,
+        row.bookVersionId,
+        entry,
+        spec,
+        runKeywordEntities(data),
+      );
       return type === 'place'
         ? worldStepUsd(
             calls.page,
@@ -485,7 +491,13 @@ export class WorldWriteService {
         calls.page.maxTokens,
       );
     }
-    const seo = await worldStepKeywords(this.prisma, row.bookVersionId, candidate, spec);
+    const seo = await worldStepKeywords(
+      this.prisma,
+      row.bookVersionId,
+      candidate,
+      spec,
+      runKeywordEntities(data),
+    );
     return worldStepUsd(
       calls.page,
       calls.review,

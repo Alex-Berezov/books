@@ -53,6 +53,9 @@ export function isSignificantSeoWord(word: string, functionWords: ReadonlySet<st
   return word.length >= 3 && !functionWords.has(word);
 }
 
+/** Слово короче трёх букв и только из букв (`в`, `и`, `of`): служебное, даже если словарь его не знает; число — нет. */
+export const isShortSeoWord = (word: string): boolean => word.length < 3 && /^\p{L}+$/u.test(word);
+
 /** Название, альтернативные названия и автор версии — нормализованные (`normalizeSeoPhrase`). */
 export interface SeoBookNames {
   title: string;

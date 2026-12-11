@@ -174,7 +174,7 @@ import {
   WorldPairMembers,
   WorldStepInput,
 } from './world-write.steps';
-import { worldStepKeywords } from './world-write.seo';
+import { runKeywordEntities, worldStepKeywords } from './world-write.seo';
 import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { ChosenCandidates, choosePairs } from './world-write.pairs';
 import { placesToChoose } from './world-write.places';
@@ -497,6 +497,7 @@ const PAGE_REFUSALS: Record<WorldListType, { taken: string; notFound: string }> 
 /** Контекст шага хода - общий у шагов, которым нужен цикл качества. */
 interface WorldStepRun {
   row: ContentDraft;
+  data: WorldWriteData;
   gate: WorldGate;
   step: number;
   context: WorldContext;
@@ -819,7 +820,7 @@ export class WorldWriteHandler {
     }
 
     // Места, предметы, понятия и события - один шаг страницы со своим входом и итогом (R1).
-    const run = { row, gate, step, context, pending, ctx, regen };
+    const run = { row, data, gate, step, context, pending, ctx, regen };
     if (kind === 'place') {
       return this.runPageStep(run, {
         kind,
@@ -877,6 +878,7 @@ export class WorldWriteHandler {
         row.bookVersionId,
         candidate,
         regen?.spec ?? null,
+        runKeywordEntities(data),
       );
       const make = (top: number | null) =>
         pageInput(
@@ -1140,7 +1142,13 @@ export class WorldWriteHandler {
     if (entry.mentions.chapters.length === 0) return fail(spec.refusals.notFound);
     const index = chapterIndexOf(context);
     // Ключи SEO сущности (`F09-5`): раздел `world_entity` по ключу кандидата; ТЗ картинки - без них.
-    const seo = await worldStepKeywords(this.prisma, row.bookVersionId, entry, regen?.spec ?? null);
+    const seo = await worldStepKeywords(
+      this.prisma,
+      row.bookVersionId,
+      entry,
+      regen?.spec ?? null,
+      runKeywordEntities(run.data),
+    );
     const fits = <I>(input: WorldStepInput<I>) => worldInputFits(this.llm, input);
     const input = await fittingInput(
       entry.mentions.chapters.length,

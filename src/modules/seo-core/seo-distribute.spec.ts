@@ -840,6 +840,182 @@ describe('F09-3: rule 7 only with the title, hidden entities, the model verdict'
   });
 });
 
+// Калибровка по выгрузке «Портрета Дориана Грея» (решение `F09 | F09-9` 11.12.2026).
+describe('F09-9: calibration by the Dorian Gray export', () => {
+  const dorian = ctx('en', {
+    title: 'The Picture of Dorian Gray',
+    altTitles: ['Dorian Gray', 'The Portrait of Dorian Gray'],
+    author: 'Oscar Wilde',
+    entities: [{ id: 'sibyl', forms: ['Sibyl Vane', 'Sibyl'] }],
+  });
+  const en = (phrase: string) => placeSeoPhrase(normalizeSeoPhrase(phrase), null, dorian);
+
+  it.each([
+    ['lord henry character analysis', true],
+    ['basil hallward character analysis', true],
+    ['dorian gray character analysis', false],
+    ['character analysis of the picture of dorian gray', false],
+    ['the picture of dorian gray novel character analysis', false],
+  ])('«%s» is the world section, no page: %s', (phrase, noPage) => {
+    expect(en(phrase)).toMatchObject({ target: 'world', intent: 'character', noPage });
+  });
+
+  it('the character study keeps the entity, the theme, the summary and the plain analysis', () => {
+    expect(en('sibyl vane character analysis')).toMatchObject({
+      target: 'world_entity',
+      worldEntityId: 'sibyl',
+    });
+    expect(en('dorian gray themes and character analysis').target).toBe('analysis');
+    expect(en('dorian gray summary and character analysis').target).toBe('summary');
+    expect(en('dorian gray theme of appearance versus reality').target).toBe('analysis');
+    expect(en('the picture of dorian gray analysis').target).toBe('analysis');
+  });
+
+  it('the Russian study marker: a hero without an entity has no page', () => {
+    const ru = ctx('ru', {
+      title: 'Портрет Дориана Грея',
+      author: 'Оскар Уайльд',
+      entities: [],
+    });
+    const at = (phrase: string) => placeSeoPhrase(normalizeSeoPhrase(phrase), null, ru);
+    expect(at('бэзил холлуорд характеристика')).toMatchObject({ target: 'world', noPage: true });
+    expect(at('портрет дориана грея характеристика')).toMatchObject({
+      target: 'world',
+      noPage: false,
+    });
+  });
+
+  it('the model names the page of the studied hero; other sections do not take the phrase', () => {
+    const ru = ctx('ru', {
+      title: 'Портрет Дориана Грея',
+      author: 'Оскар Уайльд',
+      entities: [{ id: 'henry', forms: ['Лорд Генри'] }],
+    });
+    const [page, noPage, list, analysis, none] = distributeSeoCore(
+      [
+        { target: 'world_entity' as const, worldEntityId: 'henry' },
+        { target: 'world' as const, noPage: true, heroWithoutKey: true },
+        { target: 'world' as const },
+        { target: 'analysis' as const, intent: 'meaning' as const },
+        { target: null },
+      ].map((model) => ({
+        normalized: 'характеристика лорда генри',
+        volume: null,
+        tier: null,
+        model: {
+          excludeReason: null,
+          intent: null,
+          worldEntityId: null,
+          noPage: false,
+          ...model,
+        },
+        gscHint: { target: 'analysis' as const, worldEntityId: null },
+      })),
+      ru,
+    );
+    expect(page).toMatchObject({ target: 'world_entity', worldEntityId: 'henry' });
+    expect(noPage).toMatchObject({ target: 'world', noPage: true });
+    expect(list).toMatchObject({ target: 'world', noPage: false });
+    expect(analysis).toMatchObject({ target: 'world', noPage: true, intent: 'meaning' });
+    expect(none).toMatchObject({ target: 'world', noPage: true });
+  });
+
+  it('a study marker counts for the hero of the title', () => {
+    const own = ctx('en', {
+      title: 'The Picture of Dorian Gray',
+      author: 'Oscar Wilde',
+      entities: [{ id: 'dorian', forms: ['Dorian Gray'] }],
+    });
+    for (const phrase of ['dorian gray characterization', 'dorian gray character study']) {
+      expect(placeSeoPhrase(phrase, null, own)).toMatchObject({ worldEntityId: 'dorian' });
+    }
+  });
+
+  it.each([
+    'what do critics say about dorian gray',
+    'what is the yellow book about in dorian gray',
+    'how long does it take to read the picture of dorian gray',
+    "what's the best edition of the book dorian gray",
+    'what book influences dorian gray',
+    'what does the yellow book symbolize in dorian gray',
+    'the picture of dorian gray what do reviews say',
+  ])('a question with a meta word is a question, not the description: «%s»', (phrase) => {
+    expect(en(phrase)).toMatchObject({ target: 'main_faq', intent: 'question' });
+  });
+
+  it.each([
+    ['what is dorian gray about', 'main_meta'],
+    ['where to read the picture of dorian gray online', 'main_meta'],
+    ['the picture of dorian gray book', 'main_meta'],
+    ['what dorian gray', 'main_faq'],
+    ["what's dorian gray about", 'main_meta'],
+    ['what is the book dorian gray about', 'main_meta'],
+  ])('«%s» goes to %s', (phrase, target) => {
+    expect(en(phrase).target).toBe(target);
+  });
+
+  it('a title that starts with a question word is not a question', () => {
+    const maisie = ctx('en', { title: 'What Maisie Knew', author: 'Henry James', entities: [] });
+    expect(placeSeoPhrase('what maisie knew book', null, maisie).target).toBe('main_meta');
+    expect(placeSeoPhrase('what maisie book', null, maisie).target).toBe('main_description');
+    // Полное название вырезано — его вопросительное слово вопросу не мешает.
+    const chto = ctx('ru', { title: 'Что делать?', author: 'Николай Чернышевский', entities: [] });
+    expect(placeSeoPhrase('что за книга что делать', null, chto).target).toBe('main_faq');
+    // Артикль названия — не помеха вопросу: с полным названием и без него.
+    const retrato = ctx('pt', {
+      title: 'O Retrato de Dorian Gray',
+      author: 'Oscar Wilde',
+      entities: [],
+    });
+    for (const phrase of [
+      'o que é o livro o retrato de dorian gray',
+      'o que é o livro retrato dorian gray',
+    ]) {
+      expect(placeSeoPhrase(normalizeSeoPhrase(phrase), null, retrato).target).toBe('main_faq');
+    }
+  });
+
+  it.each([
+    ['ru', 'какого жанра книга портрет', 'лорд генри характеристика'],
+    ['es', 'qué libro es portrait', 'lord henry análisis del personaje'],
+    ['fr', "qu'est ce que le livre portrait", 'lord henry analyse du personnage'],
+    ['pt', 'o que é o livro portrait', 'lord henry análise do personagem'],
+  ] as const)('%s: a question is FAQ, a character study is the world', (lang, question, study) => {
+    const book = ctx(lang, {
+      title: lang === 'ru' ? 'Портрет' : 'Portrait',
+      author: 'X Y',
+      entities: [],
+    });
+    expect(placeSeoPhrase(normalizeSeoPhrase(question), null, book).target).toBe('main_faq');
+    expect(placeSeoPhrase(normalizeSeoPhrase(study), null, book)).toMatchObject({
+      target: 'world',
+      noPage: true,
+    });
+  });
+
+  it('neither the model nor the GSC hint puts such a question into the description', () => {
+    const verdict = (target: 'main_description' | 'analysis' | null) => ({
+      excludeReason: null,
+      target,
+      intent: null,
+      worldEntityId: null,
+      noPage: false,
+    });
+    const row = { normalized: 'what book influences dorian gray', volume: null, tier: null };
+    const hint = { target: 'main_description' as const, worldEntityId: null };
+    const targets = distributeSeoCore(
+      [
+        { ...row, model: verdict('main_description') },
+        { ...row, model: verdict('analysis') },
+        { ...row, model: verdict(null), gscHint: hint },
+        { ...row, gscHint: { target: 'summary' as const, worldEntityId: null } },
+      ],
+      dorian,
+    ).map((p) => p.target);
+    expect(targets).toEqual(['main_faq', 'analysis', 'main_faq', 'summary']);
+  });
+});
+
 describe('F09-4: the GSC hint and the measured rule', () => {
   const c = ctx('ru', OBLOMOV);
   const verdict = (target: SeoTarget | null) => ({

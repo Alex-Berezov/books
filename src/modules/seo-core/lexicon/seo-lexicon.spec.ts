@@ -67,6 +67,9 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
       lexicon.piracy,
       lexicon.character,
       lexicon.worldList,
+      lexicon.characterStudy,
+      lexicon.questionStart,
+      lexicon.whereStart,
       lexicon.summary,
       lexicon.analysis,
       lexicon.analysisIntent,
@@ -78,6 +81,7 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
       lexicon.reviews,
       lexicon.functionWords,
     ].flat();
+    expect(lexicon.questionStart).toEqual(expect.arrayContaining([...lexicon.whereStart]));
     for (const marker of markers) {
       expect(normalizeSeoPhrase(marker.replace(/\*/g, ''))).toBe(marker.replace(/\*/g, ''));
     }
@@ -89,6 +93,7 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
     const lists = {
       character: lexicon.character,
       worldList: lexicon.worldList,
+      characterStudy: lexicon.characterStudy,
       summary: lexicon.summary,
       analysis: lexicon.analysis,
       quote: lexicon.quote,

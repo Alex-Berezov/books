@@ -15,6 +15,7 @@ import {
   SEO_EXPAND_MAX,
 } from './seo-core-write.constants';
 import {
+  KEYLESS_THING_RULE,
   MINOR_CHARACTER_RULE,
   SEO_MODEL_TARGETS,
   seoClassifyRequest,
@@ -82,6 +83,8 @@ describe('seo-core-write stages and prompts (F09-3)', () => {
     expect(system).toContain('Russian (language code "ru")');
     expect(system).toContain('No piracy: no "download"');
     expect(system).toContain('Do not repeat the queries of the SEEDS block.');
+    // F09-9, калибровка: обрубки («относится ли к») не предлагаются.
+    expect(system).toContain('never a phrase cut off in the middle');
     expect(user).toContain('title: Обломов\nother titles: Сон Обломова\nauthor: Иван Гончаров');
     expect(user).toContain('first published: 1859');
     expect(user).toContain('Штольц: штольц, андрей штольц');
@@ -105,7 +108,7 @@ describe('seo-core-write stages and prompts (F09-3)', () => {
     for (const target of SEO_MODEL_TARGETS) expect(system).toContain(`"${target}"`);
     expect(system).not.toContain('main_meta');
     expect(system).toContain(`exclude: "${SEO_EXCLUDE_FOREIGN_WORK}"`);
-    expect(system).toContain(`"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless`);
+    expect(system).toContain(`"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless, cut off`);
     expect(system).toContain(
       'intent: "read", "plot", "meaning", "character", "quote", "question" or "find"',
     );
@@ -124,7 +127,9 @@ describe('seo-core-write stages and prompts (F09-3)', () => {
     expect(MINOR_CHARACTER_RULE).toContain('a relative, bride, servant or subordinate');
     expect(MINOR_CHARACTER_RULE).toContain('named only by a post or title');
     // Правило стоит в описании поля entity, сразу после него — модель читает их вместе.
-    expect(system).toContain(`"" for every other target. ${MINOR_CHARACTER_RULE}intent:`);
+    expect(system).toContain(
+      `"" for every other target. ${MINOR_CHARACTER_RULE}${KEYLESS_THING_RULE}intent:`,
+    );
   });
 
   // Решение `F09 | F09-4 круг 5 X1 уточнение`: без подсказок GSC запрос разметки — байт-в-байт эталон (F09-3 + правило второстепенного героя F09-5).

@@ -510,6 +510,7 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     const noPage = [
       { id: 'w1', phrase: 'garret', normalized: 'garret', volume: 30, tier: null },
       { id: 'w2', phrase: 'anna', normalized: 'anna', volume: 20, tier: null },
+      { id: 'w4', phrase: 'loft', normalized: 'loft', volume: 5, tier: null },
       { id: 'w3', phrase: 'garret door', normalized: 'garret door', volume: 10, tier: null },
     ];
     const findMany = jest
@@ -517,11 +518,17 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
       .mockImplementation(({ where }: { where: { target: string } }) =>
         Promise.resolve(where.target === 'world' ? noPage : []),
       );
-    const version = { language: 'en', title: 'B', alternativeTitles: null, author: 'A' };
+    // «loft» — форма и места, и героя хода (ключ раньше): строка только герою (F1).
+    const version = {
+      language: 'en',
+      title: 'B',
+      alternativeTitles: null,
+      author: 'A',
+      worldEntities: [],
+    };
     const prisma = {
       seoKeyword: { findMany },
       bookVersion: { findUnique: jest.fn().mockResolvedValue(version) },
-      bookWorldEntity: { findUnique: jest.fn().mockResolvedValue(null) },
     };
     const handler = worldWriteHandler({ llm, prisma });
     const inner = handler as unknown as {
@@ -534,7 +541,11 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
       { kind: 'run', operationId: 'op1' },
       3,
       context(),
-      data,
+      {
+        ...data,
+        candidates: [{ ...anna, aliases: ['loft'] }],
+        places: [{ ...garret, aliases: ['garret', 'loft'] }],
+      },
       null,
       {},
       null,
@@ -545,12 +556,28 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     const sent = JSON.stringify(input.author(null).messages);
     expect(sent).toContain('- garret');
     expect(sent).not.toContain('- anna');
+    expect(sent).not.toContain('- loft');
     expect(sent).not.toContain('garret door');
-    expect(prisma.bookWorldEntity.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { bookVersionId_key: { bookVersionId: 'v1', key: 'garret' } },
-      }),
+    // Шаг героя: те же соперники — строка «garret» остаётся месту, хотя это и форма героя.
+    inner.loop.mockClear();
+    await inner.produceStep(
+      { id: 'd1', bookVersionId: 'v1' },
+      { kind: 'run', operationId: 'op1' },
+      1,
+      context(),
+      {
+        ...data,
+        candidates: [{ ...anna, aliases: ['garret'] }],
+        places: [{ ...garret, key: 'aaa-garret' }],
+      },
+      null,
+      {},
+      null,
     );
+    const hero = inner.loop.mock.calls[0][2] as { author: (redo: null) => { messages: unknown } };
+    const heroSent = JSON.stringify(hero.author(null).messages);
+    expect(heroSent).toContain('- anna');
+    expect(heroSent).not.toContain('- garret');
   });
 
   // F09-5 круг 2: ТЗ картинки - служебное поле, не текст страницы: ключам в нём не место.

@@ -26,6 +26,7 @@ export const SEO_LEXICON_EN: SeoLexicon = {
   character: ['character analysis', 'character', 'who is', 'personality', 'appearance'],
   // `cast` снят (F09-3): «cast» — актёры экранизации, а не герои книги.
   worldList: ['characters', 'character list', 'main character', 'protagonist'],
+  characterStudy: ['character analysis', 'character study', 'characterization'],
   summary: ['summary', 'summaries', 'plot', 'synopsis', 'recap', 'chapter summary'],
   analysis: [
     'analysis',
@@ -55,6 +56,20 @@ export const SEO_LEXICON_EN: SeoLexicon = {
     'what happens',
     'what happened',
   ],
+  questionStart: [
+    'what',
+    "what's",
+    "who's",
+    'whom',
+    'which',
+    'why',
+    'how',
+    'who',
+    'whose',
+    'where',
+    'when',
+  ],
+  whereStart: ['where'],
   readOnline: ['read', 'read online'],
   book: ['book', 'novel'],
   about: ['about'],

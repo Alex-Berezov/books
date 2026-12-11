@@ -17,7 +17,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { parseJsonStringArray } from '../../shared/prisma/json-string-array.util';
 import { utcTimestamp } from '../../shared/prisma/utc-timestamp';
 import { bookCardSlug } from '../book/book-card';
-import { readerNameForms } from '../book-world/book-world-data';
 import type { AddSeoKeywordDto } from './dto/add-seo-keyword.dto';
 import type { BulkSeoKeywordsDto } from './dto/bulk-seo-keywords.dto';
 import type { UpdateSeoKeywordDto } from './dto/update-seo-keyword.dto';
@@ -28,7 +27,6 @@ import type {
   SeoCoreSectionResponseDto,
   SeoKeywordResponseDto,
 } from './dto/seo-core-response.dto';
-import { SEO_LEXICONS } from './lexicon';
 import { hasUsageTarget, seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
 import { SeoProvidersConfig, type SeoVolumeSource } from './providers/seo-providers.config';
 import { SEO_CORE_LIMITS, SEO_CORE_MAX_KEYWORDS, SEO_VOLUME_RECHECK_MS } from './seo-core.limits';
@@ -46,12 +44,15 @@ import {
   compareSeoRank,
 } from './seo-distribute';
 import { seoBookPath, type SeoGscHit } from './seo-gsc';
-import { cleanSeoPhrase, normalizeSeoPhrase, seoBookNames } from './seo-normalize';
+import { cleanSeoPhrase, normalizeSeoPhrase } from './seo-normalize';
+import {
+  compareSeoKey,
+  SEO_RULE_VERSION_SELECT,
+  seoNameForms,
+  seoRuleNames,
+} from './seo-rule-context';
 import { seedSeoCandidates, type SeoSeedCandidate } from './seo-seed';
 import { measuredTiers } from './seo-volume';
-
-/** Потолок сущностей мира версии в затравке и правиле 2. */
-const SEO_CORE_MAX_ENTITIES = 500;
 
 /** Разделы в порядке таблицы `product.md` §1 — порядок enum в схеме; новый раздел не потеряется. */
 export const SEO_TARGET_ORDER: readonly SeoTarget[] = Object.values(SeoTarget);
@@ -614,50 +615,30 @@ export class SeoCoreService {
     const version = await this.prisma.bookVersion.findUnique({
       where: { id: versionId },
       select: {
-        language: true,
-        title: true,
-        alternativeTitles: true,
-        author: true,
+        ...SEO_RULE_VERSION_SELECT,
         type: true,
         firstPublishedYear: true,
         slug: true,
         book: { select: { slug: true } },
         chapters: { select: { id: true }, take: 1 },
-        worldEntities: {
-          select: {
-            id: true,
-            type: true,
-            key: true,
-            name: true,
-            aliases: true,
-            aliasExclusions: true,
-            isVisible: true,
-          },
-          orderBy: { key: 'asc' },
-          take: SEO_CORE_MAX_ENTITIES,
-        },
       },
     });
     if (!version) throw new NotFoundException('Book version not found');
     const altTitles = (parseJsonStringArray(version.alternativeTitles) ?? [])
       .map((alt) => alt.trim())
       .filter((alt) => normalizeSeoPhrase(alt) !== '');
-    const names = seoBookNames(version);
-    const entities = version.worldEntities.map((e) => ({
+    const entities = [...version.worldEntities].sort(compareSeoKey).map((e) => ({
       id: e.id,
       key: e.key,
       type: e.type,
       name: e.name,
       visible: e.isVisible,
-      forms: [...new Set(readerNameForms(e).map(normalizeSeoPhrase))].filter((f) => f !== ''),
+      forms: seoNameForms(e),
     }));
     const visible = entities.filter((e) => e.visible);
     const ctx: SeoDistributeContext = {
-      lexicon: SEO_LEXICONS[version.language],
-      // Один разбор названий с покрытием (`seoBookNames`, решение `F09 | F09-5 круг 6`).
-      title: names.title,
-      altTitles: names.altTitles,
-      author: names.author,
+      // Один разбор названий с покрытием (`seoRuleNames`, решение `F09 | F09-5 круг 6`).
+      ...seoRuleNames(version),
       hasReader: version.type === 'text' && version.chapters.length > 0,
       entities: visible.map(({ id, forms }) => ({ id, forms })),
       // Скрытая сущность — страницы нет: правило 2 к ней не привязывает (Q5).

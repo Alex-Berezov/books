@@ -1,8 +1,9 @@
 import { Prisma } from '@prisma/client';
 import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { SEO_KEYWORDS_LABEL } from '../../seo-core/prompt-keywords';
+import { SEO_RULE_VERSION_SELECT } from '../../seo-core/seo-rule-context';
 import { SEO_CORE_MAX_KEYWORDS } from '../../seo-core/seo-core.limits';
-import { worldEntityKeywords, worldSeoUpper } from './world-write.seo';
+import { runKeywordEntities, worldEntityKeywords, worldSeoUpper } from './world-write.seo';
 import {
   objectInput,
   pageInput,
@@ -156,7 +157,7 @@ describe('чтение ключей мира (F09-5)', () => {
   it('ключи страницы - раздел world_entity по ключу сущности', async () => {
     const reader = db([rows[0]]);
     const anna = { key: 'anna', name: 'Anna', aliases: [] };
-    await expect(worldEntityKeywords(reader as never, 'v1', anna)).resolves.toEqual({
+    await expect(worldEntityKeywords(reader as never, 'v1', anna, [])).resolves.toEqual({
       primary: ['anna'],
       secondary: [],
     });
@@ -206,7 +207,17 @@ describe('ключи свежего перевода по формам имен�
     row('w9', 'курц heart of darkness', 60),
     row('w10', 'курц 18', 65),
   ];
-  const reader = (own: unknown[], world: unknown[], stored: unknown = null) => ({
+  const entity = (key: string, name: string, extra: object = {}) => ({
+    id: key,
+    key,
+    type: 'character',
+    name,
+    aliases: [],
+    aliasExclusions: null,
+    isVisible: true,
+    ...extra,
+  });
+  const reader = (own: unknown[], world: unknown[], stored: unknown[] = []) => ({
     seoKeyword: {
       findMany: jest
         .fn()
@@ -214,14 +225,13 @@ describe('ключи свежего перевода по формам имен�
           Promise.resolve(where.target === 'world_entity' ? own : world),
         ),
     },
-    bookVersion: { findUnique: jest.fn().mockResolvedValue(version) },
-    bookWorldEntity: { findUnique: jest.fn().mockResolvedValue(stored) },
+    bookVersion: { findUnique: jest.fn().mockResolvedValue({ ...version, worldEntities: stored }) },
   });
 
   // Альтернативное название своей версии — не «сверх имени», название чужой версии — сверх (ревью круг 2).
   it('строк сущности нет — голые строки «нет страницы» по правилу 2, по частоте', async () => {
     const db = reader([], noPage);
-    await expect(worldEntityKeywords(db as never, 'v1', kurtz)).resolves.toEqual({
+    await expect(worldEntityKeywords(db as never, 'v1', kurtz, [])).resolves.toEqual({
       primary: ['курц характеристика', 'курц сердце тьмы', 'кто такой курц', 'курц во мраке'],
       secondary: [],
     });
@@ -238,24 +248,17 @@ describe('ключи свежего перевода по формам имен�
     });
   });
 
-  it('строк «нет страницы» нет — версия и сущность не читаются', async () => {
+  it('строк «нет страницы» нет — версия не читается', async () => {
     const db = reader([], []);
-    await expect(worldEntityKeywords(db as never, 'v1', kurtz)).resolves.toBeNull();
+    await expect(worldEntityKeywords(db as never, 'v1', kurtz, [])).resolves.toBeNull();
     expect(db.bookVersion.findUnique).not.toHaveBeenCalled();
-    expect(db.bookWorldEntity.findUnique).not.toHaveBeenCalled();
   });
 
   it('форма, исключённая редактором у сохранённой сущности, не подбирает строк', async () => {
-    const stored = {
-      type: 'character',
-      name: 'Курц',
-      aliases: ['старик'],
-      aliasExclusions: ['старик'],
-      isVisible: true,
-    };
+    const stored = [entity('kurtz', 'Курц', { aliases: ['старик'], aliasExclusions: ['старик'] })];
     const db = reader([], [row('s1', 'старик', 10), row('s2', 'курц', 5)], stored);
     const old = { key: 'kurtz', name: 'Курц', aliases: ['старик'] };
-    await expect(worldEntityKeywords(db as never, 'v1', old)).resolves.toEqual({
+    await expect(worldEntityKeywords(db as never, 'v1', old, [])).resolves.toEqual({
       primary: ['курц'],
       secondary: [],
     });
@@ -263,46 +266,86 @@ describe('ключи свежего перевода по формам имен�
 
   // Ход не возвращает форму, снятую редактором из aliases (решение `F09 | F09-9` круг 3, F4).
   it('у сохранённой сущности — только её формы, как у сборки ядра; формы хода не добавляются', async () => {
-    const stored = {
-      type: 'character',
-      name: 'Курц',
-      aliases: [],
-      aliasExclusions: null,
-      isVisible: true,
-    };
+    const stored = [entity('kurtz', 'Курц')];
     const db = reader([], [row('s1', 'старик', 10), row('s2', 'курц', 5)], stored);
     const old = { key: 'kurtz', name: 'Старик', aliases: ['старик'] };
-    await expect(worldEntityKeywords(db as never, 'v1', old)).resolves.toEqual({
+    await expect(worldEntityKeywords(db as never, 'v1', old, [])).resolves.toEqual({
       primary: ['курц'],
       secondary: [],
     });
-    expect(db.bookWorldEntity.findUnique).toHaveBeenCalledTimes(1);
+    expect(db.bookVersion.findUnique).toHaveBeenCalledTimes(1);
+    expect(db.bookVersion.findUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: SEO_RULE_VERSION_SELECT,
+    });
   });
 
   it('скрытой сущности запасных ключей нет (Q5)', async () => {
-    const hidden = {
-      type: 'character',
-      name: 'Курц',
-      aliases: [],
-      aliasExclusions: null,
-      isVisible: false,
-    };
+    const hidden = [entity('kurtz', 'Курц', { isVisible: false })];
     await expect(
-      worldEntityKeywords(reader([], noPage, hidden) as never, 'v1', kurtz),
+      worldEntityKeywords(reader([], noPage, hidden) as never, 'v1', kurtz, []),
     ).resolves.toBeNull();
+  });
+
+  // Решение `F09 | F09-9` круг 3, F1: общая фамилия — одной сущности, как у правила 2 (первая по ключу).
+  describe('одна строка — одному победителю (F1, F2)', () => {
+    const brother = (key: string, name: string) => ({ key, name, aliases: ['Карамазов'] });
+    const alyosha = brother('alyosha', 'Алёша Карамазов');
+    const dmitri = brother('dmitri', 'Дмитрий Карамазов');
+    const rows = [row('s1', 'карамазов', 50), row('s2', 'дмитрий карамазов', 20)];
+    const phrases = async (
+      who: typeof alyosha,
+      stored: unknown[],
+      run: (typeof alyosha)[],
+    ): Promise<string[]> =>
+      (await worldEntityKeywords(reader([], rows, stored) as never, 'v1', who, run))?.primary ?? [];
+
+    it('соперники — сущности хода: общая форма не уходит обоим', async () => {
+      await expect(phrases(alyosha, [], [dmitri, alyosha])).resolves.toEqual(['карамазов']);
+      await expect(phrases(dmitri, [], [dmitri, alyosha])).resolves.toEqual(['дмитрий карамазов']);
+    });
+
+    it('соперник — сохранённая сущность версии', async () => {
+      const stored = [entity('alyosha', 'Алёша Карамазов', { aliases: ['Карамазов'] })];
+      await expect(phrases(dmitri, stored, [dmitri])).resolves.toEqual(['дмитрий карамазов']);
+    });
+
+    it('побеждает скрытая с той же формой — строка никому, даже первой по ключу', async () => {
+      const stored = [entity('ivan', 'Иван', { aliases: ['Карамазов'], isVisible: false })];
+      await expect(phrases(alyosha, stored, [alyosha, dmitri])).resolves.toEqual([]);
+      await expect(phrases(dmitri, stored, [alyosha, dmitri])).resolves.toEqual([
+        'дмитрий карамазов',
+      ]);
+    });
+
+    it('сущности хода — герои и списки всех видов', () => {
+      const of = (key: string, chapters = [1]) => ({ ...alyosha, key, mentions: { chapters } });
+      const data = {
+        candidates: [of('hero'), of('nowhere', [])],
+        places: [of('place')],
+        objects: [of('object')],
+        terms: [of('term')],
+        events: null,
+      };
+      expect(
+        runKeywordEntities(data as never)
+          .map((e) => e.key)
+          .sort(),
+      ).toEqual(['hero', 'object', 'place', 'term']);
+    });
   });
 
   it('свои строки сущности главнее; без совпадений по имени — null', async () => {
     const own = [{ id: 'k1', phrase: 'курц', volume: 5, tier: null }];
     const db = reader(own, noPage);
-    await expect(worldEntityKeywords(db as never, 'v1', kurtz)).resolves.toEqual({
+    await expect(worldEntityKeywords(db as never, 'v1', kurtz, [])).resolves.toEqual({
       primary: ['курц'],
       secondary: [],
     });
     expect(db.seoKeyword.findMany).toHaveBeenCalledTimes(1);
     const stranger = { key: 'nobody', name: 'Никто', aliases: [] };
     await expect(
-      worldEntityKeywords(reader([], noPage) as never, 'v1', stranger),
+      worldEntityKeywords(reader([], noPage) as never, 'v1', stranger, []),
     ).resolves.toBeNull();
   });
 

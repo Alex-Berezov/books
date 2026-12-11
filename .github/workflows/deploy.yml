@@ -953,9 +953,15 @@ jobs:
             fi
 
             # Create .env.prod from secrets
+            # F09-9: the DataForSEO pair lives in its own secrets, so that the owner never has to
+            # rewrite ENV_PROD. They stand last: on a repeated name the last line wins. An absent
+            # secret leaves an empty line and does not hide a value of ENV_PROD. Single quotes: compose
+            # expands `$` and cuts at ` #` in an unquoted value.
             echo "📝 Creating .env.prod from secrets..."
             cat > .env.prod << 'ENVEOF'
           ${{ secrets.ENV_PROD }}
+          ${{ secrets.DATAFORSEO_LOGIN && format('DATAFORSEO_LOGIN=''{0}''', secrets.DATAFORSEO_LOGIN) || '' }}
+          ${{ secrets.DATAFORSEO_PASSWORD && format('DATAFORSEO_PASSWORD=''{0}''', secrets.DATAFORSEO_PASSWORD) || '' }}
           ENVEOF
             chmod 600 .env.prod
             echo "✅ .env.prod created successfully"

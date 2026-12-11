@@ -23,6 +23,11 @@ export interface SeoLexicon {
   character: readonly string[];
   /** Правило 3: «герои / персонажи» без имени — общая страница мира. */
   worldList: readonly string[];
+  /**
+   * Правило 3: разбор героя («character analysis») — без сущности мира строка идёт в `World`, а не
+   * в `Analysis` по слову «analysis» внутри маркера (`F09-9`).
+   */
+  characterStudy: readonly string[];
   /** Правило 4: пересказ. */
   summary: readonly string[];
   /** Правило 5: разбор. Цитаты — подмножество с намерением `quote`. */
@@ -36,6 +41,10 @@ export interface SeoLexicon {
   quote: readonly string[];
   /** Правило 6: вопрос. */
   question: readonly string[];
+  /** Вопросительные слова: фраза с них не идёт в мету и описание по «книга» и «отзывы» (`F09-9`). */
+  questionStart: readonly string[];
+  /** Подмножество `questionStart`: «где читать <название> онлайн» — правило 7, а не вопрос. */
+  whereStart: readonly string[];
   /** Правило 7: «читать онлайн» (только при читалке, иначе `no_reader`), «книга», «о чём», «отзывы». */
   readOnline: readonly string[];
   book: readonly string[];

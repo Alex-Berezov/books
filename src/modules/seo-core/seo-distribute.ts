@@ -1,7 +1,7 @@
 import type { SeoIntent, SeoTarget, SeoVolumeTier } from '@prisma/client';
 import type { SeoLexicon } from './lexicon';
 import type { SeoGscHint } from './seo-gsc';
-import { seoWords } from './seo-normalize';
+import { isShortSeoWord, isSignificantSeoWord, seoWords } from './seo-normalize';
 
 /**
  * Распределение запроса по разделам правилами кода (F09-1, `product.md` §4; решения арбитра
@@ -13,7 +13,8 @@ import { seoWords } from './seo-normalize';
  * 2. имя сущности мира + маркер характеристики, или имя, которого нет в словах названия
  *    («Штольц», но не «Обломов» у романа «Обломов», п.7) → `world_entity`; сущность скрыта
  *    (`isVisible = false`) → `world` с пометкой «нет страницы» (решение `F09 | F09-3` Q5);
- * 3. «герои / персонажи» → `world`;
+ * 3. «герои / персонажи» → `world`; разбор героя («<герой> character analysis») без его сущности —
+ *    тоже `world`, с «нет страницы», если герой назван (`F09-9`, калибровка);
  * 4. пересказ → `summary`;
  * 5. разбор и цитаты → `analysis`;
  *    — «читать онлайн» без читалки → `excluded` (`no_reader`, п.8): после 2–5, чтобы
@@ -25,7 +26,8 @@ import { seoWords } from './seo-normalize';
  *    «отзывы» — кандидаты в `main_meta`, маркеры четырёх последних — только вместе с основным или
  *    альтернативным названием (решение `F09 | F09-3` Q4); пятёрку выбирает `distributeSeoCore`
  *    (п.4), остальные кандидаты — `main_description`;
- * 8. не попавшее ни под одно правило (в том числе «название + другое слово») → `main_description`
+ * 8. не попавшее ни под одно правило (в том числе «название + другое слово») → `main_description`,
+ *    вопрос с вопросительного слова («what book …») → `main_faq` (`F09-9`, калибровка)
  *    (`product.md` §4 правило 8, решение арбитра п.9); с ответом модели (`F09-3`) — раздел модели,
  *    кроме `main_meta` (решение `F09 | F09-3 круг 2` R3).
  *
@@ -208,6 +210,12 @@ function matchEntity(
 
 const FUNCTION_WORDS = new WeakMap<SeoLexicon, ReadonlySet<string>>();
 
+/** Маркеры запроса о герое: «характеристика», «кто такой» и разбор героя («character study»). */
+const heroMarkers = (lexicon: SeoLexicon): readonly string[] => [
+  ...lexicon.character,
+  ...lexicon.characterStudy,
+];
+
 /** Служебные слова словаря одним множеством на словарь. */
 function functionWordsOf(lexicon: SeoLexicon): ReadonlySet<string> {
   let set = FUNCTION_WORDS.get(lexicon);
@@ -217,9 +225,6 @@ function functionWordsOf(lexicon: SeoLexicon): ReadonlySet<string> {
   }
   return set;
 }
-
-/** Слово короче трёх букв и только из букв (`в`, `и`, `of`): служебное, даже если словарь его не знает. */
-const isShortWord = (word: string): boolean => word.length < 3 && /^\p{L}+$/u.test(word);
 
 /**
  * Слов сверх имени нет: после формы имени (все её вхождения) остались только маркеры
@@ -238,11 +243,11 @@ function isNameOnly(
     left = next;
     next = without(left, formWords);
   }
-  const markers = markerPositions(left, lexicon.character);
+  const markers = markerPositions(left, heroMarkers(lexicon));
   const functionWords = functionWordsOf(lexicon);
   return left.every(
     (word, i) =>
-      markers.has(i) || knownWords.has(word) || functionWords.has(word) || isShortWord(word),
+      markers.has(i) || knownWords.has(word) || functionWords.has(word) || isShortSeoWord(word),
   );
 }
 
@@ -259,24 +264,97 @@ function phraseParts(normalized: string, ctx: SeoNameOnlyContext) {
   const allTitles = [ctx.title, ...(ctx.altTitles ?? [])].map(seoWords);
   const titleWords = matchedTitleWords(words, allTitles) ?? allTitles[0];
   const rest = without(without(words, titleWords), authorWords);
-  const characterMarker = hasMarker(rest, ctx.lexicon.character);
+  const characterMarker = hasMarker(rest, heroMarkers(ctx.lexicon));
   const knownWords: ReadonlySet<string> = new Set([...allTitles.flat(), ...authorWords]);
   return { words, titleWords, authorWords, rest, characterMarker, knownWords };
 }
 
 /**
- * Строка «голая» относительно форм имени одной сущности — ровно правило 2 раскладки: форма
- * засчитывается по `matchEntity`, слова сверх неё — по `isNameOnly` (`F09-9` п.10, решение
- * `F09 | F09-9` круг 1). Форма не засчитана — `false`.
+ * Чья «голая» строка — сверка правила 2 раскладки: сущность выбирает `matchEntity` (самая длинная
+ * форма, при равной — первая по списку), слова сверх формы — `isNameOnly` (`F09-9` п.10, решения
+ * `F09 | F09-9` круг 1 и круг 3, F1). Формы не засчитаны или есть слова сверх имени — `null`.
  */
-export function seoNameOnlyFor(
+export function seoNameOnlyOwner(
   normalized: string,
-  forms: readonly string[],
+  entities: readonly SeoEntityForms[],
   ctx: SeoNameOnlyContext,
-): boolean {
+): string | null {
   const { words, characterMarker, knownWords } = phraseParts(normalized, ctx);
-  const match = matchEntity(words, knownWords, characterMarker, [{ id: '', forms }]);
-  return match !== null && isNameOnly(words, match.formWords, knownWords, ctx.lexicon);
+  const match = matchEntity(words, knownWords, characterMarker, entities);
+  return match !== null && isNameOnly(words, match.formWords, knownWords, ctx.lexicon)
+    ? match.id
+    : null;
+}
+
+/**
+ * «<герой> character analysis» без формы имени сущности (`F09-9`, калибровка по выгрузке): маркер
+ * разбора героя (`characterStudy`) ведёт строку в `World`, а не в `Analysis` по слову «analysis»
+ * внутри него. Правило — `fallback`: страницу героя и «нет страницы» называет модель, её `world` и
+ * `world_entity` главнее (`placeWithModel`). Без модели `noPage` — если названо ещё что-то, кроме
+ * книги и служебных слов. Рядом маркер темы или пересказа — не наш случай: `null`.
+ */
+function characterStudy(
+  rest: readonly string[],
+  knownWords: ReadonlySet<string>,
+  lexicon: SeoLexicon,
+): RulePlacement | null {
+  const study = markerPositions(rest, lexicon.characterStudy);
+  if (study.size === 0) return null;
+  const left = rest.filter((_, i) => !study.has(i));
+  if (hasMarker(left, lexicon.analysis) || hasMarker(left, lexicon.summary)) return null;
+  const functionWords = functionWordsOf(lexicon);
+  const hasHero = left.some(
+    (word, i) =>
+      isSignificantSeoWord(word, functionWords) &&
+      !knownWords.has(word) &&
+      !(i === 0 && startsWithAny(left, lexicon.questionStart)) &&
+      !hasMarker([word], lexicon.book) &&
+      !hasMarker([word], lexicon.character),
+  );
+  return placement('world', 'character', 'fallback', { noPage: hasHero });
+}
+
+const startsWithAny = (words: readonly string[], markers: readonly string[]): boolean =>
+  markers.some((marker) => {
+    const needle = seoWords(marker);
+    return indexOfSequence(words.slice(0, needle.length), needle) === 0;
+  });
+
+/** «what is (the book) <название> about»: кроме вопросительного слова, «about», «книги» и служебных — ничего. */
+function isAboutOnly(rest: readonly string[], lexicon: SeoLexicon): boolean {
+  if (!hasMarker(rest, lexicon.about)) return false;
+  const about = markerPositions(rest, lexicon.about);
+  const book = markerPositions(rest, lexicon.book);
+  const functionWords = functionWordsOf(lexicon);
+  return rest.every(
+    (word, i) =>
+      about.has(i) ||
+      book.has(i) ||
+      !isSignificantSeoWord(word, functionWords) ||
+      (i === 0 && startsWithAny(rest, lexicon.questionStart)),
+  );
+}
+
+/**
+ * Вопрос правила 8 (`F09-9`, калибровка): фраза после названия и автора начинается с вопросительного
+ * слова. Неполное название с него же («что делать» у «Что делать? Из рассказов…») — не вопрос; общее
+ * с названием слово маркера вопросу не мешает («o que é» у «O Retrato…»). «what is <название> about»
+ * и «где читать онлайн» остаются правилу 7.
+ */
+function isOpenQuestion(
+  rest: readonly string[],
+  knownWords: ReadonlySet<string>,
+  hasTitle: boolean,
+  lexicon: SeoLexicon,
+): boolean {
+  const starts = lexicon.questionStart.filter(
+    (marker) =>
+      startsWithAny(rest, [marker]) &&
+      (hasTitle || !seoWords(marker).every((word) => knownWords.has(word))),
+  );
+  if (starts.length === 0) return false;
+  if (hasTitle && isAboutOnly(rest, lexicon)) return false;
+  return !(hasMarker(rest, lexicon.readOnline) && startsWithAny(rest, lexicon.whereStart));
 }
 
 function placement(
@@ -328,6 +406,8 @@ function placeByRules(
     return placement('world', 'character', 'entity', { noPage: true });
   }
   if (hasMarker(rest, lexicon.worldList)) return placement('world', 'character', 'world');
+  const study = characterStudy(rest, knownWords, lexicon);
+  if (study !== null) return study;
   if (hasMarker(rest, lexicon.summary)) return placement('summary', 'plot', 'summary');
   if (hasMarker(rest, lexicon.analysis)) {
     return placement('analysis', hasMarker(rest, lexicon.quote) ? 'quote' : 'meaning', 'analysis');
@@ -348,6 +428,12 @@ function placeByRules(
   // ставит low почти всему хвосту и уводила бы в FAQ строки, которым модель назвала раздел.
   if (question || (measured && tier === 'low' && !titleOnly)) {
     return placement('main_faq', question ? 'question' : 'find', 'faq');
+  }
+
+  // Вопрос со словом «книга» или «отзывы» («what book influences dorian gray») — не мета и не описание:
+  // раздел называет модель, без неё — FAQ (`F09-9`, калибровка).
+  if (!titleOnly && isOpenQuestion(rest, knownWords, hasTitle, lexicon)) {
+    return placement('main_faq', 'question', 'fallback');
   }
 
   // Маркеры правила 7 — только вместе с названием (Q4): «читать онлайн» без названия — не мета
@@ -456,8 +542,14 @@ function placeWithModel(row: SeoDistributeInput, ctx: SeoDistributeContext): Rul
     return placement('world', model.intent ?? 'character', 'model', { noPage: true });
   }
   if (byRules.rule !== 'fallback') return byRules;
-  if (!model || model.target === null) {
-    const hint = row.gscHint;
+  // Разделы, куда строку правила 8 не уводят ни модель, ни подсказка GSC (`F09-9`, калибровка):
+  // вопрос — в описание, разбор героя — никуда, кроме мира.
+  const isAllowed = (target: SeoTarget): boolean =>
+    byRules.target === 'main_faq'
+      ? target !== 'main_description'
+      : byRules.target !== 'world' || target === 'world' || target === 'world_entity';
+  if (!model || model.target === null || !isAllowed(model.target)) {
+    const hint = row.gscHint && isAllowed(row.gscHint.target) ? row.gscHint : null;
     // Раздела модели нет — место по правилам (или подсказке GSC), намерение модели сохраняется
     // (ревью круг 5: после `target: null` у неизвестного раздела оно терялось).
     if (!hint || hint.target === byRules.target) {

@@ -19,7 +19,8 @@ export interface SeoSeedCandidate {
  * Онегина») затравка не пропускает: «образ Онегина» — запрос про героя, правило 2 с маркером
  * отдаёт его сущности. Повторы по `normalizeSeoPhrase` сводятся в первую фразу.
  *
- * Альтернативные названия (`BookVersion.alternativeTitles`) идут в те же шаблоны, что и основное.
+ * Альтернативные названия (`BookVersion.alternativeTitles`) идут в те же шаблоны, что и основное;
+ * отличное только э/е — одной фразой-названием.
  * Темы анализа — целые фразы, а не ключи: этот источник из `product.md` §3 п.1 приходит
  * с расширением моделью (`F09-3`).
  */
@@ -40,12 +41,18 @@ export function seedSeoCandidates(
     if (normalized !== '' && !out.has(normalized)) out.set(normalized, clean);
   };
   const titles = [title, ...altTitles];
+  // Написание через э/е («Дориан Грэй») — то же название: сама фраза в ядре остаётся, шаблоны
+  // по ней не размножаются (`F09-9`, калибровка). `ё` сводит `normalizeSeoPhrase`.
+  const spelling = (value: string): string => normalizeSeoPhrase(value).replace(/э/g, 'е');
+  const distinct = titles.filter(
+    (value, i) => titles.findIndex((other) => spelling(other) === spelling(value)) === i,
+  );
   for (const { pattern } of lexicon.seeds) {
     if (!pattern.includes('{n}')) {
-      for (const variant of titles) add(pattern, '', variant);
+      for (const variant of pattern === '{t}' ? titles : distinct) add(pattern, '', variant);
       continue;
     }
-    for (const variant of titles) {
+    for (const variant of distinct) {
       for (const entity of entities) add(pattern, entity.name, variant);
     }
   }

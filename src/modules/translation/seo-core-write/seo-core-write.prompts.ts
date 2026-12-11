@@ -61,7 +61,8 @@ export function seoExpandRequest(input: SeoExpandInput): ShapedRequest {
     'only. Cover the book as a whole (title, title with author, reviews, what it is about), the ' +
     'plot and chapters, the analysis (themes, meaning, symbols, quotes, essays), the characters ' +
     '(by the name forms given), and the questions readers ask (why, how does it end, how many ' +
-    'pages, when was it written). Use the themes of the analysis as material for queries, not as ' +
+    'pages, when was it written). Every query is a complete phrase that makes sense on its own - ' +
+    'never a phrase cut off in the middle ("is it related to", "can one call it"). Use the themes of the analysis as material for queries, not as ' +
     'queries word for word. Do not repeat the queries of the SEEDS block. No piracy: no "download", ' +
     'no file formats (fb2, epub, pdf, txt), no "torrent". No queries about other books with the ' +
     'same title, and no invented facts. ' +
@@ -154,6 +155,16 @@ export const MINOR_CHARACTER_RULE =
   'named only by a post or title - gets entity "", never the key of the main character they are ' +
   'linked to. ';
 
+/**
+ * Безымянный предмет, вещество или эпизод без ключа — не страница мира (`F09-9`, калибровка: «нож»,
+ * «шрам», «китайская ширма» уходили в `world`). Названное место или предмет остаются `entity ""`:
+ * у свежего перевода сущностей ещё нет, и его страница берёт эти строки (`F09-9` п.10).
+ */
+export const KEYLESS_THING_RULE =
+  'An ordinary object, room, place, substance or episode of the plot that has no key and no proper name ' +
+  'is never "world" or "world_entity": put a detail of the plot in "summary", a symbol or theme ' +
+  'in "analysis", a question in "main_faq". ';
+
 /** Стадия `seo_core_classify`: группа частоты, исключение, раздел и намерение каждого запроса. */
 export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
   const language = `${LANGUAGE_NAMES[input.language]} (language code "${input.language}")`;
@@ -179,7 +190,7 @@ export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
     'title, or about a film or series as such, without a link to the text of the book: its cast, ' +
     'actors, release date, trailer, where to watch it; a query that compares an adaptation with ' +
     'the book or asks how the film differs from the text is not excluded. ' +
-    `"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless or not about this book, otherwise "". ` +
+    `"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless, cut off in the middle so that it is not a complete query ("the book is related to", "can one call the book"; the title alone or with a word like "about" or "ending" is complete), or not about this book, otherwise "". ` +
     'Queries marked [check] name neither the book, nor its author, nor its characters: check them ' +
     'for another work with particular care. ' +
     (input.queries.some((q) => q.page) ? GSC_HINT_RULE : '') +
@@ -189,10 +200,11 @@ export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
     'essays), "world" (the list of characters as a whole, no single character), "world_entity" ' +
     '(one character, place, object or term of the book). ' +
     'entity: for "world_entity" - the key from the ENTITIES block, or "" when the one character ' +
-    'or thing has no key there; "" for every other target. ' +
+    'or named thing has no key there; "" for every other target. ' +
     // Хвост живой проверки F09-3: модель привязывала второстепенного героя без своей сущности
     // к главному (тётя Марлоу, невеста Курца); "" код кладёт в world с «нет страницы».
     MINOR_CHARACTER_RULE +
+    KEYLESS_THING_RULE +
     'intent: "read", "plot", "meaning", "character", "quote", "question" or "find" (find the ' +
     'book itself). ' +
     'Answer every number of the list exactly once. ' +

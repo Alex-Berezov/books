@@ -26,6 +26,28 @@ describe('seedSeoCandidates (F09-1)', () => {
     expect(out).toEqual(expect.arrayContaining(['обломов отзывы', 'сон обломова отзывы']));
   });
 
+  // F09-9, калибровка по выгрузке: «Дориана Грэя» дал 17 двойников тех же запросов.
+  it('keeps an alternative title spelled with э for е as one phrase, without its own templates', () => {
+    const out = seedSeoCandidates(
+      SEO_LEXICON_RU,
+      'Портрет Дориана Грея',
+      'Оскар Уайльд',
+      [{ name: 'Лорд Генри' }],
+      ['Портрет Дориана Грэя', 'Дориан Грей'],
+    ).map((c) => c.normalized);
+    expect(out.filter((p) => p.includes('грэя'))).toEqual(['портрет дориана грэя']);
+    expect(out).toEqual(
+      expect.arrayContaining(['портрет дориана грея отзывы', 'дориан грей отзывы']),
+    );
+    // Шаблоны — по первому написанию, основному: и э, и ё.
+    const back = seedSeoCandidates(SEO_LEXICON_RU, 'Чёрный Грэй', 'А', [], ['Черный Грей']).map(
+      (c) => c.normalized,
+    );
+    expect(back).toContain('черный грэй отзывы');
+    expect(back).toContain('черный грей');
+    expect(back).not.toContain('черный грей отзывы');
+  });
+
   it('keeps {n} templates for a hero named by title words («образ Онегина» — запрос про героя)', () => {
     const out = seedSeoCandidates(SEO_LEXICON_RU, 'Обломов', 'Иван Гончаров', [
       { name: 'Обломов' },

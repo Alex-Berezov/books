@@ -713,6 +713,26 @@ describe('LEGACY-246: тело heredoc уезжает на сервер как �
     }
     expect(args.join('\n')).toMatch(/(^|\s)\$BACKUP_FLAG(\s|$)/m);
   });
+
+  // `F09-9`: ключи DataForSEO лежат отдельными секретами и пишутся в `.env.prod` после `ENV_PROD`
+  // (повтор имени — побеждает последняя строка). Пустой секрет строки не даёт: иначе он стёр бы
+  // значение из `ENV_PROD`. Значение — в одинарных кавычках: без них compose раскрывает `$`.
+  it('`.env.prod` — ENV_PROD, за ним ключи DataForSEO, и больше ничего', () => {
+    const deploy = orFail(
+      sshHeredocs().find((h) => h.step === '🚀 Deploy to Server'),
+      'в job `deploy` нет шага `🚀 Deploy to Server` с heredoc `ssh`',
+    );
+    const from = deploy.body.findIndex((line) => line.trim() === "cat > .env.prod << 'ENVEOF'");
+    expect(from).toBeGreaterThan(-1);
+    const body = deploy.body.slice(from + 1).map((line) => line.trim());
+    const keyLine = (name: string): string =>
+      `\${{ secrets.${name} && format('${name}=''{0}''', secrets.${name}) || '' }}`;
+    expect(body.slice(0, body.indexOf('ENVEOF'))).toEqual([
+      '${{ secrets.ENV_PROD }}',
+      keyLine('DATAFORSEO_LOGIN'),
+      keyLine('DATAFORSEO_PASSWORD'),
+    ]);
+  });
 });
 
 /**

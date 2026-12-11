@@ -1186,12 +1186,13 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       take: 500,
     });
     expect(input.entities.map((e) => [e.key, e.visible])).toEqual([
-      ['stolz', true],
-      ['oblomovka', true],
       ['iya', true],
+      ['oblomovka', true],
+      ['stolz', true],
       ['zakhar', false],
     ]);
-    expect(input.ctx.entities.map((e) => e.id)).toEqual(['stolz', 'oblomovka', 'iya']);
+    // Порядок — `compareSeoKey` (тот же у подбора ключей мира), а не порядок ответа базы (`F09-9`, F6).
+    expect(input.ctx.entities.map((e) => e.id)).toEqual(['iya', 'oblomovka', 'stolz']);
     expect((input.ctx.hiddenEntities ?? []).map((e) => e.id)).toEqual(['zakhar']);
   });
 

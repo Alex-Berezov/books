@@ -1,6 +1,11 @@
 import type { Prisma, SeoTarget, SeoVolumeTier } from '@prisma/client';
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
-import { compareSeoRank, seoNameOnlyFor, type SeoNameOnlyContext } from './seo-distribute';
+import {
+  compareSeoRank,
+  type SeoEntityForms,
+  seoNameOnlyOwner,
+  type SeoNameOnlyContext,
+} from './seo-distribute';
 
 /** Главных ключей в промпте (`product.md` §6). */
 export const SEO_PRIMARY_LIMIT = 5;
@@ -124,18 +129,23 @@ const noPageWhere = (versionId: string) =>
     editorLocked: false,
   }) as const;
 
-/** Формы имени сущности (нормализованы) и названия книги — вход `seoNameOnlyFor`. */
+/**
+ * Вход `seoNameOnlyOwner`: чьи строки ищем, формы всех сущностей версии и хода (нормализованы;
+ * при равной форме побеждает стоящая раньше) и названия книги.
+ */
 export interface SeoNameMatch {
-  forms: readonly string[];
+  owner: string;
+  entities: readonly SeoEntityForms[];
   names: SeoNameOnlyContext;
 }
 
 /**
  * Строки `world` «нет страницы» версии, голые относительно форм имени сущности по правилу 2
- * раскладки (`seoNameOnlyFor`), в порядке частоты (`F09-9` п.10, решения `F09 | F09-8` Q9 и
+ * раскладки (`seoNameOnlyOwner`), в порядке частоты (`F09-9` п.10, решения `F09 | F09-8` Q9 и
  * `F09 | F09-9` круг 1): у свежего перевода мир пишется раньше, чем у ядра есть сущности, и запросы
  * о герое лежат в `World` без страницы. Строки со словами сверх имени («невеста курца», «марлоу и
- * курц») не берутся: страницы у них нет (Q2б). `matchOf` читается, только если строки есть;
+ * курц») не берутся: страницы у них нет (Q2б). Строка — только победителю правила 2 среди всех сущностей
+ * версии и хода: общая фамилия не уходит каждому брату (F1), форма скрытой сущности — никому (F2). `matchOf` читается, только если строки есть;
  * `null` — подбирать не по чему.
  */
 export async function rankedNoPageKeywordsByForms(
@@ -151,9 +161,9 @@ export async function rankedNoPageKeywordsByForms(
   });
   if (rows.length === 0) return [];
   const match = await matchOf();
-  if (match === null || match.forms.length === 0) return [];
+  if (match === null) return [];
   return rows
-    .filter((row) => seoNameOnlyFor(row.normalized, match.forms, match.names))
+    .filter((row) => seoNameOnlyOwner(row.normalized, match.entities, match.names) === match.owner)
     .map((row) => ({ id: row.id, phrase: row.phrase, volume: row.volume, tier: row.tier }))
     .sort(compareSeoRank);
 }
