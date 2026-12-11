@@ -54,11 +54,11 @@ export const SEO_USAGE_WAIT_MS = 1_000;
 type Tx = Prisma.TransactionClient;
 
 /**
- * Раздел с принятым текстом, по которому считается отметка `usage`. `main_meta` — ключи промпта
- * меты (`F09-6`), но текста раздела у ядра нет: мета живёт в `Seo` версии. `main_faq` — вопросы
+ * Раздел с принятым текстом, по которому считается отметка `usage`. `main_meta` — сохранённые
+ * `metaTitle` и `metaDescription` в `Seo` версии (`F09-9` п.9). `main_faq` — вопросы
  * и ответы пар FAQ версии со статусом `read` (`F09-7a`, решение `F09 | F09-7a` Q10).
  */
-export type SeoUsageTarget = Exclude<SeoPromptTarget, 'main_meta'>;
+export type SeoUsageTarget = SeoPromptTarget;
 
 /**
  * Разделы с текстом, у строк которых есть отметка `usage`; у остальных она `null` (S8).
@@ -69,6 +69,7 @@ const USAGE_TARGETS: readonly SeoUsageTarget[] = [
   'summary',
   'analysis',
   'world_entity',
+  'main_meta',
   'main_description',
   'main_faq',
 ];
@@ -224,7 +225,7 @@ export class SeoUsageService implements OnModuleDestroy {
   /**
    * Пересчёт всех разделов версии — после записи сборки ядра и ручных правок строк (перенос,
    * исключение, добавление; решение `F09 | F09-5 круг 1` S8): строка, ушедшая в раздел без текста
-   * (`main_meta`, `world`, `excluded`), теряет отметку, ранг «главного» пересчитан.
+   * (`world`, `excluded`), теряет отметку, ранг «главного» пересчитан.
    */
   async refreshAll(versionId: string): Promise<void> {
     const book = await bookNames(this.prisma, versionId);
@@ -417,6 +418,15 @@ async function acceptedPages(
         take: BOOK_WORLD_LIMITS.entities,
       });
       return entities.map((e) => ({ key: e.key, pages: [entityPage(e)] }));
+    }
+    case 'main_meta': {
+      const version = await tx.bookVersion.findUnique({
+        where: { id: versionId },
+        select: { seo: { select: { metaTitle: true, metaDescription: true } } },
+      });
+      // Заголовок и описание — отдельными строками: слова ключа из разных полей не одно предложение.
+      const text = [version?.seo?.metaTitle ?? '', version?.seo?.metaDescription ?? ''].join('\n');
+      return [{ key: undefined, pages: [pageText(text)] }];
     }
     case 'main_description': {
       const version = await tx.bookVersion.findUnique({

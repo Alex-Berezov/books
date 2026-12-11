@@ -1337,7 +1337,14 @@ export class BookVersionService {
 
       // Сбой пересчёта сохранённое описание не отменяет: он уходит в лог.
       if (namesChanged) await this.seoUsage.refreshAllSoon(id);
-      else if (descriptionChanged) await this.seoUsage.refreshQuietly(id, 'main_description');
+      else {
+        const metaChanged = dto.seoMetaTitle !== undefined || dto.seoMetaDescription !== undefined;
+        // Вместе, а не по очереди: ответ ждёт пересчёт не дольше одного срока (`LEGACY-511`).
+        await Promise.all([
+          ...(descriptionChanged ? [this.seoUsage.refreshQuietly(id, 'main_description')] : []),
+          ...(metaChanged ? [this.seoUsage.refreshQuietly(id, 'main_meta')] : []),
+        ]);
+      }
       return updated;
     } catch (e: unknown) {
       const unique = bookVersionUniqueViolation(e);

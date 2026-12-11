@@ -41,6 +41,7 @@ import {
   hasDescriptionSource,
   seoMetaErrors,
   seoMetaRequest,
+  unsupportedNumberErrors,
   type SeoMetaInput,
 } from './seo-meta-write.prompts';
 
@@ -139,7 +140,16 @@ export class SeoMetaWriteHandler {
       seoMetaRequest(input),
       SEO_META_SHAPE,
       ctx,
-      { remarks: SEO_META_REMARKS, extraErrors: seoMetaErrors },
+      {
+        remarks: SEO_META_REMARKS,
+        extraErrors: (v, last) => {
+          const { title, description } = v as { title: string; description: string };
+          return [
+            ...seoMetaErrors(v, last),
+            ...unsupportedNumberErrors(input, [title, clipMetaDescription(description)]),
+          ];
+        },
+      },
     );
     const costUsd = addMetaCost(data, answer.costUsd);
     if (!answer.ok) return this.fail(row, data, 'meta', costUsd);
@@ -171,7 +181,14 @@ export class SeoMetaWriteHandler {
       seoDescriptionRequest(input),
       SEO_DESCRIPTION_SHAPE,
       ctx,
-      { remarks: SEO_META_REMARKS, extraErrors: seoDescriptionErrors },
+      {
+        remarks: SEO_META_REMARKS,
+        extraErrors: (v, last) => {
+          const { description } = v as { description: string };
+          const kept = clipSeoDescription(description) ?? description;
+          return [...seoDescriptionErrors(v, last), ...unsupportedNumberErrors(input, [kept])];
+        },
+      },
     );
     const costUsd = addMetaCost(data, answer.costUsd);
     if (!answer.ok) return this.fail(row, data, 'description', costUsd);
@@ -215,7 +232,7 @@ export class SeoMetaWriteHandler {
   }
 
   /**
-   * Ответ не по форме или длине после повторов: шаг `failed`, оплаченное записано, ход идёт
+   * Ответ не по форме, длине или с числом вне опоры после повторов: шаг `failed`, оплаченное записано, ход идёт
    * к следующему шагу — шаги независимы (решение `F09 | F09-6` Q12). Поле шага остаётся `null`.
    */
   private fail(

@@ -1,6 +1,7 @@
 import { Language } from '@prisma/client';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import type { Shape } from '../dossier/dossier.format';
+import { numberValues, supportedNumbers } from '../draft-quality/numbers';
 import { fenceAll, FENCE_RULE } from '../fenced-data';
 import { keywordBlock, withSeoRule, type SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import {
@@ -56,7 +57,8 @@ function blocks(input: SeoMetaInput) {
     `${summary.name} blocks; never invent a fact, a character, a quotation or an assessment that ` +
     'is not there. A keyword about something these blocks do not state (a film or another ' +
     "adaptation, the history of writing, the author's life, reviews, how hard the book is to read) " +
-    'is skipped: a keyword never brings a fact into the text. No spoilers of the ending. No piracy words: no "download", no file formats, ' +
+    'is skipped: a keyword never brings a fact into the text. Every number and year in the text ' +
+    'must stand in these blocks. No spoilers of the ending. No piracy words: no "download", no file formats, ' +
     'no "free download". Plain text: no HTML, no Markdown, no quotation marks around the whole text.';
   const user =
     `The book is in the ${book.name} block, its current description in the ${description.name} ` +
@@ -124,6 +126,25 @@ export function seoDescriptionRequest(input: SeoMetaInput): ShapedRequest {
     { role: 'system', content: rules(system, keysName, input.keys) },
     { role: 'user', content: user },
   ]);
+}
+
+/**
+ * Числа и годы ответа вне опоры (`F09-9` п.8, решение `F09 | F09-9` Q3а: кодом, имена собственные —
+ * нет): их нет ни в названии и авторе, ни в описании, ни в пересказе, отданных модели. Число из
+ * ключа опорой не считается: ключ не приносит факта. В последней попытке — та же ошибка: число вне
+ * опоры в предложение не идёт, шаг падает. `texts` — то, что уйдёт в предложение (после обрезки).
+ */
+export function unsupportedNumberErrors(input: SeoMetaInput, texts: readonly string[]): string[] {
+  const allowed = new Set(
+    [input.title, input.author, input.description, input.summary].flatMap(supportedNumbers),
+  );
+  const extra = [...new Set(texts.flatMap(numberValues))].filter((n) => !allowed.has(n));
+  return extra.length === 0
+    ? []
+    : [
+        `these numbers are not in the book blocks: ${extra.join(', ')}; remove every statement ` +
+          'that needs them',
+      ];
 }
 
 /**

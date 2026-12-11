@@ -2,6 +2,7 @@ import { Logger, NotFoundException } from '@nestjs/common';
 import { SeoService } from './seo.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthorService } from '../author/author.service';
+import type { SeoUsageService } from '../seo-core/seo-usage.service';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
 import { SlugRedirectService } from '../slug-redirect/slug-redirect.service';
 import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service';
@@ -87,6 +88,7 @@ describe('SeoService (unit)', () => {
         { record: jest.fn() } as unknown as AdminAuditService,
       ),
       geo as unknown as GeoBlockRuleService,
+      { refreshQuietly: jest.fn() } as unknown as SeoUsageService,
     );
     process.env = { ...ORIGINAL_ENV, PUBLIC_SITE_URL: 'http://localhost:5000/static' };
   });
@@ -1995,6 +1997,13 @@ describe('SeoService: SEO версии (T61)', () => {
     });
 
   const build = (locked: { seoId: number | null }[]) => {
+    const events: string[] = [];
+    const seoUsage = {
+      refreshQuietly: jest.fn(() => {
+        events.push('refresh');
+        return Promise.resolve();
+      }),
+    };
     const geo = { assertAccess: jest.fn() };
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue(locked),
@@ -2011,15 +2020,20 @@ describe('SeoService: SEO версии (T61)', () => {
         update: outOfTransaction('bookVersion.update'),
         findUnique: jest.fn(),
       },
-      $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)),
+      $transaction: jest.fn(async (fn: (t: unknown) => unknown) => {
+        const result = await fn(tx);
+        events.push('commit');
+        return result;
+      }),
     };
     const service = new SeoService(
       client as unknown as PrismaService,
       {} as unknown as CategoryTreeService,
       {} as unknown as AuthorService,
       geo as unknown as GeoBlockRuleService,
+      seoUsage as unknown as SeoUsageService,
     );
-    return { service, tx, client, geo };
+    return { service, tx, client, geo, seoUsage, events };
   };
 
   it('без Seo: замок строки версии первым, создание и привязка через tx', async () => {
@@ -2055,14 +2069,34 @@ describe('SeoService: SEO версии (T61)', () => {
     expect(tx.bookVersion.update).not.toHaveBeenCalled();
   });
 
+  // `F09-9` п.9: мета — текст раздела `main_meta` ядра; пересчёт после коммита, иначе он видел бы прежнюю.
+  it.each([
+    ['metaTitle', { metaTitle: 'x' }],
+    ['metaDescription', { metaDescription: 'x' }],
+    ['стёртая мета (пустая строка)', { metaDescription: '' }],
+    ['стёртая мета (null)', { metaTitle: null } as unknown as { metaTitle: string }],
+  ])('мета сменилась (%s) — один пересчёт main_meta после коммита', async (_, dto) => {
+    const { service, seoUsage, events } = build([{ seoId: 5 }]);
+    await service.upsertForVersion('v1', dto);
+    expect(seoUsage.refreshQuietly.mock.calls).toEqual([['v1', 'main_meta']]);
+    expect(events).toEqual(['commit', 'refresh']);
+  });
+
+  it('правка без меты — пересчёта нет', async () => {
+    const { service, seoUsage } = build([{ seoId: 5 }]);
+    await service.upsertForVersion('v1', { ogTitle: 'x' });
+    expect(seoUsage.refreshQuietly).not.toHaveBeenCalled();
+  });
+
   it('версию удалили, пока запись ждала замок, — 404, ничего не пишется', async () => {
-    const { service, tx } = build([]);
+    const { service, tx, seoUsage } = build([]);
 
     await expect(service.upsertForVersion('v1', { metaTitle: 'x' })).rejects.toBeInstanceOf(
       NotFoundException,
     );
     expect(tx.seo.create).not.toHaveBeenCalled();
     expect(tx.seo.update).not.toHaveBeenCalled();
+    expect(seoUsage.refreshQuietly).not.toHaveBeenCalled();
   });
 
   it('чтение — один запрос со связью, без полной строки версии; нет версии — 404', async () => {

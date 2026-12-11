@@ -6,6 +6,7 @@ import { SystemPagesModule } from './system-pages/system-pages.module';
 import { CategoryTreeModule } from '../category/category-tree.module';
 import { AuthorModule } from '../author/author.module';
 import { GeoBlockModule } from '../geo-block/geo-block.module';
+import { SeoCoreModule } from '../seo-core/seo-core.module';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { GeoBlockModule } from '../geo-block/geo-block.module';
     CategoryTreeModule,
     AuthorModule,
     GeoBlockModule,
+    SeoCoreModule,
   ],
   controllers: [SeoController],
   providers: [SeoService],

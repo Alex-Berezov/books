@@ -1196,7 +1196,7 @@ describe('SEO core e2e (F09-1)', () => {
     expect(rows.map((r) => r.worldEntityId)).toEqual([null, null]);
   });
 
-  // F09-5 круг 2 (S8): отметка покрытия на настоящей базе. Строка вне разделов с текстом (`main_meta`,
+  // F09-5 круг 2 (S8): отметка покрытия на настоящей базе. Строка вне разделов с текстом (`world`,
   // перенесённая PATCH в `excluded`; `main_faq` с `F09-7a` — раздел с текстом, пары FAQ `read`) и строка удалённой сущности (`worldEntityId` снят `SetNull`)
   // получают SQL NULL, а не JSON `null`; строка пересказа — отметку по принятому тексту.
   it('usage on the real base: SQL NULL outside text sections and for a deleted entity, the accepted summary marks its keys', async () => {
@@ -1210,7 +1210,7 @@ describe('SEO core e2e (F09-1)', () => {
     const stale = { found: true, exact: 1, primary: true, checkedAt: '2026-01-01T00:00:00.000Z' };
     const row = (
       phrase: string,
-      target: 'main_meta' | 'summary' | 'world_entity',
+      target: 'world' | 'summary' | 'world_entity',
       extra: Partial<Prisma.SeoKeywordUncheckedCreateInput> = {},
     ) =>
       db.seoKeyword.create({
@@ -1226,7 +1226,7 @@ describe('SEO core e2e (F09-1)', () => {
         },
         select: { id: true },
       });
-    const meta = await row('oblomov', 'main_meta');
+    const world = await row('oblomov', 'world');
     const moved = await row('oblomov dressing gown', 'summary');
     const sofa = await row('oblomov sofa', 'summary', { usage: Prisma.DbNull });
     const absent = await row('stolz', 'summary', { usage: Prisma.DbNull });
@@ -1235,7 +1235,7 @@ describe('SEO core e2e (F09-1)', () => {
     await db.bookSummary.create({
       data: { bookVersionId: versionId, summary: '<p>Oblomov lies on his sofa all day.</p>' },
     });
-    const cleared = [meta.id, moved.id, orphan.id];
+    const cleared = [world.id, moved.id, orphan.id];
 
     /** id строк, у которых `usage` — SQL NULL (а не JSON `null`). */
     const sqlNull = async (ids: string[]) =>
@@ -1279,7 +1279,7 @@ describe('SEO core e2e (F09-1)', () => {
     await expectMarks();
 
     // F09-6 (решение `F09 | F09-5` Q8): отметка — в ответе ручки ядра для колонки «Usage»; вне
-    // разделов с текстом (`main_meta`, `excluded`) — `null`.
+    // разделов с текстом (`world`, `excluded`) — `null`.
     const read = await auth(http().get(base(versionId))).expect(200);
     const usageById = new Map(
       (
@@ -1290,7 +1290,7 @@ describe('SEO core e2e (F09-1)', () => {
     );
     expect(usageById.get(sofa.id)).toMatchObject({ found: true, exact: 0, primary: true });
     expect(usageById.get(absent.id)).toMatchObject({ found: false, primary: true });
-    expect(usageById.get(meta.id)).toBeNull();
+    expect(usageById.get(world.id)).toBeNull();
     expect(usageById.get(moved.id)).toBeNull();
 
     // тот же пересчёт без обёртки сбоя: ошибка базы здесь не глушится в лог
@@ -1303,6 +1303,42 @@ describe('SEO core e2e (F09-1)', () => {
     await db.seoKeyword.update({ where: { id: orphan.id }, data: { usage: stale } });
     await usage.refresh(versionId, 'world_entity');
     expect(await sqlNull([orphan.id])).toEqual([orphan.id]);
+  });
+
+  // F09-9 п.9: мета версии сохранена — ключи `main_meta` отмечены уже в ответе ручки ядра.
+  it('saving the SEO meta of a version marks its main_meta keywords', async () => {
+    const versionId = await version();
+    const core = await db.seoCore.create({ data: { bookVersionId: versionId } });
+    for (const phrase of ['oblomov sofa', 'stolz']) {
+      await db.seoKeyword.create({
+        data: {
+          coreId: core.id,
+          phrase,
+          normalized: phrase,
+          target: 'main_meta',
+          intent: 'find',
+          origin: 'manual',
+        },
+      });
+    }
+    const marks = async () =>
+      new Map(
+        (
+          await db.seoKeyword.findMany({
+            where: { coreId: core.id },
+            select: { phrase: true, usage: true },
+          })
+        ).map((k) => [k.phrase, k.usage] as const),
+      );
+    await auth(http().put(`/versions/${versionId}/seo`))
+      .send({ metaTitle: 'Oblomov and his sofa', metaDescription: 'A novel.' })
+      .expect(200);
+    for (let i = 0; i < 100 && (await marks()).get('stolz') === null; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const after = await marks();
+    expect(after.get('oblomov sofa')).toMatchObject({ found: true, exact: 0, primary: true });
+    expect(after.get('stolz')).toMatchObject({ found: false, exact: 0, primary: true });
   });
 
   // `LEGACY-511`: сборка ядра держит замок - сохранение пересказа отвечает, отметка доходит потом.

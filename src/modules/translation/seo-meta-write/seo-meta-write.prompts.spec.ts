@@ -42,6 +42,8 @@ describe('seo-meta-write prompts (F09-6)', () => {
     expect(all).toContain('- обломов гончаров');
     expect(all).toContain(SEO_KEYWORDS_LABEL);
     expect(req.messages[0].content).toContain('Search keywords:');
+    // F09-9 п.8: числа — только из опоры.
+    expect(req.messages[0].content).toContain('Every number and year in the text');
     // Опора — описание и пересказ версии (Q4), текста глав в промпте нет.
     expect(all).toContain('Роман о помещике.');
     expect(all).toContain('Илья Ильич лежит на диване.');

@@ -1306,6 +1306,7 @@ describe('BookVersionService', () => {
     beforeEach(() => {
       (prisma.bookVersion.findUnique as jest.Mock).mockResolvedValue(stored);
       (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1' } as BookVersion);
+      (prisma.seo.create as jest.Mock).mockResolvedValue({ id: 9 });
     });
 
     it('a changed description refreshes once, after the transaction committed', async () => {
@@ -1353,6 +1354,30 @@ describe('BookVersionService', () => {
       expect(seoUsage.refreshAllSoon).toHaveBeenCalledTimes(1);
       expect(seoUsage.refreshAllSoon).toHaveBeenCalledWith('v1');
       expect(seoUsage.refreshQuietly).toHaveBeenCalledTimes(0);
+    });
+
+    // `F09-9` п.9: мета версии — текст раздела `main_meta`.
+    it.each([
+      ['title', { seoMetaTitle: 'Роман' }, [['v1', 'main_meta']]],
+      ['description', { seoMetaDescription: 'О романе' }, [['v1', 'main_meta']]],
+      [
+        'title erased with null',
+        { seoMetaTitle: null as unknown as string },
+        [['v1', 'main_meta']],
+      ],
+      ['title erased', { seoMetaTitle: '' }, [['v1', 'main_meta']]],
+      [
+        'title and the version description',
+        { seoMetaTitle: 'Роман', description: '<p>Другой текст</p>' },
+        [
+          ['v1', 'main_description'],
+          ['v1', 'main_meta'],
+        ],
+      ],
+    ])('the meta %s refreshes main_meta', async (_, dto, calls) => {
+      await service.update('v1', dto);
+      expect(seoUsage.refreshQuietly.mock.calls).toEqual(calls);
+      expect(seoUsage.refreshAllSoon).toHaveBeenCalledTimes(0);
     });
 
     it('a write that failed refreshes nothing', async () => {

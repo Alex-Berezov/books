@@ -66,6 +66,7 @@ describe('SeoUsageService (F09-5)', () => {
       blocks: unknown;
     }>;
     description?: string | null;
+    meta?: { metaTitle: string | null; metaDescription: string | null } | null;
     faq?: Array<{ question: string; answer: string; status: 'draft' | 'read' }>;
     language?: 'en' | 'ru';
     names?: Array<{
@@ -95,6 +96,7 @@ describe('SeoUsageService (F09-5)', () => {
         const book = opts.book ?? { title: 'Silent Harbor', author: 'Mary Stone' };
         return Promise.resolve({ alternativeTitles: null, ...book });
       }
+      if (args.select.seo) return Promise.resolve({ seo: opts.meta ?? null });
       return Promise.resolve(
         args.select.description
           ? { description: opts.description === undefined ? null : opts.description }
@@ -488,6 +490,43 @@ describe('SeoUsageService (F09-5)', () => {
     ]);
   });
 
+  // `F09-9` п.9: текст раздела `main_meta` — сохранённая мета версии.
+  describe('main_meta', () => {
+    const keywords = {
+      main_meta: [
+        keyword('a', 'oblomov novel', 10),
+        keyword('b', 'oblomov sofa', 5),
+        keyword('c', 'novel sofa', 3),
+      ],
+    };
+
+    it('meta title and description; words of a key from both fields are not one sentence', async () => {
+      const { service, tx } = setup({
+        keywords,
+        meta: { metaTitle: 'Oblomov novel', metaDescription: 'Oblomov on the sofa' },
+      });
+      await service.refresh('v1', 'main_meta');
+      expect(tx.bookVersion.findUnique).toHaveBeenCalledWith({
+        where: { id: 'v1' },
+        select: { seo: { select: { metaTitle: true, metaDescription: true } } },
+      });
+      expect(usageWrites(tx)).toEqual([
+        { ids: ['a'], usage: usage(true, 1) },
+        { ids: ['b'], usage: usage(true, 0) },
+        { ids: ['c'], usage: usage(false, 0) },
+      ]);
+    });
+
+    it.each([
+      ['no SEO row', null],
+      ['empty fields', { metaTitle: null, metaDescription: null }],
+    ])('%s: every keyword is marked not found', async (_, meta) => {
+      const { service, tx } = setup({ keywords, meta });
+      await service.refresh('v1', 'main_meta');
+      expect(usageWrites(tx)).toEqual([{ ids: ['a', 'b', 'c'], usage: usage(false, 0) }]);
+    });
+  });
+
   // Круг 6 (арбитр): название версии доходит до покрытия — слово названия, совпавшее с маркером,
   // остаётся обязательным.
   // F09-7a (Q10): текст раздела `main_faq` — вопросы и ответы пар `read`; черновые пары не считаются.
@@ -597,7 +636,7 @@ describe('SeoUsageService (F09-5)', () => {
   });
 
   describe('refreshAll (S8)', () => {
-    it('drops usage outside the sections with text and refreshes all five in one transaction', async () => {
+    it('drops usage outside the sections with text and refreshes all six in one transaction', async () => {
       const { service, tx, prisma, order } = setup({
         description: 'Oblomov.',
         keywords: { main_description: [keyword('d', 'oblomov', 1)] },
@@ -613,7 +652,14 @@ describe('SeoUsageService (F09-5)', () => {
         where: {
           core: { bookVersionId: 'v1' },
           target: {
-            notIn: ['summary', 'analysis', 'world_entity', 'main_description', 'main_faq'],
+            notIn: [
+              'summary',
+              'analysis',
+              'world_entity',
+              'main_meta',
+              'main_description',
+              'main_faq',
+            ],
           },
           NOT: { usage: { equals: Prisma.AnyNull } },
         },
@@ -633,6 +679,7 @@ describe('SeoUsageService (F09-5)', () => {
         'summary',
         'analysis',
         'world_entity',
+        'main_meta',
         'main_description',
         'main_faq',
       ]);

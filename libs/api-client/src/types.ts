@@ -14579,7 +14579,7 @@ export interface components {
       target: components['schemas']['SeoTarget'];
       /** @description null: neither a measured volume nor an estimate */
       tier: components['schemas']['SeoVolumeTier'] | null;
-      /** @description null: the section has no checked text (main_meta, world, excluded, or not written yet) */
+      /** @description null: the section has no checked text (world, excluded, or not written yet) */
       usage: components['schemas']['SeoKeywordUsageResponseDto'] | null;
       /** @description Measured monthly searches */
       volume: number | null;

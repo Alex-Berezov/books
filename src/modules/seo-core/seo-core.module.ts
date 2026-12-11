@@ -16,7 +16,7 @@ import { SeoProvidersConfig } from './providers/seo-providers.config';
  * еженедельная подтяжка GSC таймером (`F09-8`).
  * Модуль-лист: кроме реестра фоновых механизмов (сам ничего не импортирует; нужен изолированной
  * сборке модуля в тестах), `imports` нет и не будет — его импортируют `BookSummaryModule`, `BookAnalysisModule`,
- * `BookWorldModule`, `BookVersionModule` и `TranslationModule`; импорт любого из них сюда замкнёт
+ * `BookWorldModule`, `BookVersionModule`, `SeoModule` и `TranslationModule`; импорт любого из них сюда замкнёт
  * кольцо модулей. Файлы других модулей (`book-world-data.ts`, DTO-пределы) берутся напрямую.
  */
 @Module({

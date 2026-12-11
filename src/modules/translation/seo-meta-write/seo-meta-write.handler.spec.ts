@@ -321,6 +321,103 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     expect(t.data().proposal.metaDescription).toBeNull();
   });
 
+  // Посадки `F09-9` п.8: число или год вне опоры — замечание, в последней попытке — шаг `failed`.
+  describe('numbers outside the source (F09-9)', () => {
+    const keys = { main_meta: ['обломов 1859'], main_description: ['обломов 1859'] };
+    const repeated = (answer: unknown) =>
+      Array.from({ length: SEO_META_REMARKS + 1 }, () => answer);
+
+    it('meta: a year only a keyword names gets a remark, the next answer is taken', async () => {
+      const t = setup(
+        [
+          { title: 'Обломов', description: 'Роман 1859 года.' },
+          { title: 'Обломов', description: 'Роман о лени.' },
+        ],
+        keys,
+      );
+      await t.run();
+      expect(t.llm.callStage).toHaveBeenCalledTimes(2);
+      expect(prompt(t.llm, 1)).toContain('these numbers are not in the book blocks: 1859');
+      expect(t.data().proposal.metaDescription).toBe('Роман о лени.');
+    });
+
+    it('meta: a number of the title counts as well; repeated to the end — the step fails', async () => {
+      const t = setup(repeated({ title: 'Обломов 1859', description: 'Роман.' }), keys);
+      await t.run();
+      expect(t.llm.callStage).toHaveBeenCalledTimes(SEO_META_REMARKS + 1);
+      expect(t.data().steps[0]).toEqual({
+        name: 'meta',
+        status: 'failed',
+        note: SEO_META_INVALID_RESPONSE,
+      });
+      expect(t.data().proposal.metaTitle).toBeNull();
+    });
+
+    it('description: repeated to the end — the step fails', async () => {
+      const t = setup(repeated({ description: 'Роман 1859 года.' }), keys, DESC_STEP);
+      await t.run();
+      expect(t.data().steps[1].status).toBe('failed');
+      expect(t.data().proposal.description).toBeNull();
+    });
+
+    it.each([
+      ['title', { title: 'Обломов 1859' }],
+      ['author', { author: 'Гончаров, 1859' }],
+      ['description', { description: '<p>Роман 1859 года.</p>' }],
+    ])('a year of the %s of the version is allowed', async (_, patch) => {
+      const t = setup([{ title: 'Обломов', description: 'Роман 1859 года.' }], keys);
+      t.db.bookVersion.findUnique.mockResolvedValue({
+        language: 'ru',
+        title: 'Обломов',
+        author: 'Иван Гончаров',
+        description: '',
+        ...patch,
+      });
+      await t.run();
+      expect(t.llm.callStage).toHaveBeenCalledTimes(1);
+      expect(t.data().steps[0].status).toBe('done');
+    });
+
+    it('the same number written another way is allowed', async () => {
+      const t = setup([{ title: 'Обломов', description: 'Роман 1859 года, 20000 слов.' }], keys);
+      t.db.bookVersion.findUnique.mockResolvedValue({
+        language: 'ru',
+        title: 'Обломов',
+        author: 'Иван Гончаров',
+        description: 'Вышел 12.06.1859, в нём 20,000 слов.',
+      });
+      await t.run();
+      expect(t.llm.callStage).toHaveBeenCalledTimes(1);
+      expect(t.data().steps[0].status).toBe('done');
+    });
+
+    it('description: a number only in the paragraph the code drops does not fail the step', async () => {
+      const description = [para(4), para(4), para(4), `Роман вышел в 1859 году. ${para(2)}`].join(
+        '\n\n',
+      );
+      const t = setup(repeated({ description }), keys, DESC_STEP);
+      await t.run();
+      expect(t.data().steps[1].status).toBe('done');
+      expect(t.data().proposal.description).not.toContain('1859');
+    });
+
+    it('a year of the summary is allowed', async () => {
+      const t = setup([{ description: 'Роман 1859 года.' }], keys, DESC_STEP);
+      t.db.bookSummary.findUnique.mockResolvedValue({ brief: null, summary: '<p>В 1859.</p>' });
+      await t.run();
+      expect(t.llm.callStage).toHaveBeenCalledTimes(1);
+      expect(t.data().steps[1].status).toBe('done');
+    });
+
+    it('a number only in the tail the code clips does not fail the step', async () => {
+      const description = `${SENTENCES} Роман вышел в 1859 году.`;
+      const t = setup(repeated({ title: 'Обломов', description }), keys);
+      await t.run();
+      expect(t.data().steps[0].status).toBe('done');
+      expect(t.data().proposal.metaDescription).not.toContain('1859');
+    });
+  });
+
   // Опора описания (Q4): описание и пересказ без HTML, краткий раньше полного, пересказ до предела.
   it('book(): plain text of the description, brief before the full summary, summary up to the limit', async () => {
     const t = setup([], {});

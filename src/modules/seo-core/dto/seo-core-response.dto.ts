@@ -100,8 +100,7 @@ export class SeoKeywordResponseDto {
   @ApiProperty({
     type: SeoKeywordUsageResponseDto,
     nullable: true,
-    description:
-      'null: the section has no checked text (main_meta, world, excluded, or not written yet)',
+    description: 'null: the section has no checked text (world, excluded, or not written yet)',
   })
   usage!: SeoKeywordUsageResponseDto | null;
 }

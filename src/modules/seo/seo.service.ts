@@ -4,6 +4,7 @@ import { CategoryTreeService } from '../category/category-tree.service';
 import { AuthorService, authorSlugKey } from '../author/author.service';
 import { BOOK_VERSION_REMOVE_TX_OPTIONS } from '../book-version/book-version.service';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
+import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { GeoBlockScope } from '../geo-block/dto/geo-block.dto';
 import { CategoryType, Language } from '@prisma/client';
 import { UpdateSeoDto } from './dto/update-seo.dto';
@@ -105,6 +106,8 @@ export class SeoService {
     private readonly authors: AuthorService,
     // `LEGACY-400`, пачка `T86`: публичное чтение `Seo` версии проходит ту же гео-проверку, что `getPublic`.
     private readonly geoBlockRuleService: GeoBlockRuleService,
+    // `F09-9` п.9: мета версии — текст раздела `main_meta` её SEO-ядра.
+    private readonly seoUsage: SeoUsageService,
   ) {}
 
   /**
@@ -202,7 +205,7 @@ export class SeoService {
    * транзакции — окно для 40P01 со встречной вставкой глав (решение арбитра 28.09.2026).
    */
   async upsertForVersion(bookVersionId: string, dto: UpdateSeoDto) {
-    return this.prisma.$transaction(async (tx) => {
+    const saved = await this.prisma.$transaction(async (tx) => {
       const [version] = await tx.$queryRaw<{ seoId: number | null }[]>`
         SELECT "seoId" FROM "BookVersion" WHERE id = ${bookVersionId} FOR UPDATE`;
       if (!version) throw new NotFoundException('BookVersion not found');
@@ -214,6 +217,11 @@ export class SeoService {
       await tx.bookVersion.update({ where: { id: bookVersionId }, data: { seoId: created.id } });
       return created;
     }, SEO_VERSION_WRITE_TX_OPTIONS);
+    // После коммита: пересчёт своей транзакцией видит записанную мету, его сбой её не отменяет.
+    if (dto.metaTitle !== undefined || dto.metaDescription !== undefined) {
+      await this.seoUsage.refreshQuietly(bookVersionId, 'main_meta');
+    }
+    return saved;
   }
 
   // Backwards compatible fallback resolver

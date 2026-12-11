@@ -1,5 +1,6 @@
 import type { Language } from '@prisma/client';
 import { detectLanguage, FUNCTION_WORDS, sentencesOf, wordsOf } from '../check/language-detector';
+import { numbersOf } from '../draft-quality/numbers';
 import { findVerbatim, indexChapters, normalizeQuote } from '../draft-quality/quote-check';
 import {
   FAQ_ANSWER_MAX,
@@ -26,13 +27,6 @@ export interface FaqChecked {
   candidates: FaqCandidate[];
   dropped: FaqDrop[];
 }
-
-/**
- * Числа текста (год, тираж, номер) — с разделителями разрядов и дробной части: `1,000`, `2.5`
- * одно число, а не два. Знак после последней цифры (`1859.`) в число не входит. Слова-числа код
- * не видит — их ловит проверяющая.
- */
-const numbersOf = (text: string): string[] => text.match(/\d+(?:[.,]\d+)*/g) ?? [];
 
 /** Вопрос для сравнения: регистр, `ё`, знаки и пробелы не различаются. */
 export const normalizeQuestion = (text: string): string =>
