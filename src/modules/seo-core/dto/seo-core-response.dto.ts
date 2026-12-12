@@ -118,7 +118,8 @@ export class SeoCoreSectionResponseDto {
 export class SeoProvidersResponseDto {
   @ApiProperty({
     enum: ['dataforseo', 'estimate'],
-    description: 'dataforseo: DataForSEO keys are set; estimate: the model estimates the tier',
+    description:
+      'dataforseo: DataForSEO keys are set and the language of the version has a DataForSEO region; estimate: the model estimates the tier (no keys, or no region: ru)',
   })
   volume!: SeoVolumeSource;
 

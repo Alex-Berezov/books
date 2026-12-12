@@ -38,6 +38,7 @@ import {
   SEO_VOLUME_NONE_FIT_NOTE,
   SEO_VOLUME_PARTIAL_NOTE,
   SEO_VOLUME_PROVIDER_FAILED_NOTE,
+  SEO_VOLUME_NO_REGION_NOTE,
   SEO_VOLUME_RECENT_NOTE,
   SEO_VOLUME_REGION_FAILED_NOTE,
   SEO_WRITE_INVALID_RESPONSE,
@@ -283,6 +284,7 @@ export class SeoCoreWriteHandler {
   ): Promise<LlmTaskStepResult> {
     let next = data;
     if (!next.gscDone && !this.providers.gsc()) next = { ...next, gscDone: true, gsc: null };
+    // Без ключей подсказок нет; ключи есть — решает `expandSuggest` (язык без региона — с пометкой).
     if (next.suggested === null && !this.providers.dataForSeo()) next = { ...next, suggested: [] };
     // Часть шага удалась — пометка отказа прошлой попытки к нему больше не относится (ревью круг 2).
     if (!next.gscDone || next.suggested === null) {
@@ -317,8 +319,13 @@ export class SeoCoreWriteHandler {
     input: SeoBuildInput,
     ctx: LlmTaskContext,
   ): Promise<LlmTaskStepResult> {
-    const credentials = this.providers.dataForSeo();
-    if (!credentials || (await this.seoCore.isVolumeRecent(row.bookVersionId, row.createdAt))) {
+    const credentials = this.providers.dataForSeoFor(input.language);
+    if (!credentials) {
+      // Ключи есть, а региона у языка нет — причина пропуска подсказок видна у шага.
+      const note = this.providers.dataForSeo() ? SEO_VOLUME_NO_REGION_NOTE : null;
+      return this.expandNext(row, { ...data, suggested: [] }, note);
+    }
+    if (await this.seoCore.isVolumeRecent(row.bookVersionId, row.createdAt)) {
       return this.expandNext(row, { ...data, suggested: [] });
     }
     const seeds = suggestSeeds(input);
@@ -378,8 +385,14 @@ export class SeoCoreWriteHandler {
     input: SeoBuildInput,
     ctx: LlmTaskContext,
   ): Promise<LlmTaskStepResult> {
-    const credentials = this.providers.dataForSeo();
-    if (!credentials) return this.save(row, withStepDone(data, 'volume', 'skipped', null));
+    if (!this.providers.dataForSeo()) {
+      return this.save(row, withStepDone(data, 'volume', 'skipped', null));
+    }
+    const credentials = this.providers.dataForSeoFor(input.language);
+    if (!credentials) {
+      const skipped = withStepDone(data, 'volume', 'skipped', null);
+      return this.save(row, withStepNote(skipped, 'volume', SEO_VOLUME_NO_REGION_NOTE));
+    }
     // `done`, а не `skipped`: пропуск записал бы `volumeSource: estimate` поверх измеренного ядра.
     if (await this.seoCore.isVolumeRecent(row.bookVersionId, row.createdAt)) {
       const kept = withStepDone(data, 'volume', 'done', 0, { volumes: null });

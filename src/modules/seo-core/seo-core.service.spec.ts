@@ -149,7 +149,9 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         return Promise.resolve();
       }),
     };
-    const providers = { state: () => opts.providers ?? { volume: 'estimate', gsc: false } };
+    const providers = {
+      state: jest.fn(() => opts.providers ?? { volume: 'estimate', gsc: false }),
+    };
     return {
       svc: new SeoCoreService(
         prisma as unknown as PrismaService,
@@ -161,6 +163,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       order,
       usage,
       events,
+      providers,
     };
   }
 
@@ -669,9 +672,12 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
   });
 
   it('get: the providers state comes with the core, without keys', async () => {
-    const { svc } = service({ providers: { volume: 'dataforseo', gsc: true } });
+    const { svc, providers } = service({ providers: { volume: 'dataforseo', gsc: true } });
     const core = await svc.get('v1');
     expect(core.providers).toEqual({ volume: 'dataforseo', gsc: true });
+    // Состояние — для языка версии: у ru региона DataForSEO нет (`F09 | F09-9` 12.12.2026).
+    expect(providers.state).toHaveBeenCalledTimes(1);
+    expect(providers.state).toHaveBeenCalledWith('ru');
   });
 
   it('build: re-places only unlocked rows, guarded by editorLocked: false', async () => {

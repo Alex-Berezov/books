@@ -2,7 +2,8 @@ import { HttpException, NotFoundException } from '@nestjs/common';
 import { seedSeoCandidates } from '../../seo-core/seo-seed';
 import type { SeoBuildInput } from '../../seo-core/seo-core.service';
 import { newVersionInput } from './seo-core-estimate';
-import { Prisma } from '@prisma/client';
+import { Language, Prisma } from '@prisma/client';
+import { hasSeoRegion } from '../../seo-core/regions';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmBudgetService } from '../../llm/llm-budget.service';
 import { LlmError } from '../../llm/llm.errors';
@@ -54,6 +55,7 @@ describe('SeoCoreWriteService (F09-3)', () => {
       gsc?: boolean;
       data?: object | null;
       isVolumeRecent?: boolean;
+      language?: 'ru' | 'en';
     } = {},
   ) {
     const tx = {
@@ -107,7 +109,7 @@ describe('SeoCoreWriteService (F09-3)', () => {
     const seoCore = {
       isVolumeRecent: jest.fn().mockResolvedValue(opts.isVolumeRecent ?? false),
       buildInput: jest.fn().mockResolvedValue({
-        language: 'ru',
+        language: opts.language ?? 'en',
         ctx: {
           lexicon: SEO_LEXICONS.ru,
           title: 'обломов',
@@ -133,6 +135,8 @@ describe('SeoCoreWriteService (F09-3)', () => {
       handler as unknown as SeoCoreWriteHandler,
       {
         dataForSeo: () => (opts.dataForSeo ? { login: 'l', password: 'p' } : null),
+        dataForSeoFor: (language: Language) =>
+          opts.dataForSeo && hasSeoRegion(language) ? { login: 'l', password: 'p' } : null,
         gsc: () => (opts.gsc ? { clientEmail: 'e', privateKey: 'k', siteUrl: 's' } : null),
       } as unknown as SeoProvidersConfig,
     );
@@ -155,11 +159,14 @@ describe('SeoCoreWriteService (F09-3)', () => {
     const off = setup({ unlocked: 0 });
     expect((await off.service.estimate('v1')).providerUsd).toBe('0.00000000');
     const on = setup({ unlocked: 0, dataForSeo: true });
-    // 50 шаблонов + 300 модели + 100 подсказок + 200 GSC = 650 фраз: одна задача ru ($0.075) и две
+    // 50 шаблонов + 300 модели + 100 подсказок + 200 GSC = 650 фраз: одна задача en ($0.075) и две
     // затравки подсказок (название + автор, название) по $0.02
     expect((await on.service.estimate('v1')).providerUsd).toBe('0.11500000');
     const big = setup({ unlocked: 4000, dataForSeo: true });
     expect((await big.service.estimate('v1')).providerUsd).toBe('0.30000000');
+    // ru без региона DataForSEO (решение `F09 | F09-9` 12.12.2026): ключи есть, платить нечего.
+    const ru = setup({ unlocked: 0, dataForSeo: true, language: 'ru' });
+    expect((await ru.service.estimate('v1')).providerUsd).toBe('0.00000000');
   });
 
   // F09-8 (решение `F09 | F09-8` Q4): частоту мерили меньше 90 дней назад - платить нечего.
@@ -182,6 +189,8 @@ describe('SeoCoreWriteService (F09-3)', () => {
         ?.sub(off?.get('en') ?? 0)
         .toString(),
     ).toBe('0.119'); // ещё пакет разметки 0.004, две затравки 0.04, замер 0.075
+    const ruOn = await setup({ dataForSeo: true }).service.upperUsd('v1', ['ru']);
+    expect(ruOn?.get('ru')?.toString()).toBe(off?.get('ru')?.toString());
     // GSC бесплатен, но его 200 запросов идут в разметку: ещё два пакета по 0.002 × 2.
     const gsc = await setup({ gsc: true }).service.upperUsd('v1', ['en']);
     expect(
@@ -320,7 +329,7 @@ describe('SeoCoreWriteService (F09-3)', () => {
     const both = await setup({ unlocked: 0, dataForSeo: true, gsc: true }).service.estimate('v1');
     expect(plain).toMatchObject({ queries: 350, batches: 4 });
     expect(both).toMatchObject({ queries: 650, batches: 7 });
-    // 650 + 0 закреплённых — одна задача ru, две затравки
+    // 650 + 0 закреплённых — одна задача en, две затравки
     expect(both.providerUsd).toBe('0.11500000');
     // 950 фраз (300 незакреплённых) против 1250 с GSC — одна задача против двух
     const noGsc = await setup({ unlocked: 500, dataForSeo: true }).service.estimate('v1');

@@ -1,4 +1,5 @@
-import { ContentDraft, LlmTask, Prisma } from '@prisma/client';
+import { ContentDraft, Language, LlmTask, Prisma } from '@prisma/client';
+import { hasSeoRegion } from '../../seo-core/regions';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmService } from '../../llm/llm.service';
 import type { LlmTaskService } from '../../llm-worker/llm-task.service';
@@ -17,6 +18,7 @@ import {
   SEO_CORE_CLASSIFY_STAGE,
   SEO_CORE_EXPAND_STAGE,
   SEO_WRITE_INVALID_RESPONSE,
+  SEO_VOLUME_NO_REGION_NOTE,
   SEO_WRITE_STEP_UNKNOWN,
 } from './seo-core-write.constants';
 import {
@@ -35,7 +37,7 @@ import { SeoCoreWriteHandler } from './seo-core-write.handler';
  */
 describe('SeoCoreWriteHandler (F09-3)', () => {
   const input: SeoBuildInput = {
-    language: 'ru',
+    language: 'en',
     ctx: {
       lexicon: SEO_LEXICONS.ru,
       title: 'обломов',
@@ -68,6 +70,8 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     /** Нормализованные фразы ядра версии (резерв подсказок, X5). */
     core?: string[];
     isVolumeRecent?: boolean;
+    /** Язык версии; по умолчанию `en` — у него есть регион DataForSEO. */
+    language?: SeoBuildInput['language'];
   }
 
   function setup(
@@ -81,7 +85,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       status: 'building',
       operationId: 'op-1',
       bookVersionId: 'v1',
-      language: 'ru',
+      language: providerSetup.language ?? 'en',
       data,
     } as unknown as ContentDraft;
     const prisma = {
@@ -156,7 +160,9 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       }),
     };
     const seoCore = {
-      buildInput: jest.fn().mockResolvedValue(input),
+      buildInput: jest
+        .fn()
+        .mockResolvedValue({ ...input, language: providerSetup.language ?? input.language }),
       isVolumeRecent: jest.fn().mockResolvedValue(providerSetup.isVolumeRecent ?? false),
       // Записано строк: новые и перенесённые (`writeBuild` считает сам); отметку шага ход пишет
       // в той же транзакции — `onWritten` получает транзакцию записи ядра.
@@ -172,10 +178,10 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
         },
       ),
     };
+    const keys = providerSetup.dataForSeo ? { login: 'dfs-login', password: 'dfs-password' } : null;
     const providers = {
-      dataForSeo: jest.fn(() =>
-        providerSetup.dataForSeo ? { login: 'dfs-login', password: 'dfs-password' } : null,
-      ),
+      dataForSeo: jest.fn(() => keys),
+      dataForSeoFor: jest.fn((language: Language) => (hasSeoRegion(language) ? keys : null)),
       gsc: jest.fn(() =>
         providerSetup.gsc
           ? {
@@ -563,7 +569,7 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       expect(dataForSeo.suggestions).toHaveBeenCalledWith(
         expect.anything(),
         ['Обломов Иван Гончаров', 'Обломов'],
-        'ru',
+        'en',
         100,
         { beforeAttempt: ctx.renewLease, signal: ctx.signal },
       );
@@ -906,6 +912,74 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       await handler.handler.run(TASK, ctx);
       expect(volumes).not.toHaveBeenCalled();
       expect(readSeoWriteData(row.data).steps[3]).toMatchObject({ status: 'done', note: null });
+    });
+
+    // Решение `F09 | F09-9` 12.12.2026: Россию DataForSEO не обслуживает — ru с ключами идёт как без них.
+    it('ru with keys: no suggestions and no volume call, volume skipped with the no-region note', async () => {
+      const expandVolumes = jest.fn();
+      const suggestions = jest.fn();
+      const expand = setup(
+        [],
+        { ...emptySeoWriteData(), step: 2, expanded: [], gscDone: true },
+        { dataForSeo: { volumes: expandVolumes, suggestions }, language: 'ru' },
+      );
+      expect(await expand.handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(suggestions).not.toHaveBeenCalled();
+      expect(expandVolumes).not.toHaveBeenCalled();
+      expect(expand.seoCore.isVolumeRecent).not.toHaveBeenCalled();
+      expect(readSeoWriteData(expand.row.data)).toMatchObject({ suggested: [] });
+      expect(readSeoWriteData(expand.row.data).steps[1]).toMatchObject({
+        status: 'done',
+        note: SEO_VOLUME_NO_REGION_NOTE,
+      });
+      // Замер моложе 90 дней не меняет причину: у ru региона нет, пропуск с пометкой «нет региона».
+      const volumes = jest.fn();
+      const volume = setup(
+        [],
+        { ...emptySeoWriteData(), step: 4, rows: [buildRow('портрет дориана грея')] },
+        { dataForSeo: { volumes, suggestions: jest.fn() }, language: 'ru', isVolumeRecent: true },
+      );
+      expect(await volume.handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      const data = readSeoWriteData(volume.row.data);
+      expect(data.steps[3]).toMatchObject({
+        status: 'skipped',
+        count: null,
+        note: SEO_VOLUME_NO_REGION_NOTE,
+      });
+      expect(volumeSourceOf(data)).toBe('estimate');
+      expect(volumes).not.toHaveBeenCalled();
+    });
+
+    it('ru with keys, a new build: the expand step goes through the suggestion part and gets the note', async () => {
+      const suggestions = jest.fn();
+      const { handler, row } = setup(
+        [{ queries: ['портрет дориана грея цитаты'] }],
+        { ...emptySeoWriteData(), step: 2 },
+        { dataForSeo: { suggestions }, language: 'ru' },
+      );
+      for (let i = 0; i < 4 && readSeoWriteData(row.data).step === 2; i++) {
+        await handler.handler.run(TASK, ctx);
+      }
+      expect(readSeoWriteData(row.data).steps[1]).toMatchObject({
+        status: 'done',
+        note: SEO_VOLUME_NO_REGION_NOTE,
+      });
+      expect(suggestions).not.toHaveBeenCalled();
+    });
+
+    it('ru without keys: skipped as without keys, no region note', async () => {
+      const { handler, row, dataForSeo } = setup(
+        [],
+        { ...emptySeoWriteData(), step: 4, rows: [buildRow('портрет дориана грея')] },
+        { language: 'ru' },
+      );
+      expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'continue' });
+      expect(readSeoWriteData(row.data).steps[3]).toMatchObject({
+        status: 'skipped',
+        count: null,
+        note: null,
+      });
+      expect(dataForSeo.volumes).not.toHaveBeenCalled();
     });
 
     it('volume source: estimate when skipped, kept when no number came, dataforseo with one', () => {

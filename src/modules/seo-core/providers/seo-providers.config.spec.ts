@@ -27,7 +27,7 @@ describe('SeoProvidersConfig (F09-4)', () => {
       const c = config(env);
       expect(c.dataForSeo()).toBeNull();
       expect(c.gsc()).toBeNull();
-      expect(c.state()).toEqual({ volume: 'estimate', gsc: false });
+      expect(c.state('en')).toEqual({ volume: 'estimate', gsc: false });
     }
   });
 
@@ -48,8 +48,11 @@ describe('SeoProvidersConfig (F09-4)', () => {
       privateKey: KEY,
       siteUrl: 'sc-domain:bibliaris.com',
     });
-    expect(c.state()).toEqual({ volume: 'dataforseo', gsc: true });
-    expect(JSON.stringify(c.state())).not.toMatch(/login|pass|BEGIN|gserviceaccount/);
+    expect(c.state('en')).toEqual({ volume: 'dataforseo', gsc: true });
+    // Решение `F09 | F09-9` 12.12.2026: у ru нет региона DataForSEO — в шапке оценка модели.
+    expect(c.state('ru')).toEqual({ volume: 'estimate', gsc: true });
+    expect(c.state('en')).toEqual({ volume: 'dataforseo', gsc: true });
+    expect(JSON.stringify(c.state('en'))).not.toMatch(/login|pass|BEGIN|gserviceaccount/);
   });
 
   it.each([
@@ -80,12 +83,12 @@ describe('SeoProvidersConfig (F09-4)', () => {
       GSC_SITE_URL: 'sc-domain:x',
     };
     const c = config(env);
-    c.state();
-    c.state();
+    c.state('en');
+    c.state('en');
     c.gsc();
     expect(warn).toHaveBeenCalledTimes(1);
     env.GSC_SERVICE_ACCOUNT_JSON = '{worse';
-    c.state();
+    c.state('en');
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
@@ -97,8 +100,8 @@ describe('SeoProvidersConfig (F09-4)', () => {
       SeoProvidersResponseDto.prototype,
       'volume',
     ) as { enum: string[] };
-    const off = config({}).state().volume;
-    const on = config({ DATAFORSEO_LOGIN: 'l', DATAFORSEO_PASSWORD: 'p' }).state().volume;
+    const off = config({}).state('en').volume;
+    const on = config({ DATAFORSEO_LOGIN: 'l', DATAFORSEO_PASSWORD: 'p' }).state('en').volume;
     expect([...meta.enum].sort()).toEqual([off, on].sort());
   });
 });

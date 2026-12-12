@@ -14467,7 +14467,7 @@ export interface components {
       count: number | null;
       /** @enum {string} */
       name: 'seed' | 'expand' | 'clean' | 'volume' | 'classify' | 'write';
-      /** @description suggestions_ceiling - expand: DataForSEO suggestions skipped, the ceiling is kept for the volume; comma-separated codes: volume_partial - volume: the rest of the queries did not fit the 0.30 USD ceiling, they keep their previous volume or the estimate of the model; volume_none_fit - volume: no query fit the ceiling, nothing was asked or paid; volume_recent - volume: measured less than 90 days ago, DataForSEO was not asked; volume_region_failed:<country> - a region had no data, the volume is the sum of the other regions; volume_provider_failed - DataForSEO refused a later chunk, the measured chunks are kept (the reason is in the server log); SEO_PROVIDER_FAILED:<GSC|DataForSEO> - that provider refused, the step failed (Continue repeats it; cleared once the step is done) */
+      /** @description suggestions_ceiling - expand: DataForSEO suggestions skipped, the ceiling is kept for the volume; comma-separated codes: volume_partial - volume: the rest of the queries did not fit the 0.30 USD ceiling, they keep their previous volume or the estimate of the model; volume_none_fit - volume: no query fit the ceiling, nothing was asked or paid; volume_recent - volume: measured less than 90 days ago, DataForSEO was not asked; volume_no_region - volume: DataForSEO has no region for the language of the version (ru), nothing was asked, the volume is the estimate of the model; volume_region_failed:<country> - a region had no data, the volume is the sum of the other regions; volume_provider_failed - DataForSEO refused a later chunk, the measured chunks are kept (the reason is in the server log); SEO_PROVIDER_FAILED:<GSC|DataForSEO> - that provider refused, the step failed (Continue repeats it; cleared once the step is done) */
       note: string | null;
       /**
        * @description skipped - volume: no provider, the tier comes from the classification
@@ -14677,7 +14677,7 @@ export interface components {
       /** @description Search Console key and property are set */
       gsc: boolean;
       /**
-       * @description dataforseo: DataForSEO keys are set; estimate: the model estimates the tier
+       * @description dataforseo: DataForSEO keys are set and the language of the version has a DataForSEO region; estimate: the model estimates the tier (no keys, or no region: ru)
        * @enum {string}
        */
       volume: 'dataforseo' | 'estimate';

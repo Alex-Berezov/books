@@ -37,6 +37,12 @@ export const SEO_VOLUME_NONE_FIT_NOTE = 'volume_none_fit';
 export const SEO_VOLUME_RECENT_NOTE = 'volume_recent';
 
 /**
+ * У языка версии нет региона DataForSEO (`ru`: Россию DataForSEO не обслуживает): подсказки и частота
+ * пропущены при заданных ключах, частота — оценка модели (решение `F09 | F09-9` 12.12.2026).
+ */
+export const SEO_VOLUME_NO_REGION_NOTE = 'volume_no_region';
+
+/**
  * Задача региона отказала, частота — по ответившим регионам (решение `F09 | F09-4 круг 2` V2):
  * пометка `volume_region_failed:<страна>`.
  */

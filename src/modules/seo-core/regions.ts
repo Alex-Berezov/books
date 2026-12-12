@@ -14,9 +14,11 @@ export interface SeoRegion {
  * Список правится здесь, без миграции. Коды мест — справочник `locations` DataForSEO (сверить
  * на живой проверке с ключами). Регион без данных отвечает ошибкой задачи: при ответе другого
  * региона того же куска частота — сумма ответивших с пометкой места (решение `F09 | F09-4 круг 2` V2).
+ * Язык без регионов DataForSEO не спрашивает вовсе: частота — оценка модели. Так у `ru` — Россию
+ * DataForSEO не обслуживает ни в одном сервисе (задача отвечает 40501), решение `F09 | F09-9` 12.12.2026.
  */
 export const SEO_REGIONS: Readonly<Record<Language, readonly SeoRegion[]>> = {
-  ru: [{ country: 'Russia', locationCode: 2643, languageCode: 'ru' }],
+  ru: [],
   en: [{ country: 'United States', locationCode: 2840, languageCode: 'en' }],
   es: [
     { country: 'Spain', locationCode: 2724, languageCode: 'es' },
@@ -28,3 +30,6 @@ export const SEO_REGIONS: Readonly<Record<Language, readonly SeoRegion[]>> = {
     { country: 'Portugal', locationCode: 2620, languageCode: 'pt' },
   ],
 };
+
+/** Есть ли у языка регион DataForSEO: нет — подсказки и частота пропускаются, как без ключей. */
+export const hasSeoRegion = (language: Language): boolean => SEO_REGIONS[language].length > 0;

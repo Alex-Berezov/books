@@ -1,7 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Language } from '@prisma/client';
 import { createPrivateKey } from 'node:crypto';
 import { isRecord } from '../../../shared/prisma/json-record.util';
+import { hasSeoRegion } from '../regions';
 
 export interface DataForSeoCredentials {
   login: string;
@@ -54,6 +56,14 @@ export class SeoProvidersConfig {
     return login && password ? { login, password } : null;
   }
 
+  /**
+   * Ключи DataForSEO для языка версии — единственное место решения «спрашивать ли DataForSEO»: язык
+   * без региона (`ru`, решение `F09 | F09-9` 12.12.2026) получает `null`, как без ключей.
+   */
+  dataForSeoFor(language: Language): DataForSeoCredentials | null {
+    return hasSeoRegion(language) ? this.dataForSeo() : null;
+  }
+
   gsc(): GscCredentials | null {
     const raw = filled(this.config.get<string>('GSC_SERVICE_ACCOUNT_JSON'));
     const siteUrl = filled(this.config.get<string>('GSC_SITE_URL'));
@@ -101,9 +111,13 @@ export class SeoProvidersConfig {
     this.logger.warn(message);
   }
 
-  state(): SeoProvidersState {
+  /**
+   * Источники для шапки вкладки. С языком версии: язык без региона DataForSEO (`ru`, решение
+   * `F09 | F09-9` 12.12.2026) — `estimate`, хоть ключи и есть.
+   */
+  state(language: Language): SeoProvidersState {
     return {
-      volume: this.dataForSeo() ? 'dataforseo' : 'estimate',
+      volume: this.dataForSeoFor(language) ? 'dataforseo' : 'estimate',
       gsc: this.gsc() !== null,
     };
   }

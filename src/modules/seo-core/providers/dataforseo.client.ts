@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Language } from '@prisma/client';
-import { SEO_REGIONS, type SeoRegion } from '../regions';
+import { hasSeoRegion, SEO_REGIONS, type SeoRegion } from '../regions';
 import { externalSeoPhrase, normalizeSeoPhrase, seoWords } from '../seo-normalize';
 import { isRecord } from '../../../shared/prisma/json-record.util';
 import {
@@ -137,6 +137,7 @@ export function dataForSeoVolumeReserve(count: number, language: Language): Pris
  * целые задачи во всех регионах языка по цене задачи сверху.
  */
 export function dataForSeoAffordable(spent: Prisma.Decimal, language: Language): number {
+  if (!hasSeoRegion(language)) return 0;
   const tasks = SEO_PROVIDER_CEILING_USD.sub(spent)
     .div(DATAFORSEO_VOLUME_TASK_USD)
     .floor()
@@ -181,6 +182,9 @@ export class DataForSeoClient {
     const failedRegions = new Set<string>();
     let costUsd = new Prisma.Decimal(0);
     let asked = 0;
+    // Язык без региона (`ru`, `F09 | F09-9` 12.12.2026): не спрошено ничего, а не «спрошено, чисел нет».
+    if (!hasSeoRegion(language))
+      return { volumes, asked, costUsd, failedRegions: [], failure: null };
     for (let i = 0; i < measurable.length; i += DATAFORSEO_VOLUME_CHUNK) {
       const chunkPrice = DATAFORSEO_VOLUME_TASK_USD.mul(SEO_REGIONS[language].length);
       if (spent.add(costUsd).add(chunkPrice).gt(SEO_PROVIDER_CEILING_USD)) break;
@@ -258,9 +262,10 @@ export class DataForSeoClient {
     limit: number,
     call: SeoProviderCall = {},
   ): Promise<DataForSeoSuggestions> {
-    const region: SeoRegion = SEO_REGIONS[language][0];
     const phrases: string[] = [];
     let costUsd = new Prisma.Decimal(0);
+    if (!hasSeoRegion(language)) return { phrases, costUsd };
+    const region: SeoRegion = SEO_REGIONS[language][0];
     for (const seed of seeds) {
       const task = await this.task(credentials, DATAFORSEO_SUGGEST_URL, costUsd, call, {
         keyword: seed,

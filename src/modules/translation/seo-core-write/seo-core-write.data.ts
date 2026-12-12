@@ -30,8 +30,8 @@ export interface SeoWriteStep {
   count: number | null;
   /**
    * Пометки шага кодами через запятую (`F09-4`): `suggestions_ceiling`, `volume_none_fit`,
-   * `volume_recent` — мерили меньше 90 дней назад, `volume_partial` — часть не
-   * спрошена (потолок U6 или отказ позднего куска), `volume_region_failed:<страна>`,
+   * `volume_recent` — мерили меньше 90 дней назад, `volume_no_region` — у языка нет региона
+   * DataForSEO (ключи есть), `volume_partial` — часть не спрошена (потолок U6 или отказ позднего куска), `volume_region_failed:<страна>`,
    * `volume_provider_failed` — удачный шаг; `SEO_PROVIDER_FAILED:<GSC|DataForSEO>` — отказ провайдера, шаг не прошёл
    * (сбрасывается `withStepDone`).
    */

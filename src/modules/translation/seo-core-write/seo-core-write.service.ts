@@ -125,11 +125,13 @@ export class SeoCoreWriteService {
       unlocked: 0,
       locked: 0,
       hasGsc: this.providers.gsc() !== null,
-      hasDataForSeo: this.providers.dataForSeo() !== null,
     };
     return new Map(
       languages.map((language) => {
-        const { usd, providerUsd } = seoBuildUsd(calls, newVersionInput(source, language), scope);
+        const { usd, providerUsd } = seoBuildUsd(calls, newVersionInput(source, language), {
+          ...scope,
+          hasDataForSeo: this.providers.dataForSeoFor(language) !== null,
+        });
         return [language, usd.add(providerUsd)] as const;
       }),
     );
@@ -161,7 +163,7 @@ export class SeoCoreWriteService {
       unlocked,
       locked,
       hasGsc: this.providers.gsc() !== null,
-      hasDataForSeo: this.providers.dataForSeo() !== null && !isVolumeRecent,
+      hasDataForSeo: this.providers.dataForSeoFor(input.language) !== null && !isVolumeRecent,
     });
     const suggestedLimitUsd = usd.mul(DRAFT_LIMIT_FACTOR);
     return {

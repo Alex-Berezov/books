@@ -8,7 +8,7 @@ import {
   dataForSeoMeasurable,
   dataForSeoVolumeReserve,
 } from './dataforseo.client';
-import { SEO_REGIONS } from '../regions';
+import { hasSeoRegion, SEO_REGIONS } from '../regions';
 import { SeoProviderError, type SeoProviderHttp, SeoProviderInterrupted } from './provider-http';
 import { dfsSuggestAnswer, dfsVolumeAnswer } from './providers.spec-fixtures';
 
@@ -279,6 +279,27 @@ describe('DataForSeoClient (F09-4)', () => {
     expect(dataForSeoAffordable(new Prisma.Decimal('0.5'), 'en')).toBe(0);
   });
 
+  // Решение `F09 | F09-9` 12.12.2026: Россию DataForSEO не обслуживает (40501) — у ru регионов нет.
+  it('a language without a region: nothing affordable, no reserve, suggestions without a call', async () => {
+    expect(hasSeoRegion('ru')).toBe(false);
+    expect(hasSeoRegion('en')).toBe(true);
+    expect(dataForSeoAffordable(new Prisma.Decimal(0), 'ru')).toBe(0);
+    expect(dataForSeoVolumeReserve(650, 'ru').toString()).toBe('0');
+    const { client, postJson } = setup();
+    const res = await client.suggestions(creds, ['портрет дориана грея'], 'ru', 100);
+    expect(res.phrases).toEqual([]);
+    expect(res.costUsd.toString()).toBe('0');
+    const measured = await client.volumes(creds, ['портрет дориана грея'], 'ru');
+    expect(measured).toEqual({
+      volumes: new Map(),
+      asked: 0,
+      costUsd: new Prisma.Decimal(0),
+      failedRegions: [],
+      failure: null,
+    });
+    expect(postJson).not.toHaveBeenCalled();
+  });
+
   // W1 (решение `F09 | F09-4 круг 3`): остановка или потеря аренды — не отказ провайдера, но оплаченное
   // до неё уходит наверх вместе с исходной ошибкой.
   it('a stop in the middle: SeoProviderInterrupted with the paid cost and the original error', async () => {
@@ -338,7 +359,7 @@ describe('DataForSeoClient (F09-4)', () => {
         ]),
       ),
     ).toEqual({
-      ru: [['Russia', 2643, 'ru']],
+      ru: [],
       en: [['United States', 2840, 'en']],
       es: [
         ['Spain', 2724, 'es'],

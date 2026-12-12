@@ -219,8 +219,8 @@ export class SeoCoreService {
   ) {}
 
   async get(versionId: string): Promise<SeoCoreResponseDto> {
-    await this.requireVersion(versionId);
-    return this.view(versionId);
+    const version = await this.requireVersion(versionId);
+    return this.view(versionId, version.language);
   }
 
   /** Данные сборки: правила, затравка шаблонами (`product.md` §3 п.1) и вход модели. */
@@ -586,7 +586,7 @@ export class SeoCoreService {
 
   async exportCsv(versionId: string): Promise<{ fileName: string; csv: string }> {
     const version = await this.requireVersion(versionId);
-    const core = await this.view(versionId);
+    const core = await this.view(versionId, version.language);
     const rows: SeoCsvRow[] = core.sections.flatMap((section) =>
       section.keywords.map((k) => ({
         phrase: k.phrase,
@@ -701,7 +701,7 @@ export class SeoCoreService {
     };
   }
 
-  private async view(versionId: string): Promise<SeoCoreResponseDto> {
+  private async view(versionId: string, language: Language): Promise<SeoCoreResponseDto> {
     const core = await this.prisma.seoCore.findUnique({
       where: { bookVersionId: versionId },
       select: {
@@ -726,7 +726,7 @@ export class SeoCoreService {
       builtAt: core?.builtAt ?? null,
       volumeSource: core?.volumeSource ?? null,
       lastCostUsd: core?.lastCostUsd == null ? null : Number(core.lastCostUsd),
-      providers: this.providers.state(),
+      providers: this.providers.state(language),
       gscSyncedAt: core?.gscSyncedAt ?? null,
       total: keywords.length,
       sections,
