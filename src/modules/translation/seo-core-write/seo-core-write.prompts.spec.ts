@@ -15,6 +15,7 @@ import {
   SEO_EXPAND_MAX,
 } from './seo-core-write.constants';
 import {
+  JUNK_QUERY_RULE,
   KEYLESS_THING_RULE,
   MINOR_CHARACTER_RULE,
   SEO_MODEL_TARGETS,
@@ -116,6 +117,21 @@ describe('seo-core-write stages and prompts (F09-3)', () => {
     expect(user).toContain('stolz (character): Andrei Stolz');
     expect(user).toContain('1: oblomov sofa\n2 [check]: anna and the king');
     expect(user).toContain('other titles: NONE');
+  });
+
+  // F09-9, выгрузка владельца 13.12.2026: название на двух языках, искажённое название и чужое слово —
+  // нецелевые; падежная форма названия, иноязычное название, автор и «online» — нет (ревью круг 1).
+  it('classification prompt: junk queries are offtopic, title forms and borrowed words are not', () => {
+    const [system] = seoClassifyRequest(GOLDEN_CLASSIFY_INPUT).messages.map((m) => m.content);
+    expect(system).toContain(`or not about this book, ${JUNK_QUERY_RULE}otherwise "". `);
+    expect(JUNK_QUERY_RULE).toContain('repeats the title in two languages');
+    expect(JUNK_QUERY_RULE).toContain('a word added inside the title');
+    expect(JUNK_QUERY_RULE).toContain('another grammatical form of a title word');
+    expect(JUNK_QUERY_RULE).toContain(
+      'neither a title of the book in any language, nor the name of its author',
+    );
+    expect(JUNK_QUERY_RULE).toContain('(such as "online")');
+    expect(JUNK_QUERY_RULE).toContain('a name of a character written in another alphabet');
   });
 
   // F09-5, хвост живой проверки F09-3: второстепенный герой без своего ключа не привязывается

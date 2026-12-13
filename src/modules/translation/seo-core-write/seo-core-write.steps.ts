@@ -3,6 +3,7 @@ import type { SeoBuildEntity, SeoBuildInput } from '../../seo-core/seo-core.serv
 import {
   SEO_EXCLUDE_FOREIGN_WORK,
   SEO_EXCLUDE_OFFTOPIC,
+  SEO_FINAL_RULES,
   seoRuleOf,
   type SeoModelVerdict,
 } from '../../seo-core/seo-distribute';
@@ -41,8 +42,9 @@ function rowOf(
     origin,
     tier: null,
     check: !mentionsBook(normalized, input),
-    // Пиратская фраза и «читать онлайн» без читалки — исключения правил кода: модели не нужны.
-    classify: rule !== 'piracy' && rule !== 'noReader',
+    // Окончательные исключения кода (пиратская фраза, склейка алфавитов) и «читать онлайн» без читалки
+    // модели не нужны; `noReader` не окончательное — ответ модели его перекрывает (`placeWithModel`).
+    classify: !SEO_FINAL_RULES.has(rule) && rule !== 'noReader',
     model: null,
   };
 }

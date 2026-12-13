@@ -165,6 +165,25 @@ export const KEYLESS_THING_RULE =
   'is never "world" or "world_entity": put a detail of the plot in "summary", a symbol or theme ' +
   'in "analysis", a question in "main_faq". ';
 
+/**
+ * Мусор, который модель оставляла в ядре (`F09-9`, выгрузка владельца 13.12.2026): чужое слово
+ * внутри запроса («портрет дориана грея homosexual подтекст», «… цитаты basil»), название на двух
+ * языках подряд, искажённое название («the picture of dorian and gray»). Не мусор (ревью круг 1): падежная
+ * форма названия («краткое содержание портрета дориана грея»), название книги на любом языке («the great
+ * gatsby resumen» — в BOOK его может не быть), имя автора, слово, которое язык берёт как есть
+ * («leer online» шаблона es; «pdf» — пиратский маркер, его исключает код раньше). Имя героя чужим
+ * алфавитом в запросе («… цитаты basil» в ru) — мусор:
+ * мира на проде нет, и сверка с блоком ENTITIES его бы не поймала.
+ */
+export const JUNK_QUERY_RULE =
+  'or junk: it repeats the title in two languages; it garbles the title, a word added inside the ' +
+  'title or a word of the title replaced by another word (another grammatical form of a title word, ' +
+  'such as another case or number, or a usual variant of the title in this language, is not a ' +
+  'change); it has a word of another language that is ' +
+  'neither a title of the book in any language, nor the name of its author, nor a word that readers ' +
+  'of this language use as it is (such as "online") - a name of a character written in ' +
+  'another alphabet than the query is such a word; ';
+
 /** Стадия `seo_core_classify`: группа частоты, исключение, раздел и намерение каждого запроса. */
 export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
   const language = `${LANGUAGE_NAMES[input.language]} (language code "${input.language}")`;
@@ -190,7 +209,9 @@ export function seoClassifyRequest(input: SeoClassifyInput): ShapedRequest {
     'title, or about a film or series as such, without a link to the text of the book: its cast, ' +
     'actors, release date, trailer, where to watch it; a query that compares an adaptation with ' +
     'the book or asks how the film differs from the text is not excluded. ' +
-    `"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless, cut off in the middle so that it is not a complete query ("the book is related to", "can one call the book"; the title alone or with a word like "about" or "ending" is complete), or not about this book, otherwise "". ` +
+    `"${SEO_EXCLUDE_OFFTOPIC}" when it is meaningless, cut off in the middle so that it is not a complete query ("the book is related to", "can one call the book"; the title alone or with a word like "about" or "ending" is complete), or not about this book, ` +
+    JUNK_QUERY_RULE +
+    'otherwise "". ' +
     'Queries marked [check] name neither the book, nor its author, nor its characters: check them ' +
     'for another work with particular care. ' +
     (input.queries.some((q) => q.page) ? GSC_HINT_RULE : '') +

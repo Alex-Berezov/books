@@ -49,12 +49,18 @@ describe('seo-core-write steps (F09-3)', () => {
   };
   const entities = new Map<string, SeoBuildEntity>(input.entities.map((e) => [e.key, e]));
 
-  it('seed rows: piracy and read online without a reader do not go to the model', () => {
-    const rows = cleanRows(seedRows(input), fromModel('обломов читать онлайн'), [], input);
+  it('seed rows: piracy, a mixed-script word and read online without a reader do not go to the model', () => {
+    const rows = cleanRows(
+      seedRows(input),
+      fromModel('обломов читать онлайн', 'обломовpreface'),
+      [],
+      input,
+    );
     expect(rows.map((r) => [r.normalized, r.origin, r.classify])).toEqual([
       ['обломов краткое содержание', 'template', true],
       ['обломов скачать', 'template', false],
       ['обломов читать онлайн', 'llm', false],
+      ['обломовpreface', 'llm', false],
     ]);
   });
 

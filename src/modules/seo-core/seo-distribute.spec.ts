@@ -114,6 +114,45 @@ const CASES: Case[] = [
     'dom casmurro baixar pdf',
     { target: 'excluded', excludeReason: 'piracy' },
   ],
+  // Правило 1, склейка алфавитов (`F09-9`, выгрузка владельца 13.12.2026): слово из кириллицы
+  // и латиницы — нецелевой; латинское слово отдельно — не склейка, его судит модель.
+  [
+    '1 mixed script',
+    'ru',
+    OBLOMOV,
+    'обломовpreface',
+    { target: 'excluded', intent: 'offtopic', excludeReason: 'offtopic' },
+  ],
+  [
+    '1 mixed script',
+    'ru',
+    OBLOMOV,
+    'обломов opиентироваться',
+    { target: 'excluded', excludeReason: 'offtopic' },
+  ],
+  ['1 mixed script', 'ru', OBLOMOV, 'обломов preface', { target: 'main_description' }],
+  // Слово названия или имени героя со склейкой — так книга названа у нас, не мусор.
+  [
+    '1 mixed script',
+    'ru',
+    { title: 'Ultraфиолет', author: 'Иван Петров', entities: [] },
+    'ultraфиолет краткое содержание',
+    { target: 'summary' },
+  ],
+  [
+    '1 mixed script',
+    'ru',
+    { title: 'Ночной город', author: 'Иван Петров', entities: [{ id: 'xmen', forms: ['Xмен'] }] },
+    'xмен характеристика',
+    { target: 'world_entity', worldEntityId: 'xmen' },
+  ],
+  [
+    '1 mixed script',
+    'ru',
+    { title: 'Ночной город', author: 'Ivanов', entities: [] },
+    'ночной город ivanов',
+    { target: 'main_meta' },
+  ],
   // Правило 2: имя + маркер характеристики; имя, которого нет в названии, — и без маркера.
   [
     '2 entity by marker',
@@ -751,6 +790,79 @@ describe('F09-3: rule 7 only with the title, hidden entities, the model verdict'
     ]);
     expect(foreign).toMatchObject({ target: 'excluded', excludeReason: 'foreign_work' });
     expect(piracy).toMatchObject({ target: 'excluded', excludeReason: 'piracy' });
+  });
+
+  // `F09-9`, выгрузка владельца 13.12.2026: склейка алфавитов — правило кода, как пиратское: ни раздел,
+  // ни исключение модели не меняют её место и причину.
+  it('a model verdict does not change a mixed-script word', () => {
+    const [byTarget, byExclusion] = run([
+      ['обломовpreface', model({ target: 'analysis', intent: 'meaning' })],
+      ['обломовpreface анализ', model({ excludeReason: 'foreign_work' })],
+    ]);
+    expect(byTarget).toMatchObject({ target: 'excluded', excludeReason: 'offtopic' });
+    expect(byExclusion).toMatchObject({ target: 'excluded', excludeReason: 'offtopic' });
+  });
+
+  // Решение `F09 | F09-9` 13.12.2026: пять фраз, которые владелец вычистил руками. Склейку исключает
+  // код и без модели; остальные четыре — зона модели: без её ответа код их не исключает, с ответом
+  // Скрытый герой со склейкой в имени — так он назван у нас: «нет страницы», а не мусор.
+  it('a hidden hero with a mixed-script name is not junk', () => {
+    const [hidden] = distributeSeoCore(
+      [
+        {
+          normalized: normalizeSeoPhrase('xмен характеристика'),
+          volume: null,
+          tier: null,
+          model: null,
+        },
+      ],
+      {
+        ...ctx('ru', { title: 'Ночной город', author: 'Иван Петров', entities: [] }),
+        hiddenEntities: [{ id: 'xmen', forms: ['xмен'] }],
+      },
+      0,
+    );
+    expect(hidden).toMatchObject({ target: 'world', noPage: true });
+  });
+
+  // «offtopic» — исключены.
+  it('junk of the owner: the code excludes the glued word, the other four wait for the model verdict', () => {
+    const dorian = (language: Language) =>
+      ctx(language, {
+        title: language === 'ru' ? 'Портрет Дориана Грея' : 'The Picture of Dorian Gray',
+        author: language === 'ru' ? 'Оскар Уайльд' : 'Oscar Wilde',
+        entities: [],
+      });
+    const place = (language: Language, phrase: string, verdict: ReturnType<typeof model> | null) =>
+      distributeSeoCore(
+        [
+          {
+            normalized: normalizeSeoPhrase(phrase),
+            volume: null,
+            tier: null,
+            model: verdict as never,
+          },
+        ],
+        dorian(language),
+        0,
+      )[0];
+    expect(place('ru', 'портрет дориана греяpreface', null)).toMatchObject({
+      target: 'excluded',
+      excludeReason: 'offtopic',
+    });
+    const modelZone: Array<[Language, string]> = [
+      ['ru', 'портрет дориана грея the picture of dorian gray'],
+      ['ru', 'портрет дориана грея homosexual подтекст'],
+      ['ru', 'портрет дориана грея цитаты basil'],
+      ['en', 'the picture of dorian and gray'],
+    ];
+    for (const [language, phrase] of modelZone) {
+      expect(place(language, phrase, null).target).not.toBe('excluded');
+      expect(place(language, phrase, model({ excludeReason: 'offtopic' }))).toMatchObject({
+        target: 'excluded',
+        excludeReason: 'offtopic',
+      });
+    }
   });
 
   // `F09 | F09-9` Q2б (хвост `F09-5` R3): модель назвала строку героем без ключа — со страницы

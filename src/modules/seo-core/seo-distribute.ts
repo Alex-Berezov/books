@@ -8,7 +8,9 @@ import { isShortSeoWord, isSignificantSeoWord, seoWords } from './seo-normalize'
  * `F09 | F09-1` п.3, п.4, п.7, п.8, п.9). Без модели и без базы: чистые функции.
  *
  * Порядок — первое совпадение решает:
- * 1. пиратский маркер → `excluded` (`piracy`); чужое произведение или нецелевой — по ответу модели
+ * 1. пиратский маркер → `excluded` (`piracy`); слово, склеенное из кириллицы и латиницы
+ *    («греяpreface», «opиентироваться»), → `excluded` (`offtopic`, правило `mixedScript`, `F09-9`, выгрузка
+ *    владельца 13.12.2026); чужое произведение или нецелевой — по ответу модели
  *    (`F09-3`, `SeoModelVerdict.excludeReason`);
  * 2. имя сущности мира + маркер характеристики, или имя, которого нет в словах названия
  *    («Штольц», но не «Обломов» у романа «Обломов», п.7) → `world_entity`; сущность скрыта
@@ -90,6 +92,7 @@ export interface SeoPlacement extends SeoPlace {
  */
 export type SeoRule =
   | 'piracy'
+  | 'mixedScript'
   | 'entity'
   | 'world'
   | 'summary'
@@ -376,6 +379,30 @@ function placement(
 }
 
 /**
+ * Исключения правил кода, которые ответ модели не перекрывает (`placeWithModel`); такие строки не уходят
+ * в модель (`rowOf` хода сборки) — один список на обе стороны.
+ */
+export const SEO_FINAL_RULES: ReadonlySet<SeoRule> = new Set<SeoRule>(['piracy', 'mixedScript']);
+
+/** Слово с буквами кириллицы и латиницы сразу: склейка или подмена букв, а не запрос читателя. */
+const isMixedScriptWord = (word: string): boolean =>
+  /\p{Script=Cyrillic}/u.test(word) && /\p{Script=Latin}/u.test(word);
+
+/**
+ * Слово названия, автора или формы имени сущности (видимой или скрытой): так книга названа у нас,
+ * и склейкой оно не считается — иначе ядро книги с таким названием ушло бы в `excluded` целиком.
+ */
+const isNamedWord = (
+  word: string,
+  knownWords: ReadonlySet<string>,
+  ctx: SeoDistributeContext,
+): boolean =>
+  knownWords.has(word) ||
+  [...ctx.entities, ...(ctx.hiddenEntities ?? [])].some((e) =>
+    e.forms.some((form) => seoWords(form).includes(word)),
+  );
+
+/**
  * `measured` — группа частоты из измеренной частоты (`volume`), а не оценка модели: только такая
  * `low` переводит строку в FAQ по правилу 6 (решение `F09 | F09-3 живая проверка`).
  */
@@ -393,6 +420,11 @@ function placeByRules(
 
   if (hasMarker(rest, lexicon.piracy)) {
     return placement('excluded', 'offtopic', 'piracy', { excludeReason: SEO_EXCLUDE_PIRACY });
+  }
+  if (words.some((word) => isMixedScriptWord(word) && !isNamedWord(word, knownWords, ctx))) {
+    return placement('excluded', 'offtopic', 'mixedScript', {
+      excludeReason: SEO_EXCLUDE_OFFTOPIC,
+    });
   }
   const entity = matchEntity(words, knownWords, characterMarker, ctx.entities);
   if (entity !== null) {
@@ -523,7 +555,7 @@ export interface SeoDistributeInput {
 }
 
 /**
- * Место строки с ответом модели (Q3): пиратский маркер главнее модели; исключение модели (правило 1)
+ * Место строки с ответом модели (Q3): пиратский маркер и склейка алфавитов главнее модели; исключение модели (правило 1)
  * перекрывает правила 2–7; раздел модели — только у строки правила 8, `main_meta` среди них нет (R3):
  * строка правила 8 не бывает title/H1 книги (Q4, §4 п.8). Строка правила 8 без раздела модели берёт
  * раздел-подсказку GSC (решение `F09 | F09-4` Q5), намерение модели при этом сохраняется; правила
@@ -532,7 +564,7 @@ export interface SeoDistributeInput {
 function placeWithModel(row: SeoDistributeInput, ctx: SeoDistributeContext): RulePlacement {
   const byRules = placeByRules(row.normalized, row.tier, ctx, row.volume !== null);
   const model = row.model;
-  if (byRules.rule === 'piracy') return byRules;
+  if (SEO_FINAL_RULES.has(byRules.rule)) return byRules;
   if (model && model.excludeReason !== null) {
     return placement('excluded', 'offtopic', 'model', { excludeReason: model.excludeReason });
   }
