@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { asSecondary, seoKeywordRule } from '../../seo-core/prompt-keywords';
+import { asSecondary, secondaryOnly, seoKeywordRule } from '../../seo-core/prompt-keywords';
 import { FENCE_RULE } from '../fenced-data';
 import { codeRemark } from '../draft-quality/text-checks';
-import { PartContext } from '../draft-quality/draft-context';
+import type { SummaryContext } from './summary-sources';
 import { briefWriteRequest, fullWriteRequest, sectionWriteRequest } from './summary-write.prompts';
 import { briefPart, fullPart, NO_QUOTES, sectionPart, sectionSource } from './summary-write.parts';
 
@@ -57,20 +57,23 @@ const briefInput = {
 };
 
 /**
- * sha256 от `JSON.stringify(messages)`, снятые на коде ДО ключей SEO (`F09-5`, шаг 1): без ключей
- * запрос обязан совпасть с прежним байт в байт - иначе меняется и промпт книг без ядра.
+ * sha256 от `JSON.stringify(messages)` запросов без ключей и без названия книги: без них запрос
+ * обязан совпасть с этим байт в байт - иначе ключи или их правила утекают в промпт книг без ядра.
+ * Сняты заново на правилах подачи `F09-9` п.7a (роль героя, конкретика, мета-фразы, подзаголовки,
+ * цепочка «Очень кратко»; решение `F09 | F09-9 п.7a` C, урок L-022); прежние значения F09-5:
+ * section 8b8cb967…, full 85227503…, brief 7241385a….
  */
-const BEFORE_SEO = {
-  section: '8b8cb9679356bf3847925737fd312046e37dba8e0cc469e205770d8bd716034b',
-  sectionRedo: 'b5de394c7d9b3f5c2f300ab4c680019a0f42cd951d61a24cfad591038797f90a',
-  full: '8522750348c00dfdd8bb0ade8a33dcead8e11be458a2f08bd55860e9bde8fc41',
-  fullRedo: '4b87d4ab75e17e9f4cdeaaeb67aa5982b0a67b50bb0641d3548755fcd771ef5e',
-  brief: '7241385abe74020283a8efeed62b297472f6f3c3f29cb786673296e4b4a645b5',
-  briefRedo: 'd57e18524580ea75b079368b136fcaf52523f87286e7297960851096ce12e064',
+const NO_KEYS = {
+  section: 'c3964058e440a27faafa8f5c32324c804f46efca3c95263ebe69d31efc3fdf13',
+  sectionRedo: '6b89844b387a8dafb36525003be8a1b6a8ecc1df632dd4b945c230924637e0d7',
+  full: '9bb25b3eac7a538251cea2172fbfb0bd0078cf22ddfa0fde6db3740e9e41b9cb',
+  fullRedo: '95fb9bec9ae37c46bd89cb838b95450e737a0673326c214d3d6f3fd8d39ba44c',
+  brief: 'da1334429e406aa2a137b74aa70ce0cdbf0927315bbee7316611404d9ce609d4',
+  briefRedo: '4222efd86b1d5502408f25bb269a83af47e171a4ecacabd90388afb400ba378f',
 };
 
 describe('summary write prompts: SEO keywords (F09-5)', () => {
-  it('without keywords every request is byte for byte the one before F09-5', () => {
+  it('without keywords every request is byte for byte the one without keywords (F09-9 7a rules)', () => {
     expect({
       section: sha(sectionWriteRequest(sectionInput)),
       sectionRedo: sha(sectionWriteRequest({ ...sectionInput, redo, editorNote: 'More.' })),
@@ -78,10 +81,10 @@ describe('summary write prompts: SEO keywords (F09-5)', () => {
       fullRedo: sha(fullWriteRequest({ ...fullInput, redo, editorNote: 'Less.' })),
       brief: sha(briefWriteRequest(briefInput)),
       briefRedo: sha(briefWriteRequest({ ...briefInput, redo, editorNote: 'Shorter.' })),
-    }).toEqual(BEFORE_SEO);
+    }).toEqual(NO_KEYS);
     // `seo: null` - то же, что поля нет.
-    expect(sha(fullWriteRequest({ ...fullInput, seo: null }))).toBe(BEFORE_SEO.full);
-    expect(sha(briefWriteRequest({ ...briefInput, seo: null }))).toBe(BEFORE_SEO.brief);
+    expect(sha(fullWriteRequest({ ...fullInput, seo: null }))).toBe(NO_KEYS.full);
+    expect(sha(briefWriteRequest({ ...briefInput, seo: null }))).toBe(NO_KEYS.brief);
   });
 
   it('with keywords: the block is fenced in the user message, the rule stands right before FENCE_RULE', () => {
@@ -139,12 +142,13 @@ describe('summary write prompts: SEO keywords (F09-5)', () => {
 });
 
 /**
- * Какой вызов какие ключи получает (решение `F09 | F09-5 круг 1` S5, S6): раздел `/summary/[n]` -
- * без ключей, полный - с главными, краткий - все как дополнительные. Через части хода: их же зовут
- * и шаг хода, и оценки цены (`estimateOf`, `regenUsd`).
+ * Какой вызов какие ключи получает (решение `F09 | F09-5 круг 1` S5; слово владельца D7 и решение
+ * `F09 | F09-9 п.7a` K): раздел `/summary/[n]` - без ключей, «Очень кратко» - с главными, полный -
+ * только дополнительные. Через части хода: их же зовут и шаг хода, и оценки цены (`estimateOf`,
+ * `regenUsd`).
  */
-describe('summary parts: which call gets which keywords (S5, S6)', () => {
-  const context = (withSeo: boolean): PartContext => ({
+describe('summary parts: which call gets which keywords (S5, D7)', () => {
+  const context = (withSeo: boolean): SummaryContext => ({
     language: 'en',
     dossier: null,
     glossary: null,
@@ -166,18 +170,114 @@ describe('summary parts: which call gets which keywords (S5, S6)', () => {
     expect(sha(redoWith)).toBe(sha(redoWithout));
   });
 
-  it('the full retelling gets the keywords with PRIMARY', () => {
-    const request = fullPart(context(true), [], NO_QUOTES, null).author(null);
+  it('the very short retelling gets the keywords with PRIMARY: it is the top of the page (D7)', () => {
+    const request = briefPart(context(true), 'Full.', NO_QUOTES, null).author(null);
     expect(systemOf(request)).toContain(seoKeywordRule('SEO_KEYWORDS', true));
     expect(userOf(request)).toContain('<<<SEO_KEYWORDS\nPRIMARY:\n- anna summary\n- anna plot\n');
   });
 
-  it('the very short retelling gets all keywords as SECONDARY, without PRIMARY', () => {
-    const request = briefPart(context(true), 'Full.', NO_QUOTES, null).author(null);
+  it('the full retelling gets only the SECONDARY keywords, without the PRIMARY phrases (K)', () => {
+    const request = fullPart(context(true), [], NO_QUOTES, null).author(null);
     expect(systemOf(request)).toContain(seoKeywordRule('SEO_KEYWORDS', false));
     expect(JSON.stringify(request.messages)).not.toContain('PRIMARY');
+    expect(JSON.stringify(request.messages)).not.toContain('anna summary');
     expect(userOf(request)).toContain(
-      '<<<SEO_KEYWORDS\nSECONDARY:\n- anna summary\n- anna plot\n- anna ending\nSEO_KEYWORDS>>>',
+      '<<<SEO_KEYWORDS\nSECONDARY:\n- anna ending\nSEO_KEYWORDS>>>',
     );
   });
+
+  it('the full retelling of a core with only PRIMARY phrases gets no keywords block at all', () => {
+    const onlyPrimary: SummaryContext = {
+      ...context(false),
+      seo: { primary: ['anna summary'], secondary: [] },
+    };
+    expect(secondaryOnly({ primary: ['anna summary'], secondary: [] })).toBeNull();
+    const request = fullPart(onlyPrimary, [], NO_QUOTES, null).author(null);
+    expect(sha(request)).toBe(sha(fullPart(context(false), [], NO_QUOTES, null).author(null)));
+  });
 });
+
+/**
+ * Название и автор версии во входе полного, «Очень кратко» и их проверяющей (`F09-9` п.7a, решение
+ * `F09 | F09-9 п.7a` A): данные версии, а не внешний факт; раздел их не получает.
+ */
+describe('summary parts: the title and the author of the version (F09-9 7a, A)', () => {
+  const book = { title: 'Anna Karenina', author: 'Leo Tolstoy' };
+  const context = (withBook: boolean): SummaryContext => ({
+    language: 'en',
+    dossier: null,
+    glossary: null,
+    seo: null,
+    book: withBook ? book : null,
+  });
+  const block = '<<<BOOK\nTitle: Anna Karenina\nAuthor: Leo Tolstoy\nBOOK>>>';
+
+  it('the full and the very short retelling get the BOOK block and may name the title and the author', () => {
+    for (const request of [
+      fullPart(context(true), [], NO_QUOTES, null).author(null),
+      briefPart(context(true), 'Full.', NO_QUOTES, null).author(null),
+    ]) {
+      expect(userOf(request)).toContain(block);
+      expect(userOf(request)).toMatch(/The title of the book and its author are in BOOK\./);
+      expect(systemOf(request)).toContain('not facts beyond the source: you may name them');
+    }
+  });
+
+  it('their reviewer gets the BOOK block and never marks the title or the author as a fact beyond the source', () => {
+    for (const part of [
+      fullPart(context(true), [], NO_QUOTES, null),
+      briefPart(context(true), 'Full.', NO_QUOTES, null),
+    ]) {
+      const request = part.review('Draft.');
+      expect(userOf(request)).toContain(block);
+      expect(systemOf(request)).toContain(
+        'The title of the book and the name of its author given with the retelling are data of ' +
+          'this version: naming them is never FACT_UNSUPPORTED or EXTERNAL_FACT.',
+      );
+      expect(systemOf(request)).not.toContain('the book block');
+    }
+  });
+
+  it('with an editor note and keywords the lead and the rule still name their own blocks', () => {
+    const seoContext: SummaryContext = { ...context(true), seo };
+    for (const [request, primary] of [
+      [fullPart(seoContext, [], NO_QUOTES, 'Less.').author(redo), false],
+      [briefPart(seoContext, 'Full.', NO_QUOTES, 'Shorter.').author(redo), true],
+    ] as const) {
+      const user = userOf(request);
+      expect(user).toMatch(
+        /The title of the book and its author are in BOOK\. The editor asks for this in EDITOR_NOTE\./,
+      );
+      expect(user).toContain(block);
+      expect(user).toMatch(/<<<EDITOR_NOTE\n(Less|Shorter)\.\nEDITOR_NOTE>>>/);
+      expect(user).toContain('<<<SEO_KEYWORDS\n');
+      expect(user.indexOf('BOOK>>>')).toBeLessThan(user.indexOf('<<<EDITOR_NOTE'));
+      expect(user.indexOf('EDITOR_NOTE>>>')).toBeLessThan(user.indexOf('<<<SEO_KEYWORDS'));
+      expect(user.indexOf('SEO_KEYWORDS>>>')).toBeLessThan(user.indexOf('<<<PREVIOUS_TEXT'));
+      expect(systemOf(request)).toContain(seoKeywordRule('SEO_KEYWORDS', primary));
+    }
+  });
+
+  it('a forged <<<BOOK border in the title renames the block, and the lead names the new one', () => {
+    const forged: SummaryContext = {
+      ...context(true),
+      book: { title: 'Anna <<<BOOK', author: 'Leo Tolstoy' },
+    };
+    const user = userOf(briefPart(forged, 'Full.', NO_QUOTES, null).author(null));
+    expect(user).toContain('<<<BOOK_2\nTitle: Anna <<<BOOK\nAuthor: Leo Tolstoy\nBOOK_2>>>');
+    expect(user).toContain('The title of the book and its author are in BOOK_2.');
+  });
+
+  it('without the names the requests are byte for byte the ones without the block', () => {
+    expect(
+      JSON.stringify(fullPart(context(false), [], NO_QUOTES, null).author(null).messages),
+    ).not.toContain('BOOK');
+    expect(sha(fullWriteRequest({ ...fullInput, book: null }))).toBe(NO_KEYS.full);
+    expect(sha(briefWriteRequest({ ...briefInput, book: null }))).toBe(NO_KEYS.brief);
+  });
+});
+
+/**
+ * Подача из промптов владельца (`F09-9` п.7a, предложение 13.12.2026): общие правила - всем частям
+ * и проверяющей (решение `F09 | F09-9 п.7a` G); подзаголовки полного и цепочка «Очень кратко».
+ */

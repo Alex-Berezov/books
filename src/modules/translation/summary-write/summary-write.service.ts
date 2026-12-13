@@ -1,8 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ContentDraft, Language, LlmOperation, Prisma } from '@prisma/client';
 import { seoCoverageDto } from '../../seo-core/dto/seo-coverage-response.dto';
-import { PartContext } from '../draft-quality/draft-context';
-import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { lockSummary } from '../../book-summary/book-summary-lock';
 import { moneyUsd } from '../../llm/dto/llm-money';
@@ -69,7 +67,7 @@ import {
   withItem,
   WriteItem,
 } from './summary-write.data';
-import { savedFull, sectionChapters } from './summary-sources';
+import { savedFull, sectionChapters, summaryContext, summaryContextOf } from './summary-sources';
 import { assertSeen, readyGate, SummaryWriteFields } from './summary-write.fields';
 import { summaryWriteTaskInput, SummaryWriteHandler } from './summary-write.handler';
 import {
@@ -470,13 +468,14 @@ export class SummaryWriteService {
     }
     const calls = await writeEstimators(this.llm);
     const context = await this.drafts.draftContext(versionId, version);
-    const partContext: PartContext = {
-      language: version.language,
-      dossier: context.dossier?.data ?? null,
-      glossary: context.glossaryData,
-      // Оценка считает те же запросы, что уйдут модели: с блоком и правилом ключей (`F09-5`).
-      seo: await keywordsForTarget(this.prisma, versionId, 'summary'),
-    };
+    // Та же сборка, что у шага хода: оценка считает те же запросы, что уйдут модели (`F09-5`, `F09-9`).
+    const partContext = await summaryContext(
+      this.prisma,
+      versionId,
+      version.language,
+      context.dossier?.data ?? null,
+      context.glossaryData,
+    );
     const plan = context.dossier ? runPlanOf(context.dossier.data) : [];
     const upperBound = plan.length === 0;
     const sources: SectionSource[] = [];
@@ -523,18 +522,8 @@ export class SummaryWriteService {
       ? await this.prisma.bookDossier.findUnique({ where: { id: row.dossierId } })
       : null;
     const plan = dossier ? runPlanOf(dossier.data) : [];
-    const glossary = row.glossaryId
-      ? await this.prisma.bookGlossary.findUnique({
-          where: { id: row.glossaryId },
-          select: { data: true },
-        })
-      : null;
-    const context: PartContext = {
-      language: row.language,
-      dossier: dossier?.data ?? null,
-      glossary: glossary?.data ?? null,
-      seo: await keywordsForTarget(this.prisma, row.bookVersionId, 'summary'),
-    };
+    // Та же сборка, что у шага хода: оценка считает те же запросы, что уйдут модели.
+    const context = await summaryContextOf(this.prisma, row, dossier?.data ?? null);
     if (item.target === 'section') {
       const section = plan.find((p) => p.number === item.number);
       if (!section) throw llmTaskConflict(SUMMARY_WRITE_NOT_READY, 'The plan has no such section');

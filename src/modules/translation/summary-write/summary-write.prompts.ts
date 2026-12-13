@@ -4,6 +4,7 @@ import { keywordBlock, SeoPromptKeywords, withSeoRule } from '../../seo-core/pro
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
+import type { BookNames } from './summary-sources';
 import { Redo, reviewShapeOf } from '../draft-quality/quality-loop';
 import { DraftRemark, SUMMARY_REVIEW_REMARK_CODES } from '../draft-quality/text-checks';
 import {
@@ -53,14 +54,39 @@ function commonRules(language: Language): string {
     'Retell in your own words. A quotation only word for word from the given text, inside ' +
       'quotation marks.',
     'Present tense of narration, third person, the neutral tone of the editors. No addresses to ' +
-      'the reader, no "in this chapter we will learn", no spoiler warnings: the retelling reveals ' +
-      'the ending.',
+      'the reader, no phrases about the text itself ("in this chapter we will learn", "this ' +
+      'chapter tells", "as we remember", "it is worth noting"), no spoiler warnings: the ' +
+      'retelling reveals the ending.',
+    'At the first mention name a character in full and, when the source or the glossary says it, ' +
+      'who he or she is ("Basil Hallward, a painter"), later briefly; a role the source does not ' +
+      'give is left out, never guessed. Be concrete: not "learns a secret" but which secret, not ' +
+      '"faces difficulties" but which.',
     'No service phrases ("Sure, here is the summary"), no notes, no Markdown unless the rules ' +
       'below ask for "## " subheadings. Paragraphs are separated by an empty line.',
   ]
     .map((rule, i) => `${i + 1}. ${rule}`)
     .join('\n');
 }
+
+/**
+ * Название и автор версии (`F09-9` п.7a, решение `F09 | F09-9 п.7a` A): данные версии, а не внешний
+ * факт - без них модель не может назвать книгу и автора в тексте, а проверяющая отмечает их как
+ * факт сверх источника. Нет поля - блока нет, запрос прежний.
+ */
+const BOOK_LABEL = 'BOOK';
+
+const bookItems = (book: BookNames | null | undefined): Array<readonly [string, string]> =>
+  book ? [[BOOK_LABEL, `Title: ${book.title}\nAuthor: ${book.author}`]] : [];
+
+const bookLead = (names: string[], at: number, book: BookNames | null | undefined): string =>
+  book ? ` The title of the book and its author are in ${names[at]}.` : '';
+
+/** Правило к блоку названия: название и автор - не факт сверх источника. */
+const bookRule = (book: BookNames | null | undefined): string =>
+  book
+    ? '\n- The title of the book and the name of its author are data of this version, not facts ' +
+      'beyond the source: you may name them.'
+    : '';
 
 /** Предел цитат автору (§2) - из той же константы, что и у проверяющей. */
 const quotesRule = (max: number | null): string =>
@@ -137,7 +163,8 @@ export interface SectionWriteInput {
 
 /**
  * Раздел `/summary/[n]` ключей SEO не получает: ключи `summary` продвигают только главную
- * страницу пересказа (решение `F09 | F09-5 круг 1` S5), промпт раздела байт в байт прежний.
+ * страницу пересказа (решение `F09 | F09-5 круг 1` S5) - у ядра с ключами и без промпт раздела
+ * один и тот же (общие правила подачи `F09-9` п.7a в нём есть).
  */
 export function sectionWriteRequest(input: SectionWriteInput): ShapedRequest {
   const system =
@@ -151,7 +178,7 @@ export function sectionWriteRequest(input: SectionWriteInput): ShapedRequest {
     '\n- Order: what has happened by the start of the section (one sentence), then the events in ' +
     'order, then how the section ends. The ending of the section is required.' +
     '\n- Every key event of the section from the chapter summaries of the dossier.' +
-    '\n- The section reads on its own: name each character in full at the first mention.' +
+    '\n- The section reads on its own: the first mention of a character follows the rule above.' +
     `\n- ${quotesRule(QUOTES_MAX.section)}` +
     '\n- No headings inside.' +
     '\ntext: the section only, without a title.';
@@ -209,6 +236,8 @@ export interface FullWriteInput {
   editorNote: string | null;
   /** Ключи SEO раздела «summary» (`F09-5`); нет ядра - `null`, промпт прежний. */
   seo?: SeoPromptKeywords | null;
+  /** Название и автор версии (`F09-9` п.7a); нет - блока нет. */
+  book?: BookNames | null;
 }
 
 export function fullWriteRequest(input: FullWriteInput): ShapedRequest {
@@ -225,16 +254,19 @@ export function fullWriteRequest(input: FullWriteInput): ShapedRequest {
         'when), then the plot in order, then the ending. No subheadings.'
       : '\n- An introductory paragraph (what the book is about, who the main hero is, where and ' +
         `when), then from ${FULL_SUBHEADINGS.min} to ${FULL_SUBHEADINGS.max} "## " subheadings ` +
-        'along the plot, then the ending.') +
+        'along the plot, then the ending. A subheading names an event or a turn of the plot: ' +
+        'never the title of the book, never the word "summary" or "retelling" in any language.') +
     '\n- The whole plot with the outcome; every section is reflected; not one fact beyond the ' +
     'sections.' +
     '\n- Do not repeat the sections word for word: say it in other words.' +
     `\n- ${quotesRule(QUOTES_MAX.full)}` +
+    bookRule(input.book) +
     PARAGRAPH_BREAKS_RULE;
   const items: Array<readonly [string, string]> = [
     ['DOSSIER', input.dossier],
     ['GLOSSARY', input.glossary],
     ['SECTIONS', input.sections.map((s) => `${s.title}\n\n${s.text}`).join('\n\n---\n\n')],
+    ...bookItems(input.book),
   ];
   return shapedRequest(
     SUMMARY_FULL_WRITE_STAGE,
@@ -244,6 +276,7 @@ export function fullWriteRequest(input: FullWriteInput): ShapedRequest {
       withEditorNote(items, input.editorNote),
       (n) =>
         `The dossier is in ${n[0]}, the glossary in ${n[1]} and the sections in ${n[2]}.` +
+        bookLead(n, 3, input.book) +
         editorNoteLead(n, items.length, input.editorNote),
       input.redo,
       input.seo ?? null,
@@ -262,6 +295,8 @@ export interface BriefWriteInput {
   editorNote: string | null;
   /** Ключи SEO раздела «summary» (`F09-5`); нет ядра - `null`, промпт прежний. */
   seo?: SeoPromptKeywords | null;
+  /** Название и автор версии (`F09-9` п.7a); нет - блока нет. */
+  book?: BookNames | null;
 }
 
 export function briefWriteRequest(input: BriefWriteInput): ShapedRequest {
@@ -277,11 +312,15 @@ export function briefWriteRequest(input: BriefWriteInput): ShapedRequest {
     'characters (it is the page description).' +
     '\n- The setup, the main conflict, the climax and the outcome; not one fact beyond the full ' +
     'retelling.' +
+    '\n- The first paragraph: the main hero, the place and the setup; the last paragraph: the ' +
+    'outcome and the fates of the main characters.' +
     '\n- Do not repeat the full retelling word for word.' +
+    bookRule(input.book) +
     PARAGRAPH_BREAKS_RULE;
   const items: Array<readonly [string, string]> = [
     ['GLOSSARY', input.glossary],
     ['FULL', input.full],
+    ...bookItems(input.book),
   ];
   return shapedRequest(
     SUMMARY_BRIEF_WRITE_STAGE,
@@ -291,6 +330,7 @@ export function briefWriteRequest(input: BriefWriteInput): ShapedRequest {
       withEditorNote(items, input.editorNote),
       (n) =>
         `The glossary is in ${n[0]} and the full retelling in ${n[1]}.` +
+        bookLead(n, 2, input.book) +
         editorNoteLead(n, items.length, input.editorNote),
       input.redo,
       input.seo ?? null,
@@ -316,7 +356,8 @@ const REVIEW_PART_RULES: Record<SummaryTarget, string> = {
     'the dossier (the context); not one fact beyond the sections and the dossier.',
   brief:
     'The very short retelling must have the setup, the main conflict, the climax and the outcome; ' +
-    'not one fact beyond the full retelling.',
+    'the first paragraph gives the main hero, the place and the setup, the last one the outcome ' +
+    'and the fates of the main characters; not one fact beyond the full retelling.',
 };
 
 export interface ReviewInput {
@@ -327,6 +368,8 @@ export interface ReviewInput {
   context: string;
   glossary: string;
   text: string;
+  /** Название и автор версии (`F09-9` п.7a): не факт сверх источника; нет - блока нет. */
+  book?: BookNames | null;
 }
 
 export function summaryReviewRequest(input: ReviewInput): ShapedRequest {
@@ -337,6 +380,10 @@ export function summaryReviewRequest(input: ReviewInput): ShapedRequest {
     'the retelling must follow:\n' +
     commonRules(input.language) +
     `\n${REVIEW_PART_RULES[input.target]}` +
+    (input.book
+      ? '\nThe title of the book and the name of its author given with the retelling are data of ' +
+        'this version: naming them is never FACT_UNSUPPORTED or EXTERNAL_FACT.'
+      : '') +
     '\nRemark codes:' +
     '\n- NAME_MISMATCH: a name or a place differs from the glossary.' +
     '\n- FACT_UNSUPPORTED: a statement neither the source nor the context has.' +
@@ -359,10 +406,12 @@ export function summaryReviewRequest(input: ReviewInput): ShapedRequest {
         ['CONTEXT', input.context],
         ['GLOSSARY', input.glossary],
         ['RETELLING', input.text],
+        ...bookItems(input.book),
       ],
       (n) =>
         `The source is in ${n[0]}, the context in ${n[1]}, the glossary in ${n[2]} and the ` +
-        `retelling in ${n[3]}.`,
+        `retelling in ${n[3]}.` +
+        bookLead(n, 4, input.book),
       null,
     ),
   );

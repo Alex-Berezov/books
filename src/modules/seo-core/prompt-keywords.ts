@@ -243,6 +243,10 @@ export function seoKeywordRule(name: string, hasPrimary = true, ownName = false)
     'come before any keyword: a keyword never changes the plot, names, assessments or ' +
     'quotations, and a quotation is never edited to fit a keyword. ' +
     primary +
+    ' When a keyword has the title of the book, write the title in the same sentence as the ' +
+    'other words of that keyword, and only there: do not repeat the title in other sentences for ' +
+    'the sake of keywords. When a keyword has the name of the author, name the author at least ' +
+    'once.' +
     ' Word forms and word order are free, in the grammar of the language you write in, as a ' +
     'living writer would put them; never insert a keyword verbatim when it reads as an ' +
     'ungrammatical fragment. Never use the same query verbatim more than twice' +
@@ -252,27 +256,37 @@ export function seoKeywordRule(name: string, hasPrimary = true, ownName = false)
 }
 
 /**
- * Те же ключи без главных — все как дополнительные: вызовам страницы, кроме первого (шаги 2-4
- * анализа, краткий пересказ), правило «главный в заголовке или первом абзаце» не даётся, иначе
- * вызовы вслепую повторяют одни и те же запросы на одной странице (решение `F09 | F09-5 круг 1`
- * S6).
+ * Те же ключи без главных — все как дополнительные: вызовам страницы, кроме верхнего текста (шаги
+ * 1, 2 и 4 анализа; верхний — шаг 3, «Главная мысль»), правило «главный в заголовке или первом
+ * абзаце» не даётся, иначе вызовы вслепую повторяют одни и те же запросы на одной странице (слово
+ * владельца D7, решение `F09 | F09-9 п.7a` K; было S6б).
  */
 export function asSecondary(k: SeoPromptKeywords): SeoPromptKeywords {
   return { primary: [], secondary: [...k.primary, ...k.secondary] };
 }
 
 /**
+ * Только дополнительные, без главных фраз: полному пересказу, который стоит на одной странице
+ * с «Очень кратко», — главные несёт верхний текст, второй их повтор на странице ведёт к переспаму
+ * (слово владельца D7, решение `F09 | F09-9 п.7a` K).
+ */
+export function secondaryOnly(k: SeoPromptKeywords): SeoPromptKeywords | null {
+  return k.secondary.length === 0 ? null : { primary: [], secondary: [...k.secondary] };
+}
+
+/**
  * Системное сообщение хода с правилом ключей — одна склейка на все ходы: правила качества,
- * пустая строка, правило ключей. `name` — фактическое имя ограды блока; `null` — ключей нет,
+ * пустая строка, правило ключей. `name` — фактическое имя ограды блока; `where` — подсказка хода,
+ * куда класть ключ (анализ, `F09-9` п.7a), встаёт сразу за правилом; `null` — ключей нет,
  * сообщение байт в байт прежнее.
  */
 export function withSeoRule(
   system: string,
-  seo: { name: string; keys: SeoPromptKeywords; ownName?: boolean } | null,
+  seo: { name: string; keys: SeoPromptKeywords; ownName?: boolean; where?: string } | null,
 ): string {
   return seo === null
     ? system
     : `${system}
 
-${seoKeywordRule(seo.name, seo.keys.primary.length > 0, seo.ownName)}`;
+${seoKeywordRule(seo.name, seo.keys.primary.length > 0, seo.ownName)}${seo.where ? ` ${seo.where}` : ''}`;
 }

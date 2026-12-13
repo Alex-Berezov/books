@@ -6,6 +6,7 @@ import {
   rankedKeywords,
   rankedKeywordsByEntity,
   SEO_KEYWORDS_LABEL,
+  secondaryOnly,
   seoKeywordRule,
   withSeoRule,
 } from './prompt-keywords';
@@ -154,6 +155,42 @@ describe('prompt-keywords (F09-5)', () => {
       'Never use the same query verbatim more than twice. Never list keywords',
     );
     expect(rule).not.toContain('own name');
+  });
+
+  it('title and author of a keyword: the title in the sentence of its keyword, the author at least once (F09-9 7a, 1908)', () => {
+    for (const rule of [
+      seoKeywordRule('SEO_KEYWORDS'),
+      seoKeywordRule('SEO_KEYWORDS', false),
+      // Страница сущности мира (`world-write.prompts.ts`) - то же правило.
+      seoKeywordRule('SEO_KEYWORDS', true, true),
+    ]) {
+      expect(rule).toContain(
+        'When a keyword has the title of the book, write the title in the same sentence as the ' +
+          'other words of that keyword, and only there',
+      );
+      expect(rule).toContain('do not repeat the title in other sentences for the sake of keywords');
+      expect(rule).toContain(
+        'When a keyword has the name of the author, name the author at least once.',
+      );
+    }
+  });
+
+  it('withSeoRule puts the place hint of the step right after the rule; without it the rule is the same', () => {
+    const keys = { primary: ['a'], secondary: [] };
+    expect(withSeoRule('S.', { name: 'SEO_KEYWORDS', keys, where: 'Put it there.' })).toBe(
+      `S.\n\n${seoKeywordRule('SEO_KEYWORDS')} Put it there.`,
+    );
+    expect(withSeoRule('S.', { name: 'SEO_KEYWORDS', keys })).toBe(
+      `S.\n\n${seoKeywordRule('SEO_KEYWORDS')}`,
+    );
+  });
+
+  it('secondaryOnly drops the PRIMARY phrases; without SECONDARY - null (F09-9 7a, K)', () => {
+    expect(secondaryOnly({ primary: ['a', 'b'], secondary: ['c'] })).toEqual({
+      primary: [],
+      secondary: ['c'],
+    });
+    expect(secondaryOnly({ primary: ['a'], secondary: [] })).toBeNull();
   });
 
   it('entity page: the own name of the entity is not limited (decision D)', () => {

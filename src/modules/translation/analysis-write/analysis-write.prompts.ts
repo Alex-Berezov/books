@@ -19,8 +19,8 @@ import {
   ANALYSIS_READER_WRITE_STAGE,
   ANALYSIS_QUOTES_WRITE_STAGE,
   ANALYSIS_REVIEW_STAGE,
-  CARD_STEP,
   EXTERNAL_STEP,
+  MEANING_STEP,
   READER_STEP,
 } from './analysis-write.constants';
 import {
@@ -332,9 +332,11 @@ const STEP_RULES: Record<AnalysisStepNumber, string> = {
     'and not an advertisement.' +
     `\nthemes - 3-6 main themes (at most ${LIMITS.themes}) in order of importance: key - an English ` +
     'word by the meaning (guilt, redemption), from the KEYS block when the theme is there; title ' +
-    '- how the theme is named in this language; interpretation - 1-4 paragraphs: how the theme ' +
-    'is declared, through which characters and scenes it unfolds, how it changes, where it ' +
-    'arrives in the ending; chapters - the chapters where the theme sounds noticeably, ' +
+    '- the theme the way readers of this language name it and search for it (a phrase they would ' +
+    'type, not a scholarly term); interpretation - 1-4 paragraphs: how the theme is declared, ' +
+    'through which characters and scenes it unfolds (name these characters), how it changes, ' +
+    'where it arrives in the ending, and its link with another theme when there is one; chapters ' +
+    '- the chapters where the theme sounds noticeably, ' +
     `selectively; quotes - 1-${LIMITS.themeQuotes} quotations word for word with chapter and a ` +
     'one-sentence comment (what the quotation shows), or none; do not repeat the quotations of ' +
     'the KEY_QUOTES block one to one without need.' +
@@ -357,9 +359,12 @@ const STEP_RULES: Record<AnalysisStepNumber, string> = {
     `\nmisreadings - 2-6 common misunderstandings of the book (at most ${LIMITS.misreadings}): myth - the ` +
     'mistake in one phrase, as a reader or a school essay words it (at most ' +
     `${LIMITS.question} characters); explanation - why it is not so, resting on the text (at most ` +
-    `${LIMITS.mediumText} characters). Good candidates: the simplified "the moral of the book is…", ` +
+    `${LIMITS.mediumText} characters). This block is the main contribution of the page: write it with ` +
+    'special care. Good candidates: the simplified "the moral of the book is…", ' +
     'a character taken for the author, anachronisms, the ' +
-    'literal reading of irony. Never invent a mistake only to refute it: only those that really ' +
+    'literal reading of irony, a detail known from retellings or adaptations that the text does ' +
+    'not have (without naming any adaptation: the myth states the detail, the explanation shows ' +
+    'from the text that it is not there - this is not a fact about an adaptation). Never invent a mistake only to refute it: only those that really ' +
     'occur.' +
     `\ndiscussionQuestions - 5-10 open questions (at most ${LIMITS.discussionQuestions}, each at most ` +
     `${LIMITS.question} characters) for a lesson, a book club, an essay: no yes/no questions, ` +
@@ -426,7 +431,7 @@ function messages(
   redo: StepRedo | null,
   outside: readonly string[],
   previousOf: (draft: StepDraft) => unknown = (draft) => draft.blocks,
-  seo: { at: number; keys: SeoPromptKeywords } | null = null,
+  seo: { at: number; keys: SeoPromptKeywords; where?: string } | null = null,
 ): LlmChatMessage[] {
   const all = redo
     ? [
@@ -448,7 +453,10 @@ function messages(
       )
     : '';
   // Правило ключей - после правил качества и перед правилом ограды, с фактическим именем блока.
-  const withKeys = withSeoRule(system, seo && { name: names[seo.at], keys: seo.keys });
+  const withKeys = withSeoRule(
+    system,
+    seo && { name: names[seo.at], keys: seo.keys, where: seo.where },
+  );
   return [
     { role: 'system', content: `${withKeys}\n\n${FENCE_RULE}` },
     { role: 'user', content: `${lead(names)}\n\n${body.join('\n\n')}${redoText}` },
@@ -594,6 +602,24 @@ function externalWriteRequest(input: StepPromptInput, system: string): ShapedReq
   );
 }
 
+/**
+ * Куда класть ключ на странице анализа (`F09-9` п.7a, предложение владельцу 13.12.2026): шаги пишут
+ * разные блоки, запрос встаёт в блок своего смысла, а не в первый попавшийся. Только при ключах -
+ * без ядра промпт прежний.
+ */
+export const ANALYSIS_KEY_PLACES =
+  'Where a keyword goes on this analysis page: a query about a theme or a symbol - into the ' +
+  'title of that theme or symbol and the first sentence of its interpretation; a query about a ' +
+  'character - into the description of that character; a query about quotations - into the ' +
+  'interpretation of a key quotation (the quotation itself is never changed); a query about the ' +
+  'meaning of the title - into titleMeaning; a query about the ending - into endingMeaning; a ' +
+  'query worded as a question - into a faq question; any other query - into mainIdea. mainIdea ' +
+  'takes at most two keywords, PRIMARY first. A PRIMARY keyword is never skipped: when its place ' +
+  'is a block of another step or a block this answer does not have, or mainIdea is full, it goes ' +
+  'into mainIdea or into the title and the first sentence of the interpretation of the theme or ' +
+  'symbol it fits best. A SECONDARY keyword whose place is not in this answer is not forced into ' +
+  'it: use it only where it fits the meaning, otherwise skip it.';
+
 export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   const system =
     'You write a part of the analysis page of a book for the site: the reader comes for the ' +
@@ -629,11 +655,16 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   ];
   const exampleAt = items.length - 2;
   const bookAt = items.length - 1;
-  // PRIMARY - только шагу 1 с его regen и redo: шаги 2-4 пишут ту же страницу, правило «главный
-  // в заголовке или первом абзаце» им не даётся (решение `F09 | F09-5 круг 1` S6).
-  const keys = input.seo && (input.step === CARD_STEP ? input.seo : asSecondary(input.seo));
+  // PRIMARY - шагу 3 целиком и regen «Главной мысли» (с их redo): она - первый абзац страницы (D7,
+  // `F09-9` п.7a). Regen другого блока шага 3 и шаги 1, 2, 4 пишут ту же страницу без «Главной
+  // мысли»: правило «главный в заголовке или первом абзаце» им не даётся - все ключи как
+  // дополнительные (решение `F09 | F09-9 п.7a` K; ревью 7a).
+  const top = input.step === MEANING_STEP && (!input.regen || input.regen.target === 'mainIdea');
+  const keys = input.seo && (top ? input.seo : asSecondary(input.seo));
   // Блок ключей - последним, после подсчёта позиций: номера `n[]` ведущей фразы не сдвигаются.
-  const seo = keys ? { at: items.push(keywordBlock(keys)) - 1, keys } : null;
+  const seo = keys
+    ? { at: items.push(keywordBlock(keys)) - 1, keys, where: ANALYSIS_KEY_PLACES }
+    : null;
   return shapedRequest(
     STEP_STAGES[input.step],
     STEP_SHAPES[input.step],
@@ -704,7 +735,12 @@ export function stepReviewRequest(input: StepReviewInput): ShapedRequest {
         'Check every plot detail of every interpretation, description and explanation against ' +
         'the text - who, where, what happened, who says it, in which order: a detail the text ' +
         'does not have, or an event after the last chapter of the book given (chapter ' +
-        'summaries count), is NOT_IN_TEXT.') +
+        'summaries count), is NOT_IN_TEXT.' +
+        // Миф ошибки понимания - только у шага 4 с его misreadings (решение `F09 | F09-9 п.7a` E).
+        (input.step === 4
+          ? ' The myth of a misreading may state a detail the text does not have - that is the ' +
+            'misreading, not a fact about an adaptation; only its explanation must rest on the text.'
+          : '')) +
     '\n- GENERIC: the text is true for any book (replace the title - nothing changes).' +
     '\n- CONTRADICTION: blocks contradict each other or the previous steps (theme, character, ' +
     'symbol).' +

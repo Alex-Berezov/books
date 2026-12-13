@@ -1,14 +1,10 @@
 import { Language, Prisma } from '@prisma/client';
 import { StageCallEstimator } from '../../llm/llm.service';
-import { asSecondary } from '../../seo-core/prompt-keywords';
+import { secondaryOnly } from '../../seo-core/prompt-keywords';
+import type { SummaryContext } from './summary-sources';
 import { SUMMARY_SECTION_LIMITS } from '../../book-summary/dto/create-book-summary-section.dto';
 import { ShapedRequest } from '../dossier/dossier.prompts';
-import {
-  dossierOf,
-  glossaryNames,
-  glossaryText,
-  PartContext,
-} from '../draft-quality/draft-context';
+import { dossierOf, glossaryNames, glossaryText } from '../draft-quality/draft-context';
 import { QualityLoopSpec } from '../draft-quality/quality-loop';
 import { ChapterIndex, indexChapters } from '../draft-quality/quote-check';
 import {
@@ -176,7 +172,7 @@ export interface PartInput {
 /** Код-проверки §3, общие для частей: мусор, язык, имена, цитаты. */
 function commonChecks(
   text: string,
-  context: PartContext,
+  context: SummaryContext,
   quotes: ChapterIndex,
   subheadings: boolean,
 ): { remarks: DraftRemark[]; verbatim: string[] } {
@@ -200,7 +196,7 @@ const chapterIndex = (chapters: readonly VersionChapter[]): ChapterIndex =>
 export const NO_QUOTES: ChapterIndex = indexChapters(new Map());
 
 export function sectionPart(
-  context: PartContext,
+  context: SummaryContext,
   source: SectionSource,
   editorNote: string | null,
 ): PartInput {
@@ -242,7 +238,7 @@ export function sectionPart(
 export type SectionText = { label: string; title: string; text: string };
 
 export function fullPart(
-  context: PartContext,
+  context: SummaryContext,
   sections: readonly SectionText[],
   quotes: ChapterIndex,
   editorNote: string | null,
@@ -260,8 +256,10 @@ export function fullPart(
         sectionsWords: words,
         redo,
         editorNote,
-        // Полный - первый вызов главной страницы пересказа: ключи с главными (S5, S6).
-        seo: context.seo ?? null,
+        // Полный стоит на странице под «Очень кратко»: только дополнительные, главные несёт верхний
+        // текст (слово владельца D7, решение `F09 | F09-9 п.7a` K).
+        seo: context.seo ? secondaryOnly(context.seo) : null,
+        book: context.book ?? null,
       }),
     review: (draft) =>
       summaryReviewRequest({
@@ -271,6 +269,7 @@ export function fullPart(
         context: dossierFacts(context.dossier),
         glossary: glossaryText(context),
         text: draft,
+        book: context.book ?? null,
       }),
     codeCheck: (draft) => {
       const common = commonChecks(draft, context, quotes, true);
@@ -289,7 +288,7 @@ export function fullPart(
 }
 
 export function briefPart(
-  context: PartContext,
+  context: SummaryContext,
   full: string,
   quotes: ChapterIndex,
   editorNote: string | null,
@@ -305,8 +304,10 @@ export function briefPart(
         fullWords: words,
         redo,
         editorNote,
-        // Краткий - второй вызов главной страницы: ключи без главных (S6).
-        seo: context.seo ? asSecondary(context.seo) : null,
+        // «Очень кратко» - верхний текст главной страницы пересказа и её описание для поиска: ключи
+        // с главными (слово владельца D7, `F09-9` п.7a; было S6б).
+        seo: context.seo ?? null,
+        book: context.book ?? null,
       }),
     review: (draft) =>
       summaryReviewRequest({
@@ -316,6 +317,7 @@ export function briefPart(
         context: '',
         glossary: glossaryText(context),
         text: draft,
+        book: context.book ?? null,
       }),
     codeCheck: (draft) => {
       const common = commonChecks(draft, context, quotes, false);
@@ -384,7 +386,7 @@ function textUsd(
  */
 export function pipelineUsd(
   calls: WriteEstimators,
-  context: PartContext,
+  context: SummaryContext,
   sources: readonly SectionSource[],
   extraInputTokens: number,
 ): Prisma.Decimal {
@@ -425,7 +427,7 @@ export function partUsd(
 /** Полный и «Очень кратко» сверху - достройка после первого текста раздела (`tech.md` §4). */
 export function tailUsd(
   calls: WriteEstimators,
-  context: PartContext,
+  context: SummaryContext,
   sections: number,
 ): Prisma.Decimal {
   const full = fullPart(context, [], NO_QUOTES, null);

@@ -10,8 +10,8 @@ import {
   SeoPromptKeywords,
 } from '../../seo-core/prompt-keywords';
 import { FENCE_RULE } from '../fenced-data';
-import { EMPTY_DRAFT, StepDraft } from './analysis-write.data';
-import { StepRedo, StepRegen } from './analysis-write.prompts';
+import { ANALYSIS_TARGETS, EMPTY_DRAFT, StepDraft } from './analysis-write.data';
+import { ANALYSIS_KEY_PLACES, StepRedo, StepRegen } from './analysis-write.prompts';
 import {
   AnalysisEstimators,
   analysisPipelineUsd,
@@ -80,7 +80,12 @@ function authorHash(
   return createHash('sha256').update(JSON.stringify(messages)).digest('hex');
 }
 
-/** Представительные запросы и их хеши на коде до `F09-5`. */
+/**
+ * Представительные запросы и их хеши на коде до `F09-5`. Шаги 3 и 4 сняты заново на правилах
+ * подачи `F09-9` п.7a (темы «как ищут», герои и связь темы, ошибки понимания - главный вклад;
+ * решение `F09 | F09-9 п.7a` C, урок L-022); прежние: step 3 f8e03e74…, step 4 c1607499…,
+ * regen themes cab5a551…, redo of a regen be3f24c8….
+ */
 const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'step 1',
@@ -95,12 +100,12 @@ const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'step 3',
     () => authorHash(3, context()),
-    'f8e03e74776639db519cfe507a9976bee357bb004f6945609e5bebd8dac1839f',
+    '47b2e4620a21ddc91dd2dbdb56acd354a809d5074176485bf356b232549d4302',
   ],
   [
     'step 4 (chapter summaries)',
     () => authorHash(4, context()),
-    'c1607499a7a97098f8b5f4828694918907646e8f3dffb1bf6609492733775a02',
+    '8efc7a63ef102469e9806fe25c93a412ceb5bcfcc76ea2bcb7627c8d47acaf6e',
   ],
   [
     'step 5 (external)',
@@ -110,7 +115,7 @@ const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'regen of themes, step 3',
     () => authorHash(3, context(), REGEN_THEMES),
-    'cab5a5517abbc449985e4a88e0b207f83e0390ef2f02d650dfa3af1ab800f7bb',
+    '962ee5a011039fa8ab38b26560692dda44c3bceea2b8d30253fe857f60f874b0',
   ],
   [
     'regen of context, step 5',
@@ -130,7 +135,7 @@ const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'redo of a regen, step 3',
     () => authorHash(3, context(), REGEN_THEMES, redoOf({ themes: [] })),
-    'be3f24c8bf9064e39f20912b9fcdf1d73637d1b1d4f787fe529f73e8e7d5e663',
+    'e506b2f8afb80bb0e723b97a9517381df60aa70c934ffb0fbfaa03b231b2e078',
   ],
 ];
 
@@ -160,19 +165,20 @@ const leadOf = (messages: LlmChatMessage[]) => messages[1].content.split('\n\n<<
 
 describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
   it.each([
-    [1, SEO, true],
+    [1, asSecondary(SEO), false],
     [2, asSecondary(SEO), false],
-    [3, asSecondary(SEO), false],
+    [3, SEO, true],
     [4, asSecondary(SEO), false],
   ] as const)(
-    'step %i: the SEO_KEYWORDS block and the rule right before the fence rule (PRIMARY only at step 1, S6)',
+    'step %i: the SEO_KEYWORDS block and the rule right before the fence rule (PRIMARY only at step 3, D7)',
     (step, keys, primary) => {
       const [system, user] = author(step, withSeo());
       expect(user.content).toContain(`<<<SEO_KEYWORDS\n${keywordBlock(keys)[1]}\nSEO_KEYWORDS>>>`);
       expect(user.content.includes('PRIMARY:')).toBe(primary);
       // Пустая строка после правил качества, сразу перед правилом ограды; за ним - только форма
       // ответа (`withAnswerForm`).
-      const rule = seoKeywordRule('SEO_KEYWORDS', primary);
+      // За правилом ключей - карта мест ключа на странице анализа (`F09-9` п.7a).
+      const rule = `${seoKeywordRule('SEO_KEYWORDS', primary)} ${ANALYSIS_KEY_PLACES}`;
       expect(system.content).toContain(`.\n\n${rule}\n\n${FENCE_RULE}\n\n`);
       expect(system.content.includes('PRIMARY keyword in the title')).toBe(primary);
       expect(system.content.split(FENCE_RULE)[1]).not.toContain('Search keywords:');
@@ -184,7 +190,7 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
   );
 
   it('regen and redo get the keywords too, the previous answer stays its own block', () => {
-    const regen = author(3, withSeo(), REGEN_THEMES);
+    const regen = author(1, withSeo(), { target: 'characters', current: [], remark: null });
     expect(regen[1].content).toContain('<<<SEO_KEYWORDS\nSECONDARY:');
     expect(regen[1].content).not.toContain('PRIMARY:');
     expect(regen[0].content).toContain(seoKeywordRule('SEO_KEYWORDS', false));
@@ -195,17 +201,46 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
     expect(redo[1].content).toContain('the REMARKS block lists the defects');
   });
 
-  it('regen and redo of step 1 keep PRIMARY (S6)', () => {
-    const regen = author(1, withSeo(), { target: 'characters', current: [], remark: null });
+  it('the regen of mainIdea and the redo of step 3 keep PRIMARY (D7)', () => {
+    const regen = author(3, withSeo(), { target: 'mainIdea', current: 'Old.', remark: null });
     expect(regen[1].content).toContain(`<<<SEO_KEYWORDS\n${keywordBlock(SEO)[1]}\nSEO_KEYWORDS>>>`);
     expect(regen[0].content).toContain(seoKeywordRule('SEO_KEYWORDS'));
-    const redo = author(1, withSeo(), null, redoOf({ characters: [] }));
+    const redo = author(3, withSeo(), null, redoOf({ themes: [] }));
     expect(redo[1].content).toContain('<<<SEO_KEYWORDS\nPRIMARY:');
     expect(redo[0].content).toContain(seoKeywordRule('SEO_KEYWORDS'));
   });
 
+  it('the regen of another block of step 3 gets every keyword as SECONDARY: mainIdea is not in its answer', () => {
+    for (const regen of [
+      REGEN_THEMES,
+      { target: 'symbols', current: [], remark: null } as StepRegen,
+    ]) {
+      const messages = author(3, withSeo(), regen);
+      expect(messages[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${keywordBlock(asSecondary(SEO))[1]}\nSEO_KEYWORDS>>>`,
+      );
+      expect(messages[0].content).toContain(seoKeywordRule('SEO_KEYWORDS', false));
+    }
+  });
+
+  it('the redo of a regen of another block of step 3 stays SECONDARY; of mainIdea - PRIMARY', () => {
+    const themes = author(3, withSeo(), REGEN_THEMES, redoOf({ themes: [] }));
+    expect(themes[1].content).toContain(
+      `<<<SEO_KEYWORDS\n${keywordBlock(asSecondary(SEO))[1]}\nSEO_KEYWORDS>>>`,
+    );
+    expect(themes[0].content).toContain(seoKeywordRule('SEO_KEYWORDS', false));
+    const main = author(
+      3,
+      withSeo(),
+      { target: 'mainIdea', current: 'Old.', remark: null },
+      redoOf({ mainIdea: 'Old.' }),
+    );
+    expect(main[1].content).toContain('<<<SEO_KEYWORDS\nPRIMARY:');
+    expect(main[0].content).toContain(seoKeywordRule('SEO_KEYWORDS'));
+  });
+
   it('a forged boundary in the data gives SEO_KEYWORDS_2, and the rule names it', () => {
-    const [system, user] = author(1, withSeo({ bookTitle: 'Book <<<SEO_KEYWORDS' }));
+    const [system, user] = author(3, withSeo({ bookTitle: 'Book <<<SEO_KEYWORDS' }));
     expect(user.content).toContain('<<<SEO_KEYWORDS_2\nPRIMARY:');
     expect(system.content).toContain(seoKeywordRule('SEO_KEYWORDS_2'));
     expect(system.content).not.toContain(seoKeywordRule('SEO_KEYWORDS'));
@@ -254,8 +289,8 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
     for (const key of Object.keys(seen)) delete seen[key];
     const keyed = analysisPipelineUsd(calls, withSeo(), 0);
     expect(keyed.greaterThan(plain)).toBe(true);
-    // Круг 4 (tests): блок ключей - в оценке каждого шага автора 1-4 (S6: главные - только у
-    // шага 1), у внешнего шага и проверяющей его нет.
+    // Круг 4 (tests): блок ключей - в оценке каждого шага автора 1-4 (D7: главные - только у
+    // шага 3), у внешнего шага и проверяющей его нет.
     const keyedIn = (name: string) => (seen[name] ?? []).some((m) => m.includes('SEO_KEYWORDS'));
     expect(['cast', 'quotes', 'meaning', 'reader'].filter(keyedIn)).toEqual([
       'cast',
@@ -269,6 +304,92 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
       Object.values(seen)
         .flat()
         .filter((m) => m.includes('PRIMARY:')),
-    ).toHaveLength((seen.cast ?? []).filter((m) => m.includes('SEO_KEYWORDS')).length);
+    ).toHaveLength((seen.meaning ?? []).filter((m) => m.includes('SEO_KEYWORDS')).length);
+    expect((seen.meaning ?? []).some((m) => m.includes('PRIMARY:'))).toBe(true);
+  });
+
+  it('the map of keyword places stands only with keywords and never at the external step', () => {
+    for (const step of [1, 2, 3, 4] as const) {
+      expect(author(step, withSeo())[0].content).toContain(ANALYSIS_KEY_PLACES);
+      expect(author(step, context())[0].content).not.toContain(ANALYSIS_KEY_PLACES);
+    }
+    expect(JSON.stringify(author(5, withSeo()))).not.toContain(ANALYSIS_KEY_PLACES);
+  });
+
+  it('the map never puts a keyword into a quotation and caps what falls to mainIdea', () => {
+    expect(ANALYSIS_KEY_PLACES).toContain(
+      'a query about quotations - into the interpretation of a key quotation (the quotation ' +
+        'itself is never changed)',
+    );
+    expect(ANALYSIS_KEY_PLACES).toContain('mainIdea takes at most two keywords, PRIMARY first.');
+    expect(ANALYSIS_KEY_PLACES).not.toContain('into the key quotations');
+  });
+
+  it('a PRIMARY keyword is never skipped: without its block in the answer it goes to mainIdea or a theme (arbiter 7a round 3, б)', () => {
+    expect(ANALYSIS_KEY_PLACES).toContain(
+      'A PRIMARY keyword is never skipped: when its place is a block of another step or a block ' +
+        'this answer does not have, or mainIdea is full, it goes into mainIdea or into the title ' +
+        'and the first sentence of the interpretation of the theme or symbol it fits best.',
+    );
+    expect(ANALYSIS_KEY_PLACES).toContain(
+      'A SECONDARY keyword whose place is not in this answer is not forced into it: use it only ' +
+        'where it fits the meaning, otherwise skip it.',
+    );
+    // Пропуск разрешён только дополнительному.
+    expect(ANALYSIS_KEY_PLACES.match(/skip/g)).toHaveLength(2);
+    // Шаг 3 с ключами получает и правило главных, и карту - без ключей ни того ни другого.
+    const step3 = author(3, withSeo())[0].content;
+    expect(step3).toContain(`${seoKeywordRule('SEO_KEYWORDS')} ${ANALYSIS_KEY_PLACES}`);
+  });
+
+  it('every block the map names by its field is a block of the analysis', () => {
+    for (const field of ['titleMeaning', 'endingMeaning', 'faq', 'mainIdea']) {
+      expect(ANALYSIS_KEY_PLACES).toContain(`into ${field === 'faq' ? 'a faq question' : field}`);
+      expect(ANALYSIS_TARGETS).toContain(field);
+    }
+    // Слово в карте, похожее на имя поля, - только из списка блоков анализа.
+    const camel = ANALYSIS_KEY_PLACES.match(/\b[a-z]+[A-Z][A-Za-z]*\b/g) ?? [];
+    expect(camel.length).toBeGreaterThan(0);
+    for (const word of camel) expect(ANALYSIS_TARGETS).toContain(word);
+  });
+});
+
+/** Подача из промпта владельца в правилах шагов 3 и 4 (`F09-9` п.7a; решение `F09 | F09-9 п.7a` E). */
+describe('analysis prompts: the delivery rules of the owner (F09-9 7a)', () => {
+  it('step 3: a theme is titled the way readers search for it and names its characters and links', () => {
+    const system = author(3, context())[0].content;
+    expect(system).toContain(
+      'the theme the way readers of this language name it and search for it',
+    );
+    expect(system).toContain('(name these characters)');
+    expect(system).toContain('its link with another theme when there is one');
+  });
+
+  it('step 4: misreadings are the main contribution; a detail from adaptations without naming any', () => {
+    const system = author(4, context())[0].content;
+    expect(system).toContain('This block is the main contribution of the page');
+    expect(system).toContain(
+      'a detail known from retellings or adaptations that the text does not have (without naming any adaptation:',
+    );
+    // Правило 3 главных правил не ослаблено.
+    expect(system).toContain('No dates, biography, prototypes, adaptations, critics or links.');
+    expect(system).toContain('this is not a fact about an adaptation');
+  });
+
+  it('the reviewer of step 4 does not raise NOT_IN_TEXT on the myth of a misreading; steps 1-3 have no myth', () => {
+    for (const step of [1, 2, 3] as const) {
+      const c = context();
+      const other = stepInput(step, c, bookFor(step, c), new Map(), null).review(EMPTY_DRAFT)
+        .messages[0].content;
+      expect(other).toContain('is NOT_IN_TEXT.');
+      expect(other).not.toContain('The myth of a misreading');
+    }
+    const ctx = context();
+    const review = stepInput(4, ctx, bookFor(4, ctx), new Map(), null).review(EMPTY_DRAFT)
+      .messages[0].content;
+    expect(review).toContain(
+      'The myth of a misreading may state a detail the text does not have - that is the ' +
+        'misreading, not a fact about an adaptation; only its explanation must rest on the text.',
+    );
   });
 });

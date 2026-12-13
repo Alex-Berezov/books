@@ -1,7 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import { ContentDraft, LlmOperation, LlmTask, Prisma } from '@prisma/client';
-import { PartContext } from '../draft-quality/draft-context';
-import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RICH_HTML_MAX_LENGTH } from '../../../shared/validators/rich-html.decorator';
 import { lockSummary } from '../../book-summary/book-summary-lock';
@@ -29,7 +27,13 @@ import {
   DRAFT_TOO_LONG,
 } from '../content-draft/content-draft.constants';
 import { ContentDraftService } from '../content-draft/content-draft.service';
-import { hasVisibleText, savedFull, sectionChapters } from './summary-sources';
+import {
+  hasVisibleText,
+  savedFull,
+  sectionChapters,
+  SummaryContext,
+  summaryContextOf,
+} from './summary-sources';
 import { htmlToParagraphs } from '../content-draft/content-draft.text';
 import { awaitDraftContext } from '../content-draft/draft-context-wait';
 import { SummaryTarget } from './summary-checks';
@@ -244,7 +248,7 @@ export class SummaryWriteHandler {
     row: ContentDraft,
     data: SummaryWriteData,
     plan: RunPlanSection[],
-    context: PartContext,
+    context: SummaryContext,
     tried: ReadonlyArray<'full' | 'brief'> | null,
   ): Promise<{ index: number; part: PartInput | FailedPart } | null> {
     const sections = sectionItems(data);
@@ -294,7 +298,7 @@ export class SummaryWriteHandler {
     row: ContentDraft,
     data: SummaryWriteData,
     plan: RunPlanSection[],
-    context: PartContext,
+    context: SummaryContext,
     item: WriteItem,
     remark: string | null,
   ): Promise<PartInput | FailedPart | null> {
@@ -520,16 +524,9 @@ export class SummaryWriteHandler {
     };
   }
 
-  private async contextOf(row: ContentDraft, dossier: unknown): Promise<PartContext> {
-    const glossary = row.glossaryId
-      ? await this.prisma.bookGlossary.findUnique({
-          where: { id: row.glossaryId },
-          select: { data: true },
-        })
-      : null;
-    // Ключи SEO пересказа - один раз на шаг, а не на каждый запрос части (`F09-5`, `tech.md` §6).
-    const seo = await keywordsForTarget(this.prisma, row.bookVersionId, 'summary');
-    return { language: row.language, dossier, glossary: glossary?.data ?? null, seo };
+  /** Контекст шага: одна сборка с оценкой перегенерации (`summaryContextOf`). */
+  private contextOf(row: ContentDraft, dossier: unknown): Promise<SummaryContext> {
+    return summaryContextOf(this.prisma, row, dossier);
   }
 
   /**

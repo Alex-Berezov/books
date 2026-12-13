@@ -5,7 +5,7 @@ import { LlmService } from '../../llm/llm.service';
 import { LlmChatRequest } from '../../llm/openrouter.client';
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { ContentDraftService } from '../content-draft/content-draft.service';
-import { PartContext } from '../draft-quality/draft-context';
+import type { SummaryContext } from './summary-sources';
 import { SummaryWriteData, WriteItem } from './summary-write.data';
 import { SummaryWriteFields } from './summary-write.fields';
 import { SummaryWriteHandler } from './summary-write.handler';
@@ -32,11 +32,22 @@ const estimator = {
     new Prisma.Decimal(JSON.stringify(request.messages).length + extra),
 };
 
-function setup(keywords: typeof KEYWORD_ROWS) {
+function setup(
+  keywords: typeof KEYWORD_ROWS,
+  names: { title: string; author: string } | null = {
+    title: 'Anna Karenina',
+    author: 'Leo Tolstoy',
+  },
+) {
   const seoKeyword = { findMany: jest.fn().mockResolvedValue(keywords) };
   const prisma = {
     seoKeyword,
-    bookVersion: { findUnique: jest.fn().mockResolvedValue({ language: 'en' }) },
+    bookVersion: {
+      // Версия есть всегда; названия нет (`names: null`) - чтение названия и автора отдаёт `null`.
+      findUnique: jest.fn(({ select }: { select: Record<string, true> }) =>
+        Promise.resolve(select.title ? names : { language: 'en' }),
+      ),
+    },
     chapter: {
       findMany: jest
         .fn()
@@ -44,6 +55,7 @@ function setup(keywords: typeof KEYWORD_ROWS) {
     },
     bookDossier: { findUnique: jest.fn().mockResolvedValue(null) },
     bookGlossary: { findUnique: jest.fn().mockResolvedValue(null) },
+    bookSummary: { findUnique: jest.fn().mockResolvedValue(null) },
   };
   const llm = { stageCallEstimator: jest.fn().mockResolvedValue(estimator) };
   const drafts = {
@@ -75,10 +87,11 @@ function setup(keywords: typeof KEYWORD_ROWS) {
     ) => Promise<Prisma.Decimal>;
   };
   internals.hasChapterText = jest.fn().mockResolvedValue(true);
-  return { internals, seoKeyword };
+  return { internals, seoKeyword, bookVersion: prisma.bookVersion };
 }
 
 const fullItem = { target: 'full', number: null, verdict: 'ok', text: 'Full.' } as WriteItem;
+const briefItem = { target: 'brief', number: null, verdict: 'ok', text: 'Brief.' } as WriteItem;
 const row = {
   id: 'd1',
   bookVersionId: 'v1',
@@ -86,7 +99,7 @@ const row = {
   dossierId: null,
   glossaryId: null,
 } as unknown as ContentDraft;
-const data = { items: [fullItem] } as unknown as SummaryWriteData;
+const data = { items: [fullItem, briefItem] } as unknown as SummaryWriteData;
 
 describe('summary write estimates with SEO keywords (F09-5)', () => {
   it('the start estimate with keywords is above the one without; the core is read for the version and «summary»', async () => {
@@ -107,27 +120,70 @@ describe('summary write estimates with SEO keywords (F09-5)', () => {
     );
   });
 
-  it('the regenerate estimate with keywords is above the one without', async () => {
+  it('the regenerate estimate of «Very short» with keywords is above the one without', async () => {
+    const none = setup([]);
+    const withKeys = setup(KEYWORD_ROWS);
+    const before = await none.internals.regenUsd(row, data, briefItem, null);
+    const after = await withKeys.internals.regenUsd(row, data, briefItem, null);
+    expect(after.gt(before)).toBe(true);
+    expect(withKeys.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('the estimates count the BOOK block: a longer title gives a higher start and regenerate estimate (F09-9 7a, A)', async () => {
+    const short = setup([], { title: 'A', author: 'B' });
+    const long = setup([], { title: 'A'.repeat(400), author: 'B'.repeat(400) });
+    const startShort = Number((await short.internals.estimateOf('v1')).dto.stageUsd);
+    const startLong = Number((await long.internals.estimateOf('v1')).dto.stageUsd);
+    expect(startLong).toBeGreaterThan(startShort);
+    const regenShort = await short.internals.regenUsd(row, data, briefItem, null);
+    const regenLong = await long.internals.regenUsd(row, data, briefItem, null);
+    expect(regenLong.gt(regenShort)).toBe(true);
+    // Название и автор - одно чтение на оценку запуска и одно на оценку перегенерации, не на часть.
+    const nameReads = (long.bookVersion.findUnique as jest.Mock).mock.calls.filter(
+      ([args]: [{ select: Record<string, true> }]) => args.select.title,
+    );
+    expect(nameReads).toEqual([
+      [{ where: { id: 'v1' }, select: { title: true, author: true } }],
+      [{ where: { id: 'v1' }, select: { title: true, author: true } }],
+    ]);
+  });
+
+  it('a version whose names are not found estimates as a prompt without the BOOK block', async () => {
+    const none = setup([], null);
+    const named = setup([], { title: 'A', author: 'B' });
+    const start = Number((await none.internals.estimateOf('v1')).dto.stageUsd);
+    expect(start).toBeLessThan(Number((await named.internals.estimateOf('v1')).dto.stageUsd));
+    const regen = await none.internals.regenUsd(row, data, briefItem, null);
+    expect(regen.lt(await named.internals.regenUsd(row, data, briefItem, null))).toBe(true);
+  });
+
+  it('the full takes no PRIMARY (D7): with only primary keywords its regenerate estimate equals the one without', async () => {
     const none = setup([]);
     const withKeys = setup(KEYWORD_ROWS);
     const before = await none.internals.regenUsd(row, data, fullItem, null);
     const after = await withKeys.internals.regenUsd(row, data, fullItem, null);
-    expect(after.gt(before)).toBe(true);
-    expect(withKeys.seoKeyword.findMany).toHaveBeenCalledTimes(1);
+    expect(after.eq(before)).toBe(true);
   });
 });
 
 describe('summary write step context with SEO keywords (F09-5)', () => {
   const contextOf = (keywords: typeof KEYWORD_ROWS) => {
     const seoKeyword = { findMany: jest.fn().mockResolvedValue(keywords) };
+    const bookVersion = {
+      findUnique: jest.fn().mockResolvedValue({ title: 'Anna Karenina', author: 'Leo Tolstoy' }),
+    };
     const handler = Object.create(SummaryWriteHandler.prototype) as SummaryWriteHandler;
     Object.assign(handler, {
-      prisma: { seoKeyword, bookGlossary: { findUnique: jest.fn() } },
+      prisma: {
+        seoKeyword,
+        bookGlossary: { findUnique: jest.fn() },
+        bookVersion,
+      },
     });
     const read = (
-      handler as unknown as { contextOf: (r: ContentDraft, d: unknown) => Promise<PartContext> }
+      handler as unknown as { contextOf: (r: ContentDraft, d: unknown) => Promise<SummaryContext> }
     ).contextOf;
-    return { context: read.call(handler, row, {}), seoKeyword };
+    return { context: read.call(handler, row, {}), seoKeyword, bookVersion };
   };
 
   it('the step context carries the keywords of «summary» of its version, read once', async () => {
@@ -137,6 +193,16 @@ describe('summary write step context with SEO keywords (F09-5)', () => {
       secondary: [],
     });
     expect(seoKeyword.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('the step context carries the title and the author of its version, read once by its id (F09-9 7a, A)', async () => {
+    const { context, bookVersion } = contextOf(KEYWORD_ROWS);
+    expect((await context).book).toEqual({ title: 'Anna Karenina', author: 'Leo Tolstoy' });
+    expect(bookVersion.findUnique).toHaveBeenCalledTimes(1);
+    expect(bookVersion.findUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: { title: true, author: true },
+    });
   });
 
   it('no keywords - seo is null and the prompt stays the one before F09-5', async () => {
