@@ -29,10 +29,25 @@ export async function cleanDescription(
   language: string,
   dbDescription: string | null | undefined,
 ): Promise<string> {
+  return (
+    (await ownDescription(prisma, versionId, dbDescription)) ??
+    getEditorialFallbackDescription(title, author, language)
+  );
+}
+
+/**
+ * Своё описание версии или `null`: пустое или повторяющее начало первой главы. Мета страницы книги
+ * берёт его, а не редакционную заглушку: заглушка обещает аудио, персонажей и темы без признаков
+ * версии, а шаблон меты при `null` строит текст по признакам (README `F09` D9, решение
+ * `F09 | F09-9 п.7b` 8).
+ */
+export async function ownDescription(
+  prisma: PrismaClient,
+  versionId: string,
+  dbDescription: string | null | undefined,
+): Promise<string | null> {
   const desc = (dbDescription || '').trim();
-  if (!desc) {
-    return getEditorialFallbackDescription(title, author, language);
-  }
+  if (!desc) return null;
 
   try {
     const firstChapter = await prisma.chapter.findFirst({
@@ -57,7 +72,7 @@ export async function cleanDescription(
         (cleanChapter.startsWith(cleanDesc.substring(0, 50)) ||
           cleanDesc.startsWith(cleanChapter.substring(0, 50)))
       ) {
-        return getEditorialFallbackDescription(title, author, language);
+        return null;
       }
     }
   } catch {

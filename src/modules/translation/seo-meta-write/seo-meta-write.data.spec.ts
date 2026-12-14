@@ -1,4 +1,26 @@
-import { emptySeoMetaData, readSeoMetaData } from './seo-meta-write.data';
+import {
+  emptySeoMetaData,
+  metaOnlySeoMetaData,
+  readSeoMetaData,
+  SEO_META_ONLY_NOTE,
+} from './seo-meta-write.data';
+
+// `F09-9` п.7b: сначала описание, мета — по нему; ход «только мета» начинается с меты.
+describe('seo meta run order (F09-9 7b)', () => {
+  it('a fresh run starts with the description step', () => {
+    expect(emptySeoMetaData().steps.map((s) => s.name)).toEqual(['description', 'meta']);
+    expect(emptySeoMetaData().step).toBe(1);
+  });
+
+  it('a meta-only run starts on the meta step with the description skipped as meta_only', () => {
+    const data = metaOnlySeoMetaData();
+    expect(data.step).toBe(2);
+    expect(data.steps).toEqual([
+      { name: 'description', status: 'skipped', note: SEO_META_ONLY_NOTE },
+      { name: 'meta', status: 'pending', note: null },
+    ]);
+  });
+});
 
 // Чтение `ContentDraft.data` хода меты (`F09-6`): форма проверяется целиком, иначе ход начинается
 // с пустых данных на шаге 1 (ревью круг 6).

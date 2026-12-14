@@ -9,6 +9,7 @@ import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service'
 import { CategoryTreeService, CATEGORY_TREE_MAX_DEPTH } from '../category/category-tree.service';
 import { Language } from '@prisma/client';
 import { DEGRADED_RESPONSE } from '../../common/interceptors/degraded-response';
+import { VERSION_TRAITS_COUNT } from '../book/version-traits';
 
 type PrismaStub = {
   book: { findUnique: jest.Mock };
@@ -23,6 +24,12 @@ type PrismaStub = {
   comment: { findMany: jest.Mock };
   authorTranslation: { findMany: jest.Mock };
 };
+
+/**
+ * Счётчики версии для признаков (`version-traits.ts`, `F09-9` п.7b): текст с главами и аудио — шаблон
+ * меты обещает и чтение, и слушание. Версия без аудио — свой тест (README `F09` D9).
+ */
+const TEXT_AUDIO_COUNTS = { chapters: 2, audioChapters: 1, summaries: 0, analyses: 0 };
 
 const createPrismaStub = (): PrismaStub => ({
   book: { findUnique: jest.fn() },
@@ -109,6 +116,7 @@ describe('SeoService (unit)', () => {
         seoId: 10,
         status: 'published',
         type: 'text',
+        _count: TEXT_AUDIO_COUNTS,
         language: 'en',
         slug: 'v1-slug',
         book: { slug: 'book-slug' },
@@ -130,6 +138,36 @@ describe('SeoService (unit)', () => {
         alt: 'Title by Author | Read & Listen Free | Bibliaris',
       });
       expect(bundle.twitter.card).toBe('summary_large_image');
+    });
+
+    // README `F09` D9, решение `F09 | F09-9 п.7b` 8: шаблон без меты ядра обещает только то, что есть.
+    it('a text version without audio: the template title promises reading online, not listening', async () => {
+      prisma.bookVersion.findFirst.mockResolvedValueOnce({
+        id: 'v1',
+        title: 'Title',
+        author: 'Author',
+        description: '',
+        coverImageUrl: 'http://img/cover.jpg',
+        seoId: null,
+        status: 'published',
+        type: 'text',
+        _count: { chapters: 2, audioChapters: 0, summaries: 1, analyses: 0 },
+        language: 'en',
+        slug: 'v1-slug',
+        book: { slug: 'book-slug' },
+      });
+      const bundle = (await service.resolvePublic('version', 'v1')) as unknown as SeoBundle;
+      expect(bundle.meta.title).toBe('Title by Author | Read Online Free | Bibliaris');
+      expect(bundle.meta.description).toBe(
+        'Read Title by Author online for free. Read a short summary of the book on Bibliaris.',
+      );
+      // Счётчики признаков просятся в той же выборке версии, без второго запроса.
+      expect(prisma.bookVersion.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ type: true, _count: VERSION_TRAITS_COUNT }) as object,
+        }),
+      );
+      expect(prisma.bookVersion.findFirst).toHaveBeenCalledTimes(1);
     });
 
     // `LEGACY-400`, пачка `T86`: черновик не резолвится — фильтр статуса стоит в самом запросе.
@@ -178,6 +216,7 @@ describe('SeoService (unit)', () => {
           slug: null,
           status: 'published',
           type: 'text',
+          _count: TEXT_AUDIO_COUNTS,
           book: { slug: 'book-slug' },
         },
       ]);
@@ -187,11 +226,43 @@ describe('SeoService (unit)', () => {
       expect(bundle.meta.canonicalUrl).toBe('http://localhost:5000/static/en/book/book-slug');
       expect(JSON.stringify(bundle.schema)).not.toContain('/en/book/v-en');
       expect(JSON.stringify(bundle.schema)).toContain('/en/book/book-slug#book');
-      // Слаг книги приходит той же выборкой версий, а не отдельным запросом.
+      // Слаг книги и счётчики признаков (`F09-9` п.7b) приходят той же выборкой версий, а не отдельным запросом.
       expect(prisma.bookVersion.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.bookVersion.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ include: { book: { select: { slug: true } } } }),
+        expect.objectContaining({
+          include: { book: { select: { slug: true } }, _count: VERSION_TRAITS_COUNT },
+        }),
       );
+    });
+
+    // `F09-9` п.7b: признаки шаблона берутся у выбранной версии языка, а не у первой в списке.
+    it('the book page template promises what the chosen language version has', async () => {
+      prisma.bookVersion.findFirst.mockResolvedValue(null);
+      prisma.book.findUnique.mockResolvedValue({ id: 'b1', slug: 'book-slug' });
+      const row = (language: string, audioChapters: number) => ({
+        id: `v-${language}`,
+        bookId: 'b1',
+        language,
+        title: 'T',
+        author: 'A',
+        description: '',
+        coverImageUrl: null,
+        seoId: null,
+        slug: null,
+        status: 'published',
+        type: 'text',
+        _count: { chapters: 2, audioChapters, summaries: 0, analyses: 0 },
+        book: { slug: 'book-slug' },
+      });
+      prisma.bookVersion.findMany.mockResolvedValue([row('en', 3), row('ru', 0)]);
+      const bundle = (await service.resolvePublic('book', 'book-slug', {
+        pathLang: 'ru' as Language,
+      })) as unknown as SeoBundle;
+      expect(bundle.meta.title).toBe('T — A | Читать онлайн бесплатно');
+      expect(bundle.meta.title).not.toMatch(/слуша/i);
+      // Своего описания нет — мета по признакам, а не редакционная заглушка с аудио, персонажами и темами.
+      expect(bundle.meta.description).not.toMatch(/слуша|аудио|персонаж|цитат|знаменит/i);
+      expect(bundle.meta.description).toContain('бесплатно');
     });
 
     it('hreflang of a version without its own slug carries the book slug, same as canonical (LEGACY-489)', async () => {
@@ -209,6 +280,7 @@ describe('SeoService (unit)', () => {
         slug,
         status: 'published',
         type: 'text',
+        _count: TEXT_AUDIO_COUNTS,
         book: { slug: 'book-slug' },
       });
       prisma.bookVersion.findMany.mockResolvedValue([row('en', null), row('ru', 'gamlet')]);
@@ -232,6 +304,7 @@ describe('SeoService (unit)', () => {
         seoId: null,
         status: 'published',
         type: 'text',
+        _count: TEXT_AUDIO_COUNTS,
         language: 'en',
         slug: null,
         book: { slug: 'book-slug' },
@@ -265,6 +338,7 @@ describe('SeoService (unit)', () => {
           book: { slug: 'book-slug' },
           status: 'published',
           type: 'text',
+          _count: TEXT_AUDIO_COUNTS,
         },
         {
           id: 'v-es',
@@ -279,6 +353,7 @@ describe('SeoService (unit)', () => {
           book: { slug: 'book-slug' },
           status: 'published',
           type: 'text',
+          _count: TEXT_AUDIO_COUNTS,
         },
       ]);
     });
@@ -351,6 +426,7 @@ describe('SeoService (unit)', () => {
           slug: 'iskusstvo-vojny',
           status: 'published',
           type: 'text',
+          _count: TEXT_AUDIO_COUNTS,
           authorId: 'author-1',
           ...versionOverrides,
         },
@@ -565,6 +641,7 @@ describe('SeoService (unit)', () => {
         seoId: null,
         status: 'published',
         type: 'text',
+        _count: TEXT_AUDIO_COUNTS,
         language: 'en',
         slug: 'v1-slug',
         book: { slug: 'book-slug' },
@@ -588,6 +665,7 @@ describe('SeoService (unit)', () => {
           book: { slug: 'book-slug' },
           status: 'published',
           type: 'text',
+          _count: TEXT_AUDIO_COUNTS,
         },
       ]);
     };
@@ -1494,6 +1572,7 @@ describe('SeoService (unit)', () => {
             book: { slug: 'book-slug' },
             status: 'published',
             type: 'text',
+            _count: TEXT_AUDIO_COUNTS,
             primaryCategoryId: null,
           },
         ]);
@@ -1955,6 +2034,7 @@ describe('SeoService (unit)', () => {
             slug: 'book-slug',
             status: 'published',
             type: 'text',
+            _count: TEXT_AUDIO_COUNTS,
             primaryCategoryId,
           },
         ]);

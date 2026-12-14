@@ -13,7 +13,7 @@ import { getDefaultLanguage, resolveRequestedLanguage } from '../../shared/langu
 
 // Modular SEO helpers
 import { detectIndexability } from './utils/detectIndexability';
-import { cleanDescription } from './utils/cleanDescription';
+import { ownDescription } from './utils/cleanDescription';
 import { buildAbsoluteUrl } from './utils/buildAbsoluteUrl';
 import { COLLECTIONS_NAMES, getCatalogName, getHomeName } from './utils/sectionNames';
 import { getCanonicalUrl } from './canonical/getCanonicalUrl';
@@ -32,6 +32,7 @@ import { markDegraded } from '../../common/interceptors/degraded-response';
 import { isCategoryTermIndexable, isTagTermIndexable } from '../../shared/seo/term-indexable.util';
 import { seoDtoToData } from './utils/seo-dto-to-data.util';
 import { bookCardSlug } from '../book/book-card';
+import { VERSION_TRAITS_COUNT, versionTraits } from '../book/version-traits';
 
 const TAXONOMY_PAGES: Record<
   TaxonomyPageType,
@@ -541,6 +542,7 @@ export class SeoService {
         coverImageUrl: true,
         slug: true,
         type: true,
+        _count: VERSION_TRAITS_COUNT,
         book: { select: { slug: true } },
       },
     });
@@ -551,6 +553,7 @@ export class SeoService {
       author: v.author,
       description: v.description,
       language: v.language,
+      traits: versionTraits(v),
     });
 
     const seo = v.seoId ? await this.prisma.seo.findUnique({ where: { id: v.seoId } }) : null;
@@ -655,7 +658,7 @@ export class SeoService {
       where: { bookId, status: 'published' },
       // `LEGACY-484`: ниже запасной `versions[0]` — без порядка он менялся бы между запросами.
       orderBy: { language: 'asc' },
-      include: { book: { select: { slug: true } } },
+      include: { book: { select: { slug: true } }, _count: VERSION_TRAITS_COUNT },
     });
 
     const available = versions.map((v) => v.language);
@@ -691,20 +694,15 @@ export class SeoService {
       };
     }
 
-    const cleanedDesc = await cleanDescription(
-      this.prisma,
-      chosen.id,
-      chosen.title,
-      chosen.author,
-      effLang,
-      chosen.description,
-    );
+    // Без своего описания — шаблон по признакам версии, не редакционная заглушка (D9, решение 8).
+    const cleanedDesc = await ownDescription(this.prisma, chosen.id, chosen.description);
 
     const baseMeta = generateBookMeta({
       title: chosen.title,
       author: chosen.author,
       description: cleanedDesc,
       language: effLang,
+      traits: versionTraits(chosen),
     });
 
     const seo = chosen.seoId

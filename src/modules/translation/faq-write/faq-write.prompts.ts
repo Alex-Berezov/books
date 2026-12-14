@@ -85,6 +85,15 @@ const blockText = (blocks: readonly FaqAnalysisBlock[]): string =>
 
 const orNone = (text: string): string => (text.trim() === '' ? 'NONE' : text);
 
+/**
+ * Типы вопросов (`F09-9` п.7b, решение `F09 | F09-9 п.7b` 6б): предпочтительные — о чём книга, главная
+ * тема, концовка (со спойлером); жанр и год — только при дословной опоре в тексте, нового вида опоры нет.
+ */
+export const FAQ_QUESTION_TYPES =
+  'Prefer these kinds of questions when the queries allow: what the book is about, its main ' +
+  'theme, how it ends (the answer about the ending is a spoiler). Ask about the genre or the year ' +
+  'only when a source block states it word for word. ';
+
 /** Этап `faq_write`: вопросы из запросов `main_faq` и ответы с опорой. */
 export function faqWriteRequest(source: FaqSource): ShapedRequest {
   const [book, queries, answered, summary, analysis, contents] = fenceAll([
@@ -103,6 +112,7 @@ export function faqWriteRequest(source: FaqSource): ShapedRequest {
     `${FAQ_CANDIDATES_MAX}. In keys list the references of the queries the question answers. ` +
     `The ${answered.name} block lists questions the page already answers: never repeat one of ` +
     'them, ask about something else. ' +
+    FAQ_QUESTION_TYPES +
     `A question is one sentence, at most ${FAQ_QUESTION_MAX} characters. An answer is one to ` +
     `four sentences of plain text, at most ${FAQ_ANSWER_MAX} characters, no HTML, no Markdown. ` +
     `Every answer rests on one source: either a chapter of the ${summary.name} block (chapter = ` +

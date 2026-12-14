@@ -3034,7 +3034,7 @@ export interface paths {
     /** The latest meta run that is not discarded, in any status: its steps, proposal and spending; null - none */
     get: operations['ContentDraftController_seoMetaLatest'];
     put?: never;
-    /** «Generate meta from core»: the title and meta description of the main page from the main_meta keywords and the version description from the main_description keywords, in the background under its own operation; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded */
+    /** «Generate meta from core»: the version description from the main_description keywords, then the title and meta description of the main page from the main_meta keywords and that description, in the background under its own operation; metaOnly - the meta step only, from the saved description; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded */
     post: operations['ContentDraftController_seoMetaStart'];
     delete?: never;
     options?: never;
@@ -3049,7 +3049,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Upper cost estimate of the meta run: one call per non-empty section (main_meta, main_description), each × 3 */
+    /** Upper cost estimate of the meta run: one call per non-empty section (main_description, main_meta), each × 3; metaOnly=true - the meta call only */
     get: operations['ContentDraftController_seoMetaEstimate'];
     put?: never;
     post?: never;
@@ -14617,7 +14617,7 @@ export interface components {
     SeoMetaWriteEstimateResponseDto: {
       /** @description Model calls: one per non-empty section (meta, description) */
       calls: number;
-      /** @description Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from */
+      /** @description Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from (an analysis alone is not enough) */
       descriptionKeywords: number;
       /** @description Keywords of the main_meta section sent to the model (at most 5 primary and 20 secondary), not all rows of the section */
       metaKeywords: number;
@@ -14664,8 +14664,8 @@ export interface components {
     };
     SeoMetaWriteStepResponseDto: {
       /** @enum {string} */
-      name: 'meta' | 'description';
-      /** @description no_keywords - skipped: the main_meta or main_description section is empty; no_source - skipped: the version has no description and no summary to write the description from; SEO_META_INVALID_RESPONSE - failed */
+      name: 'description' | 'meta';
+      /** @description no_keywords - skipped: the main_meta or main_description section is empty; no_source - skipped: the version has no description and no summary to write the description from (an analysis alone is not enough); meta_only - skipped: a meta-only run, the meta is written from the saved description; SEO_META_INVALID_RESPONSE - failed */
       note: string | null;
       /**
        * @description skipped - the section of the core is empty; failed - the model answer kept breaking the shape or length; in both the field of the step stays null in the proposal
@@ -14935,6 +14935,19 @@ export interface components {
        * @example 100
        */
       limitUsd?: string;
+    };
+    StartSeoMetaWriteDto: {
+      /**
+       * Format: decimal
+       * @description Limit of the draft operation; default - max(stage estimate × 1.5, limits of the dossier and glossary built first)
+       * @example 100
+       */
+      limitUsd?: string;
+      /**
+       * @description Only the meta step: the description step is skipped (note meta_only) and the meta is written from the saved version description - e.g. after audio appeared (F09-9 7b, owner rule D9)
+       * @default false
+       */
+      metaOnly: boolean;
     };
     StartTranslationCompareDto: {
       /** @description Reader chapter number */
@@ -24093,7 +24106,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['StartContentDraftDto'];
+        'application/json': components['schemas']['StartSeoMetaWriteDto'];
       };
     };
     responses: {
@@ -24130,7 +24143,10 @@ export interface operations {
   };
   ContentDraftController_seoMetaEstimate: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Only the meta step: the description step is skipped (note meta_only) and the meta is written from the saved version description - e.g. after audio appeared (F09-9 7b, owner rule D9) */
+        metaOnly?: boolean;
+      };
       header?: never;
       path: {
         id: string;

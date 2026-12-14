@@ -177,12 +177,17 @@ describe('ContentDraftController: the fork by the kind of the run (F07-1b)', () 
     ];
     expect([versionId, limit.toString(), userId]).toEqual(['v1', '0.3', 'u1']);
     await controller.seoMetaStart('v1', {} as never, user);
-    expect(meta.start).toHaveBeenLastCalledWith('v1', undefined, 'u1');
-    await controller.seoMetaEstimate('v1');
+    expect(meta.start).toHaveBeenLastCalledWith('v1', undefined, 'u1', false);
+    // F09-9 п.7b, решение `F09 | F09-9 п.7b` 5а: ход «только мета» — флагом тела и строки запроса.
+    await controller.seoMetaStart('v1', { metaOnly: true } as never, user);
+    expect(meta.start).toHaveBeenLastCalledWith('v1', undefined, 'u1', true);
+    await controller.seoMetaEstimate('v1', {});
     await controller.seoMetaLatest('v1');
     expect(meta.estimate).toHaveBeenCalledTimes(1);
     expect(meta.latest).toHaveBeenCalledTimes(1);
-    expect(meta.estimate).toHaveBeenCalledWith('v1');
+    expect(meta.estimate).toHaveBeenCalledWith('v1', false);
+    await controller.seoMetaEstimate('v1', { metaOnly: true });
+    expect(meta.estimate).toHaveBeenLastCalledWith('v1', true);
     expect(meta.latest).toHaveBeenCalledWith('v1');
   });
 

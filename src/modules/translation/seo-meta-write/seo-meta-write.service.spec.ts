@@ -7,13 +7,14 @@ import type { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { DRAFT_TX_OPTIONS } from '../content-draft/content-draft.constants';
 import { discardPrevious } from '../draft-quality/run-regen';
 import {
+  SEO_DESCRIPTION_MAX,
   SEO_META_NO_KEYWORDS,
   SEO_META_NOTHING_TO_WRITE,
   SEO_META_REMARKS,
 } from './seo-meta-write.constants';
 import type { SeoMetaWriteHandler } from './seo-meta-write.handler';
 import { SeoMetaWriteService } from './seo-meta-write.service';
-import { emptySeoMetaData, seoMetaDataJson } from './seo-meta-write.data';
+import { emptySeoMetaData, metaOnlySeoMetaData, seoMetaDataJson } from './seo-meta-write.data';
 
 // Ответ операции собирается своим маппером; здесь проверяется порядок записей, а не его поля.
 jest.mock('../../llm-worker/llm-operation.mapper', () => ({ toOperationDto: () => null }));
@@ -33,6 +34,18 @@ describe('SeoMetaWriteService (F09-6)', () => {
     author: 'Иван Гончаров',
     description: 'Роман.',
     summary: '',
+    analysis: '',
+    facts: {
+      hasReader: true,
+      hasAudio: false,
+      hasSummary: false,
+      hasAnalysis: false,
+      firstPublishedYear: null,
+      originalTitle: null,
+      originalLanguage: null,
+      genre: null,
+      alternativeTitles: [],
+    },
   };
 
   function setup(keywords: Record<string, string[]>, book: typeof BOOK | null = BOOK) {
@@ -97,6 +110,29 @@ describe('SeoMetaWriteService (F09-6)', () => {
     expect(dto).toMatchObject({ metaKeywords: 2, descriptionKeywords: 1, calls: 2 });
     expect(t.estimate).toHaveBeenCalledTimes(2);
     expect(dto.stageUsd).toBe(new Prisma.Decimal('0.02').mul(SEO_META_REMARKS + 1).toFixed(8));
+  });
+
+  // Мета пишется по описанию шага 1 (до SEO_DESCRIPTION_MAX знаков): оценка сверху берёт его предел, не
+  // сохранённое описание (Q16, решение `F09 | F09-9 п.7b`); в ходе «только мета» — сохранённое.
+  it('the meta call is priced with a description of the maximum length when the description is written', async () => {
+    const t = setup({ main_meta: ['a'], main_description: ['c'] });
+    await t.service.estimate('v1');
+    const metaBodies = (t.estimate.mock.calls as unknown as [{ messages: { content: string }[] }][])
+      .map(([request]) => request.messages.map((m) => m.content).join('\n'))
+      .filter((body) => body.includes('HTML title'));
+    expect(metaBodies).toHaveLength(1);
+    expect(metaBodies[0]).toContain('x'.repeat(SEO_DESCRIPTION_MAX));
+    const only = setup({ main_meta: ['a'], main_description: ['c'] });
+    await only.service.estimate('v1', true);
+    const [[request]] = only.estimate.mock.calls as unknown as [
+      { messages: { content: string }[] },
+    ][];
+    const onlyBody = request.messages.map((m) => m.content).join('\n');
+    // «Только мета» — по сохранённому описанию: вход короче на предел описания, каким бы ни был заполнитель.
+    expect(onlyBody).toContain(BOOK.description);
+    expect(metaBodies[0].length - onlyBody.length).toBeGreaterThanOrEqual(
+      SEO_DESCRIPTION_MAX - BOOK.description.length,
+    );
   });
 
   it('a description without a source is not counted: the handler skips it without the model (Q13)', async () => {
@@ -199,6 +235,34 @@ describe('SeoMetaWriteService (F09-6)', () => {
       expect.objectContaining({ kind: 'seo_meta_write', operationId: 'op-1' }),
       t.tx,
     );
+  });
+
+  // Решение `F09 | F09-9 п.7b` 5а: ход «только мета» — оценка без описания, строка с пропущенным описанием.
+  it('a meta-only estimate counts the meta call only', async () => {
+    const t = setup({ main_meta: ['a'], main_description: ['c', 'd'] });
+    const dto = await t.service.estimate('v1', true);
+    expect(dto).toMatchObject({ metaKeywords: 1, descriptionKeywords: 0, calls: 1 });
+    expect(t.estimate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a meta-only run with an empty main_meta is refused with SEO_META_NO_KEYWORDS before any operation', async () => {
+    const t = setup({ main_description: ['c'] });
+    const refused = await t.service.estimate('v1', true).catch((e: unknown) => e);
+    expect((refused as HttpException).getResponse()).toMatchObject({ code: SEO_META_NO_KEYWORDS });
+    const error = await t.service.start('v1', undefined, 'u1', true).catch((e: unknown) => e);
+    expect((error as HttpException).getResponse()).toMatchObject({ code: SEO_META_NO_KEYWORDS });
+    expect(t.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('a meta-only start writes the run with the description step skipped as meta_only', async () => {
+    const t = setup({ main_meta: ['a'], main_description: ['c'] });
+    t.db.$transaction.mockImplementation((fn: (x: typeof t.tx) => Promise<string>) => fn(t.tx));
+    t.db.contentDraft.findUnique.mockResolvedValue(ROW);
+    await t.service.start('v1', undefined, 'u1', true);
+    expect(t.tx.contentDraft.create).toHaveBeenCalledTimes(1);
+    expect(t.tx.contentDraft.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ data: seoMetaDataJson(metaOnlySeoMetaData()) }) as object,
+    });
   });
 
   it('the spending ceiling stops the start before any write', async () => {

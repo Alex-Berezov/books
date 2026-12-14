@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { ContentDraft, LlmTask } from '@prisma/client';
+import { ContentDraft, Language, LlmTask } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { parseJsonStringArray } from '../../../shared/prisma/json-string-array.util';
+import { VERSION_TRAITS_SELECT, versionTraits } from '../../book/version-traits';
 import { htmlToParagraphs } from '../content-draft/content-draft.text';
 import { LlmService } from '../../llm/llm.service';
 import { EnqueueTaskInput, LlmTaskService } from '../../llm-worker/llm-task.service';
@@ -47,6 +49,18 @@ import {
 
 const KIND = 'seo_meta_write' as const;
 
+/**
+ * Жанр — основная категория версии на языке версии (решение `F09 | F09-9 п.7b` 3а); нет категории или
+ * её перевода на язык версии — жанра нет: слово чужого языка модель перенесла бы в текст.
+ */
+function genreOf(
+  category: { translations: { language: Language; name: string }[] } | null,
+  language: Language,
+): string | null {
+  const name = category?.translations.find((t) => t.language === language)?.name.trim();
+  return name ? name : null;
+}
+
 /** Раздел ядра шага: мета — `main_meta`, описание — `main_description` (`tech.md` §7). */
 export const SEO_META_STEP_TARGET = {
   meta: 'main_meta',
@@ -59,12 +73,16 @@ export const seoMetaWriteTaskInput = (
   operationId: string,
 ): EnqueueTaskInput => runTaskInput(SEO_META_WRITE_TASK_KIND, row, operationId, null);
 
-/** Опора без ключей (решение `F09 | F09-6` Q4): название, автор, описание и пересказ версии. */
+/**
+ * Опора без ключей (решение `F09 | F09-6` Q4; `F09 | F09-9 п.7b` 2а, 3а): название, автор, признаки
+ * версии, описание, пересказ и «Главная мысль» анализа.
+ */
 export type SeoMetaBook = Omit<SeoMetaInput, 'keys'>;
 
 /**
- * Шаги хода «Generate meta from core» (`F09-6`, `features/F09-seo-core/tech.md` §7): мета главной
- * по ключам `main_meta`, затем описание версии по ключам `main_description`. Пустой раздел — шаг
+ * Шаги хода «Generate meta from core» (`F09-6`, `features/F09-seo-core/tech.md` §7): описание версии
+ * по ключам `main_description`, затем мета главной по ключам `main_meta` — по новому описанию, если
+ * оно готово, иначе по сохранённому (`F09-9` п.7b). Пустой раздел — шаг
  * пропущен с пометкой `no_keywords`, модель не зовётся (Q9); ответ не по форме после замечаний —
  * шаг `failed`, ход идёт дальше; ни одного готового шага — ход падает (Q12). Ход в версию ничего не пишет: предложение
  * лежит в данных хода, редактор принимает его в форму версии и сохраняет сам (решение `F09 | F09-6`
@@ -115,8 +133,13 @@ export class SeoMetaWriteHandler {
     if (keys === null) {
       return this.save(row, withMetaStepDone(data, name, 'skipped', {}, SEO_META_NO_KEYWORDS_NOTE));
     }
-    const book = await this.book(row.bookVersionId);
-    if (book === null) return stepGone(this.tasks, row.operationId);
+    const saved = await this.book(row.bookVersionId);
+    if (saved === null) return stepGone(this.tasks, row.operationId);
+    // Мета пишется по описанию шага 1, если оно готово (`F09-9` п.7b): так мета и описание говорят одно.
+    const book =
+      name === 'meta' && data.proposal.description !== null
+        ? { ...saved, description: data.proposal.description }
+        : saved;
     // Описанию «о чём книга» по одним названию и автору опереться не на что: модель писала бы по
     // памяти (решение `F09 | F09-6` Q13). Мете на одно-два предложения их хватает (Q4).
     if (name === 'description' && !hasDescriptionSource(book)) {
@@ -197,7 +220,7 @@ export class SeoMetaWriteHandler {
       row,
       withMetaStepDone(data, 'description', 'done', {
         costUsd,
-        // Длиннее предела только последний ответ — обрезка по абзацам или предложению (Q17).
+        // Длиннее предела только последний ответ — обрезка целыми абзацами (решение `F09 | F09-9 п.7b` 1а).
         proposal: {
           ...data.proposal,
           description: clipSeoDescription(value.description) ?? value.description.trim(),
@@ -206,17 +229,37 @@ export class SeoMetaWriteHandler {
     );
   }
 
-  /** Опора версии (Q4); версии нет — `null`. Пересказ — краткий, затем полный, до предела. */
+  /**
+   * Опора версии (Q4, п.7b); версии нет — `null`. Пересказ — краткий, затем полный, до предела;
+   * анализ — «Главная мысль» записи с ядром (как страница анализа).
+   */
   async book(versionId: string): Promise<SeoMetaBook | null> {
     const version = await this.prisma.bookVersion.findUnique({
       where: { id: versionId },
-      select: { language: true, title: true, author: true, description: true },
+      select: {
+        language: true,
+        title: true,
+        author: true,
+        description: true,
+        firstPublishedYear: true,
+        originalTitle: true,
+        originalLanguage: true,
+        alternativeTitles: true,
+        primaryCategory: { select: { translations: { select: { language: true, name: true } } } },
+        ...VERSION_TRAITS_SELECT,
+      },
     });
     if (!version) return null;
-    const summary = await this.prisma.bookSummary.findUnique({
-      where: { bookVersionId: versionId },
-      select: { brief: true, summary: true },
-    });
+    const [summary, analysis] = await Promise.all([
+      this.prisma.bookSummary.findUnique({
+        where: { bookVersionId: versionId },
+        select: { brief: true, summary: true },
+      }),
+      this.prisma.bookAnalysis.findUnique({
+        where: { bookVersionId: versionId },
+        select: { hasCore: true, mainIdea: true },
+      }),
+    ]);
     const summaryText = [summary?.brief ?? '', summary?.summary ?? '']
       .map((html) => htmlToParagraphs(html ?? '').trim())
       .filter((t) => t !== '')
@@ -228,6 +271,17 @@ export class SeoMetaWriteHandler {
       author: version.author,
       description: htmlToParagraphs(version.description ?? '').trim(),
       summary: summaryText,
+      analysis: analysis?.hasCore ? (analysis.mainIdea ?? '').trim() : '',
+      facts: {
+        ...versionTraits(version),
+        firstPublishedYear: version.firstPublishedYear,
+        originalTitle: version.originalTitle?.trim() || null,
+        originalLanguage: version.originalLanguage?.trim() || null,
+        genre: genreOf(version.primaryCategory, version.language),
+        alternativeTitles: (parseJsonStringArray(version.alternativeTitles) ?? [])
+          .map((t) => t.trim())
+          .filter((t) => t !== ''),
+      },
     };
   }
 

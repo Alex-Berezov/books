@@ -11,6 +11,7 @@ import {
   ParseIntPipe,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -74,6 +75,10 @@ import {
   SeoMetaWriteStateResponseDto,
 } from '../dto/seo-meta-write-response.dto';
 import { SeoMetaWriteService } from '../seo-meta-write/seo-meta-write.service';
+import {
+  SeoMetaWriteEstimateQueryDto,
+  StartSeoMetaWriteDto,
+} from '../dto/seo-meta-write-request.dto';
 import {
   FaqWriteEstimateResponseDto,
   FaqWriteResponseDto,
@@ -378,7 +383,7 @@ export class ContentDraftController {
   @Get('versions/:id/drafts/seo_meta_write/estimate')
   @ApiOperation({
     summary:
-      'Upper cost estimate of the meta run: one call per non-empty section (main_meta, main_description), each × 3',
+      'Upper cost estimate of the meta run: one call per non-empty section (main_description, main_meta), each × 3; metaOnly=true - the meta call only',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ type: SeoMetaWriteEstimateResponseDto })
@@ -388,8 +393,9 @@ export class ContentDraftController {
   })
   seoMetaEstimate(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: SeoMetaWriteEstimateQueryDto,
   ): Promise<SeoMetaWriteEstimateResponseDto> {
-    return this.seoMetaWrite.estimate(id);
+    return this.seoMetaWrite.estimate(id, query.metaOnly === true);
   }
 
   @Get('versions/:id/drafts/seo_meta_write')
@@ -407,7 +413,7 @@ export class ContentDraftController {
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary:
-      '«Generate meta from core»: the title and meta description of the main page from the main_meta keywords and the version description from the main_description keywords, in the background under its own operation; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded',
+      '«Generate meta from core»: the version description from the main_description keywords, then the title and meta description of the main page from the main_meta keywords and that description, in the background under its own operation; metaOnly - the meta step only, from the saved description; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiAcceptedResponse({ type: SeoMetaWriteResponseDto })
@@ -416,13 +422,14 @@ export class ContentDraftController {
   @ApiServiceUnavailableResponse({ description: 'LLM_DISABLED: no OpenRouter key' })
   seoMetaStart(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: StartContentDraftDto,
+    @Body() dto: StartSeoMetaWriteDto,
     @Req() req: { user: RequestUser },
   ): Promise<SeoMetaWriteResponseDto> {
     return this.seoMetaWrite.start(
       id,
       dto.limitUsd != null ? new Prisma.Decimal(dto.limitUsd) : undefined,
       req.user.userId,
+      dto.metaOnly === true,
     );
   }
 

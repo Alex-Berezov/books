@@ -1,7 +1,7 @@
 import { FAQ_ANSWER_MAX, FAQ_QUESTION_MAX, FAQ_SECTION_MAX } from './faq-write.constants';
 import type { FaqCandidate } from './faq-write.data';
 import { applyReview, checkWritten, normalizeQuestion, sentenceCount } from './faq-write.checks';
-import type { FaqWriteItem } from './faq-write.prompts';
+import { FAQ_QUESTION_TYPES, faqWriteRequest, type FaqWriteItem } from './faq-write.prompts';
 import { clipSection, type FaqSource } from './faq-write.source';
 
 /**
@@ -377,5 +377,14 @@ describe('faq-write checks (F09-7a)', () => {
     it('a first paragraph longer than the limit drops the chapter', () => {
       expect(clipSection('а'.repeat(FAQ_SECTION_MAX + 1))).toBe('');
     });
+  });
+
+  // Решение `F09 | F09-9 п.7b` 6б: предпочтительные типы вопросов; жанр и год — только при дословной опоре.
+  it('the system prompt carries the preferred question types (6б)', () => {
+    const system = faqWriteRequest(SOURCE).messages[0].content;
+    expect(system).toContain(FAQ_QUESTION_TYPES);
+    expect(system).toContain(
+      'Ask about the genre or the year only when a source block states it word for word.',
+    );
   });
 });

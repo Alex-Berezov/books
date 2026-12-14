@@ -25,7 +25,7 @@ import { toQueryList } from './translation-compare-request.dto';
  * Булев параметр строки запроса: не «да» и не «нет» - значение как есть, `@IsBoolean` отвечает 400,
  * а не снимает флаг молча. В теле старта приходит уже булевым.
  */
-const toQueryBoolean = ({ value }: { value: unknown }): unknown =>
+export const toQueryBoolean = ({ value }: { value: unknown }): unknown =>
   value === 'true' ? true : value === 'false' ? false : value;
 
 /** Языки и модель перевода запуска (`F05-4b`, шаги 2-3); общая часть оценки и старта. */

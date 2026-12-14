@@ -27486,7 +27486,7 @@
             "type": "number"
           },
           "descriptionKeywords": {
-            "description": "Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from",
+            "description": "Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from (an analysis alone is not enough)",
             "type": "number"
           },
           "metaKeywords": {
@@ -27612,13 +27612,13 @@
         "properties": {
           "name": {
             "enum": [
-              "meta",
-              "description"
+              "description",
+              "meta"
             ],
             "type": "string"
           },
           "note": {
-            "description": "no_keywords - skipped: the main_meta or main_description section is empty; no_source - skipped: the version has no description and no summary to write the description from; SEO_META_INVALID_RESPONSE - failed",
+            "description": "no_keywords - skipped: the main_meta or main_description section is empty; no_source - skipped: the version has no description and no summary to write the description from (an analysis alone is not enough); meta_only - skipped: a meta-only run, the meta is written from the saved description; SEO_META_INVALID_RESPONSE - failed",
             "nullable": true,
             "type": "string"
           },
@@ -28381,6 +28381,22 @@
             "example": "100",
             "format": "decimal",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StartSeoMetaWriteDto": {
+        "properties": {
+          "limitUsd": {
+            "description": "Limit of the draft operation; default - max(stage estimate × 1.5, limits of the dossier and glossary built first)",
+            "example": "100",
+            "format": "decimal",
+            "type": "string"
+          },
+          "metaOnly": {
+            "default": false,
+            "description": "Only the meta step: the description step is skipped (note meta_only) and the meta is written from the saved version description - e.g. after audio appeared (F09-9 7b, owner rule D9)",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -48104,7 +48120,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StartContentDraftDto"
+                "$ref": "#/components/schemas/StartSeoMetaWriteDto"
               }
             }
           },
@@ -48136,7 +48152,7 @@
             "bearer": []
           }
         ],
-        "summary": "«Generate meta from core»: the title and meta description of the main page from the main_meta keywords and the version description from the main_description keywords, in the background under its own operation; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded",
+        "summary": "«Generate meta from core»: the version description from the main_description keywords, then the title and meta description of the main page from the main_meta keywords and that description, in the background under its own operation; metaOnly - the meta step only, from the saved description; an empty section is skipped; nothing is written to the version - the proposal is taken into the version form by the editor; the previous run is discarded",
         "tags": [
           "admin"
         ]
@@ -48153,6 +48169,16 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "description": "Only the meta step: the description step is skipped (note meta_only) and the meta is written from the saved version description - e.g. after audio appeared (F09-9 7b, owner rule D9)",
+            "in": "query",
+            "name": "metaOnly",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],
@@ -48179,7 +48205,7 @@
             "bearer": []
           }
         ],
-        "summary": "Upper cost estimate of the meta run: one call per non-empty section (main_meta, main_description), each × 3",
+        "summary": "Upper cost estimate of the meta run: one call per non-empty section (main_description, main_meta), each × 3; metaOnly=true - the meta call only",
         "tags": [
           "admin"
         ]

@@ -4,14 +4,17 @@ import { oneOf, stringOf } from '../draft-quality/draft-record';
 
 /**
  * Данные хода «Generate meta from core» в `ContentDraft.data` (`F09-6`, `tech.md` §7; решение
- * `F09 | F09-6` Q3): мета главной по ключам `main_meta` и описание версии по ключам
- * `main_description`. Одна задача — один шаг; ответ модели сохраняется до следующего шага, обрыв
+ * `F09 | F09-6` Q3): описание версии по ключам `main_description`, затем мета главной по ключам
+ * `main_meta` по новому описанию (`F09-9` п.7b). Одна задача — один шаг; ответ модели сохраняется до следующего шага, обрыв
  * не оплачивает вызов дважды. Ход ничего не пишет в версию: результат — предложение, редактор
  * принимает его в форму версии и сохраняет сам (Q2).
  */
 
-/** Шаги хода по порядку; номер шага — место в этом списке + 1. */
-export const SEO_META_STEPS = ['meta', 'description'] as const;
+/**
+ * Шаги хода по порядку; номер шага — место в этом списке + 1. Сначала описание, мета — по нему
+ * (`F09-9` п.7b, предложение промптов, слово владельца D8).
+ */
+export const SEO_META_STEPS = ['description', 'meta'] as const;
 export type SeoMetaStepName = (typeof SEO_META_STEPS)[number];
 
 /**
@@ -24,7 +27,7 @@ export type SeoMetaStepStatus = 'pending' | 'done' | 'skipped' | 'failed';
 export interface SeoMetaStep {
   name: SeoMetaStepName;
   status: SeoMetaStepStatus;
-  /** Код пометки: `no_keywords` — раздел ядра пуст; `no_source` — у описания нет опоры; `SEO_META_INVALID_RESPONSE` — шаг упал. */
+  /** Код пометки: `no_keywords` — раздел ядра пуст; `no_source` — у описания нет опоры; `meta_only` — ход только меты; `SEO_META_INVALID_RESPONSE` — шаг упал. */
   note: string | null;
 }
 
@@ -54,12 +57,23 @@ export const SEO_META_NO_KEYWORDS_NOTE = 'no_keywords';
  */
 export const SEO_META_NO_SOURCE_NOTE = 'no_source';
 
+/**
+ * Пометка шага описания у хода «только мета» (README `F09` D9, решение `F09 | F09-9 п.7b` 5а): появилось
+ * аудио — перегенерируется только мета, опора — сохранённое описание версии.
+ * Ручная копия — `books-front/components/admin/books/SeoTab/seoMeta.utils.ts` (`META_ONLY_NOTE`).
+ */
+export const SEO_META_ONLY_NOTE = 'meta_only';
+
 export const emptySeoMetaData = (): SeoMetaData => ({
   step: 1,
   steps: SEO_META_STEPS.map((name) => ({ name, status: 'pending', note: null })),
   proposal: { metaTitle: null, metaDescription: null, description: null },
   costUsd: '0',
 });
+
+/** Данные хода «только мета»: описание пропущено с `meta_only`, ход начинается с меты. */
+export const metaOnlySeoMetaData = (): SeoMetaData =>
+  withMetaStepDone(emptySeoMetaData(), 'description', 'skipped', {}, SEO_META_ONLY_NOTE);
 
 /** Статусы шага: **тот** список — чтение `data` и enum контракта (`SeoMetaWriteStepResponseDto`). */
 export const SEO_META_STEP_STATUSES: readonly SeoMetaStepStatus[] = [

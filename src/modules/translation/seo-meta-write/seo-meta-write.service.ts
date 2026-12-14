@@ -17,12 +17,18 @@ import {
 } from '../dto/seo-meta-write-response.dto';
 import { stageEstimatorFor } from '../llm-model-checks';
 import {
+  SEO_DESCRIPTION_MAX,
   SEO_META_NO_KEYWORDS,
   SEO_META_NOTHING_TO_WRITE,
   SEO_META_REMARKS,
   SEO_META_WRITE_STAGE,
 } from './seo-meta-write.constants';
-import { emptySeoMetaData, readSeoMetaData, seoMetaDataJson } from './seo-meta-write.data';
+import {
+  emptySeoMetaData,
+  metaOnlySeoMetaData,
+  readSeoMetaData,
+  seoMetaDataJson,
+} from './seo-meta-write.data';
 import {
   SEO_META_STEP_TARGET,
   SeoMetaWriteHandler,
@@ -65,8 +71,9 @@ export class SeoMetaWriteService {
     });
   }
 
-  async estimate(versionId: string): Promise<SeoMetaWriteEstimateResponseDto> {
-    return (await this.estimateOf(versionId)).dto;
+  /** `metaOnly` — только шаг меты по сохранённому описанию (решение `F09 | F09-9 п.7b` 5а). */
+  async estimate(versionId: string, metaOnly = false): Promise<SeoMetaWriteEstimateResponseDto> {
+    return (await this.estimateOf(versionId, metaOnly)).dto;
   }
 
   /**
@@ -77,9 +84,10 @@ export class SeoMetaWriteService {
     versionId: string,
     limitUsd: Prisma.Decimal | undefined,
     createdById: string | null,
+    metaOnly = false,
   ): Promise<SeoMetaWriteResponseDto> {
     this.llm.assertEnabled();
-    const estimate = await this.estimateOf(versionId);
+    const estimate = await this.estimateOf(versionId, metaOnly);
     if (await this.budget.ceilingReached()) {
       throw llmTaskConflict('LLM_CEILING_REACHED', 'LLM spending ceiling is reached');
     }
@@ -90,7 +98,8 @@ export class SeoMetaWriteService {
       createdById,
       contentKind: KIND,
     });
-    return this.run.start(versionId, estimate.language, opData);
+    const data = metaOnly ? seoMetaDataJson(metaOnlySeoMetaData()) : undefined;
+    return this.run.start(versionId, estimate.language, opData, null, data);
   }
 
   latest(versionId: string): Promise<SeoMetaWriteStateResponseDto> {
@@ -110,14 +119,18 @@ export class SeoMetaWriteService {
    * Оценка сверху: вызов на каждый непустой раздел (`main_meta`, `main_description`) × проходы.
    * Версии нет — 404; оба раздела пусты — 409 `SEO_META_NO_KEYWORDS`; вызывать нечего (`main_meta`
    * пуст, у описания нет опоры) — 409 `SEO_META_NOTHING_TO_WRITE` (Q16), тоже до операции.
+   * Ход «только мета» (`metaOnly`): описание не пишется; `main_meta` пуст — 409 `SEO_META_NO_KEYWORDS`.
    */
-  private async estimateOf(versionId: string) {
+  private async estimateOf(versionId: string, metaOnly: boolean) {
     const book = await this.handler.book(versionId);
     if (book === null) throw new NotFoundException('Book version not found');
     const [meta, description] = await Promise.all([
       keywordsForTarget(this.prisma, versionId, SEO_META_STEP_TARGET.meta),
       keywordsForTarget(this.prisma, versionId, SEO_META_STEP_TARGET.description),
     ]);
+    if (metaOnly && meta === null) {
+      throw llmTaskConflict(SEO_META_NO_KEYWORDS, 'The main_meta section of the SEO core is empty');
+    }
     if (meta === null && description === null) {
       throw llmTaskConflict(
         SEO_META_NO_KEYWORDS,
@@ -126,9 +139,16 @@ export class SeoMetaWriteService {
     }
     const stage = await stageEstimatorFor(this.llm, SEO_META_WRITE_STAGE);
     let usd = new Prisma.Decimal(0);
-    if (meta !== null) usd = usd.add(stage.estimate(seoMetaRequest({ ...book, keys: meta })));
     // Описание без опоры обработчик пропускает без вызова модели (Q13) — в оценку оно не идёт.
-    const writesDescription = description !== null && hasDescriptionSource(book);
+    const writesDescription = !metaOnly && description !== null && hasDescriptionSource(book);
+    if (meta !== null) {
+      // Мета идёт после описания и пишется по нему (решение `F09 | F09-9 п.7b`): оценка сверху (Q16)
+      // берёт описание предельной длины, а не сохранённое — иначе лимит меньше настоящей цены.
+      const metaInput = writesDescription
+        ? { ...book, description: 'x'.repeat(SEO_DESCRIPTION_MAX) }
+        : book;
+      usd = usd.add(stage.estimate(seoMetaRequest({ ...metaInput, keys: meta })));
+    }
     if (writesDescription) {
       usd = usd.add(stage.estimate(seoDescriptionRequest({ ...book, keys: description })));
     }

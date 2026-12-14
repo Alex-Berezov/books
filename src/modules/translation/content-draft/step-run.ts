@@ -56,6 +56,8 @@ export class StepRun<Dto> {
     language: Language,
     opData: Prisma.LlmOperationUncheckedCreateInput,
     autostart: AutostartLink | null = null,
+    /** Данные хода на старте вместо `emptyData` (ход «только мета», `F09-9` п.7b). */
+    data?: Prisma.InputJsonValue,
   ): Promise<Dto> {
     const { kind } = this.spec;
     let id: string;
@@ -71,7 +73,7 @@ export class StepRun<Dto> {
             language,
             operationId: op.id,
             ...(autostart ? { translationRunLanguageId: autostart.translationRunLanguageId } : {}),
-            data: this.spec.emptyData(),
+            data: data ?? this.spec.emptyData(),
           },
         });
         await this.tasks.enqueue(this.spec.taskInput(row, op.id), tx);

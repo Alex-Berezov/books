@@ -15,8 +15,11 @@ export const SEO_META_WRITE_TASK_KIND = 'seo_meta_write';
 export const SEO_META_TITLE_MAX = 60;
 export const SEO_META_DESCRIPTION_MAX = 155;
 
-/** Предел описания версии в знаках простого текста: две-четыре фразы карточки книги. */
-export const SEO_DESCRIPTION_MAX = 1200;
+/**
+ * Предел описания версии в знаках простого текста (README `F09` D8 «около 2000–3000», решение
+ * `F09 | F09-9 п.7b` 1а): четыре-пять абзацев страницы книги, запас над целью промпта.
+ */
+export const SEO_DESCRIPTION_MAX = 3200;
 
 /** Знаков пересказа в опоре (решение `F09 | F09-6` Q4): краткий и начало полного. */
 export const SEO_META_SUMMARY_MAX = 6000;
@@ -36,14 +39,17 @@ export const SEO_META_NO_KEYWORDS = 'SEO_META_NO_KEYWORDS';
  */
 export const SEO_META_NOTHING_TO_WRITE = 'SEO_META_NOTHING_TO_WRITE';
 
-/** Ответ короткий: мета и описание; предел ответа меньше, чем у выбора героев. */
+/**
+ * Мета и описание до 3200 знаков: на ответ ru около 3000 знаков нужно больше 1500 токенов, а при
+ * 4000/3000 потолок рассуждений упал бы до минимума (решение `F09 | F09-9 п.7b` 1а).
+ */
 export const SEO_META_WRITE_STAGE_DEFINITIONS: LlmStageDefinition[] = [
   {
     ...WORLD_SELECT_DEFINITION,
     stage: SEO_META_WRITE_STAGE,
     temperature: 0.4,
-    maxTokens: 4_000,
-    reasoningAnswerReserve: 1_500,
+    maxTokens: 6_000,
+    reasoningAnswerReserve: 3_000,
   },
 ];
 

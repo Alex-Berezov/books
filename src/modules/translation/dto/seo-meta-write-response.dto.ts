@@ -24,7 +24,7 @@ export class SeoMetaWriteEstimateResponseDto {
   @ApiProperty({
     type: Number,
     description:
-      'Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from',
+      'Keywords of the main_description section sent to the model (at most 5 primary and 20 secondary), not all rows of the section; 0 when the version has no description or summary to write from (an analysis alone is not enough)',
   })
   descriptionKeywords!: number;
 
@@ -60,7 +60,8 @@ export class SeoMetaWriteStepResponseDto {
     nullable: true,
     description:
       'no_keywords - skipped: the main_meta or main_description section is empty; ' +
-      'no_source - skipped: the version has no description and no summary to write the description from; ' +
+      'no_source - skipped: the version has no description and no summary to write the description from (an analysis alone is not enough); ' +
+      'meta_only - skipped: a meta-only run, the meta is written from the saved description; ' +
       'SEO_META_INVALID_RESPONSE - failed',
   })
   note!: string | null;

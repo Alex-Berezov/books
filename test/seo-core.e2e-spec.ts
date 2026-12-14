@@ -356,9 +356,10 @@ describe('SEO core e2e (F09-1)', () => {
         operation: { id: string };
       };
       expect(run.status).toBe('building');
+      // С `F09-9` п.7b (решение `F09 | F09-9 п.7b`) сначала описание, мета — по нему.
       expect(run.steps.map((x) => [x.name, x.status])).toEqual([
-        ['meta', 'pending'],
         ['description', 'pending'],
+        ['meta', 'pending'],
       ]);
       expect(run.proposal).toEqual({ metaTitle: null, metaDescription: null, description: null });
       const row = await db.contentDraft.findUniqueOrThrow({ where: { id: run.id } });
@@ -372,6 +373,30 @@ describe('SEO core e2e (F09-1)', () => {
         .expect(200);
       expect((discarded.body as { status: string; proposal: unknown }).status).toBe('discarded');
       expect(discarded.body).toHaveProperty('proposal');
+
+      // Ход «только мета» (решение `F09 | F09-9 п.7b` 5а) через настоящий `ValidationPipe` и базу:
+      // флаг строкой запроса и телом; шаг описания записан пропущенным с `meta_only`, мета — следующая.
+      await auth(http().get(`${drafts}/estimate?metaOnly=1`)).expect(400);
+      await auth(http().post(drafts)).send({ metaOnly: 'true' }).expect(400);
+      const onlyEstimate = await auth(http().get(`${drafts}/estimate?metaOnly=true`)).expect(200);
+      expect(onlyEstimate.body).toMatchObject({
+        metaKeywords: 1,
+        descriptionKeywords: 0,
+        calls: 1,
+      });
+      const only = await auth(http().post(drafts)).send({ metaOnly: true }).expect(202);
+      const onlyRun = only.body as {
+        id: string;
+        steps: Array<{ name: string; status: string; note: string | null }>;
+      };
+      expect(onlyRun.steps.map((x) => [x.name, x.status, x.note])).toEqual([
+        ['description', 'skipped', 'meta_only'],
+        ['meta', 'pending', null],
+      ]);
+      expect(chatCalls).toEqual([]);
+      await auth(http().post(`/admin/content-drafts/${onlyRun.id}/discard-run`))
+        .send({})
+        .expect(200);
     } finally {
       fetchSpy.mockRestore();
       if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;

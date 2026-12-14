@@ -1,3 +1,4 @@
+import { VERSION_TRAITS_SELECT } from '../../book/version-traits';
 import { ContentDraft, LlmTask, Prisma } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmService } from '../../llm/llm.service';
@@ -16,6 +17,8 @@ import {
   readSeoMetaData,
   SEO_META_NO_KEYWORDS_NOTE,
   SEO_META_NO_SOURCE_NOTE,
+  SEO_META_ONLY_NOTE,
+  metaOnlySeoMetaData,
   type SeoMetaData,
 } from './seo-meta-write.data';
 import { SeoMetaWriteHandler } from './seo-meta-write.handler';
@@ -33,10 +36,34 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     callOptions: { taskId: 't1' },
   } as unknown as LlmTaskContext;
 
+  // `F09-9` п.7b: сначала описание, мета — шагом 2 по нему; ход на шаге меты с готовым шагом 1.
+  const META_STEP: SeoMetaData = {
+    ...emptySeoMetaData(),
+    step: 2,
+    steps: [
+      { name: 'description', status: 'done', note: null },
+      { name: 'meta', status: 'pending', note: null },
+    ],
+  };
+  // Строка версии с признаками (`version-traits.ts`): текстовая с главами, без аудио, пересказа и анализа.
+  const VERSION = {
+    language: 'ru',
+    title: 'Обломов',
+    author: 'Иван Гончаров',
+    description: '<p>Роман о помещике.</p>',
+    firstPublishedYear: null,
+    originalTitle: null,
+    originalLanguage: null,
+    alternativeTitles: null,
+    primaryCategory: null,
+    type: 'text',
+    _count: { chapters: 3, audioChapters: 0, summaries: 0, analyses: 0 },
+  };
+
   function setup(
     answers: unknown[],
     keywords: Record<string, string[]>,
-    data: SeoMetaData = emptySeoMetaData(),
+    data: SeoMetaData = META_STEP,
   ) {
     const row = {
       id: 'd1',
@@ -68,14 +95,10 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
         ),
       },
       bookVersion: {
-        findUnique: jest.fn().mockResolvedValue({
-          language: 'ru',
-          title: 'Обломов',
-          author: 'Иван Гончаров',
-          description: '<p>Роман о помещике.</p>',
-        }),
+        findUnique: jest.fn().mockResolvedValue({ ...VERSION }),
         update: jest.fn(),
       },
+      bookAnalysis: { findUnique: jest.fn().mockResolvedValue(null) },
       bookSummary: {
         findUnique: jest
           .fn()
@@ -134,21 +157,14 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
       metaDescription: 'Роман о лени и любви.',
       description: null,
     });
-    expect(t.data().steps[0]).toEqual({ name: 'meta', status: 'done', note: null });
+    expect(t.data().steps[1]).toEqual({ name: 'meta', status: 'done', note: null });
     expect(t.db.bookVersion.update).not.toHaveBeenCalled();
     expect(t.db.seo.upsert).not.toHaveBeenCalled();
     expect(t.db.seo.update).not.toHaveBeenCalled();
   });
 
-  it('the description step sends the main_description keywords; the version description is not overwritten', async () => {
-    const data: SeoMetaData = {
-      ...emptySeoMetaData(),
-      step: 2,
-      steps: [
-        { name: 'meta', status: 'done', note: null },
-        { name: 'description', status: 'pending', note: null },
-      ],
-    };
+  it('the description step goes first and sends the main_description keywords; the version description is not overwritten', async () => {
+    const data = emptySeoMetaData();
     const t = setup(
       [{ description: 'Первый абзац.\n\nВторой абзац.' }],
       { main_meta: ['обломов читать'], main_description: ['обломов о чём'] },
@@ -158,34 +174,152 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     expect(prompt(t.llm)).toContain('- обломов о чём');
     expect(prompt(t.llm)).not.toContain('- обломов читать');
     expect(t.data().proposal.description).toBe('Первый абзац.\n\nВторой абзац.');
+    expect(t.data().steps[0]).toEqual({ name: 'description', status: 'done', note: null });
+    expect(t.data().step).toBe(2);
     expect(t.db.bookVersion.update).not.toHaveBeenCalled();
+  });
+
+  // `F09-9` п.7b: мета пишется по описанию шага 1, если оно готово, а не по сохранённому.
+  it('the meta step writes from the description of step 1 when it is done', async () => {
+    const t = setup(
+      [{ title: 'Обломов', description: 'Роман о лени.' }],
+      { main_meta: ['обломов'] },
+      {
+        ...META_STEP,
+        proposal: { metaTitle: null, metaDescription: null, description: 'Новое описание книги.' },
+      },
+    );
+    await t.run();
+    expect(prompt(t.llm)).toContain('Новое описание книги.');
+    expect(prompt(t.llm)).not.toContain('Роман о помещике.');
+    // Описание шага 1 остаётся в предложении.
+    expect(t.data().proposal.description).toBe('Новое описание книги.');
+  });
+
+  // Решение `F09 | F09-9 п.7b` 5а: ход «только мета» — описание пропущено, мета по сохранённому описанию.
+  it('a meta-only run writes the meta from the saved description, the description step is skipped as meta_only', async () => {
+    const t = setup(
+      [{ title: 'Обломов', description: 'Роман о лени.' }],
+      { main_meta: ['обломов'], main_description: ['обломов о чём'] },
+      metaOnlySeoMetaData(),
+    );
+    await t.run();
+    expect(t.llm.callStage).toHaveBeenCalledTimes(1);
+    expect(prompt(t.llm)).toContain('Роман о помещике.');
+    expect(prompt(t.llm)).not.toContain('- обломов о чём');
+    expect(t.data().steps[0]).toEqual({
+      name: 'description',
+      status: 'skipped',
+      note: SEO_META_ONLY_NOTE,
+    });
+    expect(t.data().steps[1]).toEqual({ name: 'meta', status: 'done', note: null });
+    expect(t.data().proposal.description).toBeNull();
+  });
+
+  // `F09-9` п.7b, решения `F09 | F09-9 п.7b` 2а, 3а, 4а: признаки версии из базы во входе.
+  it('the prompt carries the version facts: year, genre in the version language, what the site offers', async () => {
+    const t = setup([{ title: 'Обломов', description: 'Роман о лени.' }], {
+      main_meta: ['обломов'],
+    });
+    t.db.bookVersion.findUnique.mockResolvedValue({
+      ...VERSION,
+      firstPublishedYear: 1859,
+      originalTitle: 'Oblomov',
+      alternativeTitles: ['Обломовщина'],
+      primaryCategory: {
+        translations: [
+          { language: 'en', name: 'Novel' },
+          { language: 'ru', name: 'Роман' },
+        ],
+      },
+      _count: { chapters: 3, audioChapters: 0, summaries: 1, analyses: 0 },
+    });
+    await t.run();
+    const all = prompt(t.llm);
+    expect(all).toContain('first published: 1859');
+    expect(all).toContain('genre: Роман');
+    expect(all).not.toContain('Novel');
+    expect(all).toContain('original title: Oblomov');
+    expect(all).toContain('other titles: Обломовщина');
+    expect(all).toContain('on this website: the full text to read online, a summary;');
+    expect(all).toContain('Never mention audio or an audiobook.');
+  });
+
+  it('a category without a translation into the version language gives no genre (3а)', async () => {
+    const t = setup([], {});
+    t.db.bookVersion.findUnique.mockResolvedValueOnce({
+      ...VERSION,
+      primaryCategory: { translations: [{ language: 'en', name: 'Novel' }] },
+    });
+    await expect(t.handler.book('v1')).resolves.toMatchObject({ facts: { genre: null } });
+  });
+
+  // Решение `F09 | F09-9 п.7b` 2а: «Главная мысль» анализа в опоре — только у записи с ядром.
+  it('book(): the main idea of an analysis with a core goes into the support, without a core it does not', async () => {
+    const t = setup([], {});
+    t.db.bookAnalysis.findUnique.mockResolvedValueOnce({ hasCore: true, mainIdea: ' Мысль. ' });
+    await expect(t.handler.book('v1')).resolves.toMatchObject({ analysis: 'Мысль.' });
+    t.db.bookAnalysis.findUnique.mockResolvedValueOnce({ hasCore: false, mainIdea: 'Черновик.' });
+    await expect(t.handler.book('v1')).resolves.toMatchObject({ analysis: '' });
+  });
+
+  // Выборки `book()` (ревью круг 2): признаки, жанр с языком перевода и анализ — по id версии.
+  it('book(): reads the version with its traits and genre translations, the summary and the analysis by version', async () => {
+    const t = setup([], {});
+    await t.handler.book('v1');
+    expect(t.db.bookVersion.findUnique).toHaveBeenCalledTimes(1);
+    expect(t.db.bookVersion.findUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: expect.objectContaining({
+        ...VERSION_TRAITS_SELECT,
+        primaryCategory: { select: { translations: { select: { language: true, name: true } } } },
+      }) as object,
+    });
+    expect(t.db.bookAnalysis.findUnique).toHaveBeenCalledTimes(1);
+    expect(t.db.bookAnalysis.findUnique).toHaveBeenCalledWith({
+      where: { bookVersionId: 'v1' },
+      select: { hasCore: true, mainIdea: true },
+    });
   });
 
   it('an empty main_meta section skips the step without calling the model', async () => {
     const t = setup([], { main_description: ['обломов о чём'] });
     await expect(t.run()).resolves.toEqual({ kind: 'continue' });
     expect(t.llm.callStage).not.toHaveBeenCalled();
-    expect(t.data().steps[0]).toEqual({
+    expect(t.data().steps[1]).toEqual({
       name: 'meta',
       status: 'skipped',
       note: SEO_META_NO_KEYWORDS_NOTE,
     });
-    expect(t.data().step).toBe(2);
+    expect(t.data().step).toBe(3);
   });
 
   it('a description step without a source (no description, no summary) is skipped without the model (Q13)', async () => {
-    const data: SeoMetaData = { ...emptySeoMetaData(), step: 2 };
+    const data = emptySeoMetaData();
     const t = setup([], { main_description: ['обломов о чём'] }, data);
     t.db.bookVersion.findUnique.mockResolvedValue({
-      language: 'ru',
-      title: 'Обломов',
-      author: 'Иван Гончаров',
+      ...VERSION,
       description: '<p> </p>',
     });
     t.db.bookSummary.findUnique.mockResolvedValue(null);
     await expect(t.run()).resolves.toEqual({ kind: 'continue' });
     expect(t.llm.callStage).not.toHaveBeenCalled();
-    expect(t.data().steps[1]).toEqual({
+    expect(t.data().steps[0]).toEqual({
+      name: 'description',
+      status: 'skipped',
+      note: SEO_META_NO_SOURCE_NOTE,
+    });
+  });
+
+  // Решение `F09 | F09-9 п.7b`, круг 2, В2: одного анализа мало — абзац сюжета из «Главной мысли» не написать.
+  it('a version with an analysis only: the description step is skipped as no_source without the model', async () => {
+    const t = setup([], { main_description: ['обломов о чём'] }, emptySeoMetaData());
+    t.db.bookVersion.findUnique.mockResolvedValue({ ...VERSION, description: '' });
+    t.db.bookSummary.findUnique.mockResolvedValue(null);
+    t.db.bookAnalysis.findUnique.mockResolvedValue({ hasCore: true, mainIdea: 'Обломовщина.' });
+    await expect(t.run()).resolves.toEqual({ kind: 'continue' });
+    expect(t.llm.callStage).not.toHaveBeenCalled();
+    expect(t.data().steps[0]).toEqual({
       name: 'description',
       status: 'skipped',
       note: SEO_META_NO_SOURCE_NOTE,
@@ -197,15 +331,13 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
       main_meta: ['обломов читать'],
     });
     t.db.bookVersion.findUnique.mockResolvedValue({
-      language: 'ru',
-      title: 'Обломов',
-      author: 'Иван Гончаров',
+      ...VERSION,
       description: '',
     });
     t.db.bookSummary.findUnique.mockResolvedValue(null);
     await t.run();
     expect(t.llm.callStage).toHaveBeenCalledTimes(1);
-    expect(t.data().steps[0].status).toBe('done');
+    expect(t.data().steps[1].status).toBe('done');
   });
 
   it('a title over the limit gets a remark; once the remarks are spent the step fails and the run goes on (Q12)', async () => {
@@ -218,12 +350,12 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     expect(t.llm.callStage).toHaveBeenCalledTimes(SEO_META_REMARKS + 1);
     expect(prompt(t.llm, 1)).toContain('title is 61 characters, at most 60');
     expect(t.tasks.failOperation).not.toHaveBeenCalled();
-    expect(t.data().steps[0]).toEqual({
+    expect(t.data().steps[1]).toEqual({
       name: 'meta',
       status: 'failed',
       note: SEO_META_INVALID_RESPONSE,
     });
-    expect(t.data().step).toBe(2);
+    expect(t.data().step).toBe(3);
     // Оплаченное записано: три ответа по 0.01.
     expect(t.data().costUsd).toBe('0.03');
     expect(t.data().proposal.metaTitle).toBeNull();
@@ -264,7 +396,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     );
     await t.run();
     expect(t.llm.callStage).toHaveBeenCalledTimes(SEO_META_REMARKS + 1);
-    expect(t.data().steps[0]).toEqual({ name: 'meta', status: 'done', note: null });
+    expect(t.data().steps[1]).toEqual({ name: 'meta', status: 'done', note: null });
     expect(t.data().proposal.metaDescription).toBe(
       'Моряк Марлоу ведёт пароходик Компании вглубь Африки к станции агента Курца.',
     );
@@ -277,7 +409,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     const t = setup([{ wrong: true }, answer, answer], { main_meta: ['сердце тьмы'] });
     await t.run();
     expect(t.llm.callStage).toHaveBeenCalledTimes(SEO_META_REMARKS + 1);
-    expect(t.data().steps[0]).toEqual({ name: 'meta', status: 'done', note: null });
+    expect(t.data().steps[1]).toEqual({ name: 'meta', status: 'done', note: null });
     expect(t.data().proposal.metaDescription).toBe(
       'Моряк Марлоу ведёт пароходик Компании вглубь Африки к станции агента Курца.',
     );
@@ -291,7 +423,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     );
     await t.run();
     const clipped = t.data().proposal.metaDescription ?? '';
-    expect(t.data().steps[0].status).toBe('done');
+    expect(t.data().steps[1].status).toBe('done');
     expect(clipped.endsWith('слово…')).toBe(true);
     expect(clipped.length).toBeLessThanOrEqual(155);
   });
@@ -317,7 +449,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
       { main_meta: ['сердце тьмы'] },
     );
     await t.run();
-    expect(t.data().steps[0].status).toBe('failed');
+    expect(t.data().steps[1].status).toBe('failed');
     expect(t.data().proposal.metaDescription).toBeNull();
   });
 
@@ -345,7 +477,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
       const t = setup(repeated({ title: 'Обломов 1859', description: 'Роман.' }), keys);
       await t.run();
       expect(t.llm.callStage).toHaveBeenCalledTimes(SEO_META_REMARKS + 1);
-      expect(t.data().steps[0]).toEqual({
+      expect(t.data().steps[1]).toEqual({
         name: 'meta',
         status: 'failed',
         note: SEO_META_INVALID_RESPONSE,
@@ -356,7 +488,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     it('description: repeated to the end — the step fails', async () => {
       const t = setup(repeated({ description: 'Роман 1859 года.' }), keys, DESC_STEP);
       await t.run();
-      expect(t.data().steps[1].status).toBe('failed');
+      expect(t.data().steps[0].status).toBe('failed');
       expect(t.data().proposal.description).toBeNull();
     });
 
@@ -367,37 +499,57 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     ])('a year of the %s of the version is allowed', async (_, patch) => {
       const t = setup([{ title: 'Обломов', description: 'Роман 1859 года.' }], keys);
       t.db.bookVersion.findUnique.mockResolvedValue({
-        language: 'ru',
-        title: 'Обломов',
-        author: 'Иван Гончаров',
+        ...VERSION,
         description: '',
         ...patch,
       });
       await t.run();
       expect(t.llm.callStage).toHaveBeenCalledTimes(1);
-      expect(t.data().steps[0].status).toBe('done');
+      expect(t.data().steps[1].status).toBe('done');
+    });
+
+    // Решение `F09 | F09-9 п.7b` 7: год признака — ровно значение версии, другой год — замечание.
+    it('the first-published year of the version is allowed, another year still gets a remark', async () => {
+      const t = setup(
+        [
+          { title: 'Обломов', description: 'Роман 1859 года, переиздан в 1862.' },
+          { title: 'Обломов', description: 'Роман 1859 года.' },
+        ],
+        keys,
+      );
+      t.db.bookVersion.findUnique.mockResolvedValue({
+        ...VERSION,
+        description: '',
+        firstPublishedYear: 1859,
+      });
+      await t.run();
+      expect(t.llm.callStage).toHaveBeenCalledTimes(2);
+      expect(prompt(t.llm, 1)).toContain('these numbers are not in the book blocks: 1862');
+      expect(t.data().proposal.metaDescription).toBe('Роман 1859 года.');
     });
 
     it('the same number written another way is allowed', async () => {
       const t = setup([{ title: 'Обломов', description: 'Роман 1859 года, 20000 слов.' }], keys);
       t.db.bookVersion.findUnique.mockResolvedValue({
-        language: 'ru',
-        title: 'Обломов',
-        author: 'Иван Гончаров',
+        ...VERSION,
         description: 'Вышел 12.06.1859, в нём 20,000 слов.',
       });
       await t.run();
       expect(t.llm.callStage).toHaveBeenCalledTimes(1);
-      expect(t.data().steps[0].status).toBe('done');
+      expect(t.data().steps[1].status).toBe('done');
     });
 
     it('description: a number only in the paragraph the code drops does not fail the step', async () => {
-      const description = [para(4), para(4), para(4), `Роман вышел в 1859 году. ${para(2)}`].join(
-        '\n\n',
-      );
+      const description = [
+        para(9),
+        para(9),
+        para(9),
+        `Роман вышел в 1859 году. ${para(8)}`,
+        SITE,
+      ].join('\n\n');
       const t = setup(repeated({ description }), keys, DESC_STEP);
       await t.run();
-      expect(t.data().steps[1].status).toBe('done');
+      expect(t.data().steps[0].status).toBe('done');
       expect(t.data().proposal.description).not.toContain('1859');
     });
 
@@ -406,14 +558,14 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
       t.db.bookSummary.findUnique.mockResolvedValue({ brief: null, summary: '<p>В 1859.</p>' });
       await t.run();
       expect(t.llm.callStage).toHaveBeenCalledTimes(1);
-      expect(t.data().steps[1].status).toBe('done');
+      expect(t.data().steps[0].status).toBe('done');
     });
 
     it('a number only in the tail the code clips does not fail the step', async () => {
       const description = `${SENTENCES} Роман вышел в 1859 году.`;
       const t = setup(repeated({ title: 'Обломов', description }), keys);
       await t.run();
-      expect(t.data().steps[0].status).toBe('done');
+      expect(t.data().steps[1].status).toBe('done');
       expect(t.data().proposal.metaDescription).not.toContain('1859');
     });
   });
@@ -436,9 +588,7 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     const t = setup([], {});
     t.db.bookSummary.findUnique.mockResolvedValueOnce(null);
     t.db.bookVersion.findUnique.mockResolvedValueOnce({
-      language: 'ru',
-      title: 'Обломов',
-      author: 'Иван Гончаров',
+      ...VERSION,
       description: null,
     });
     await expect(t.handler.book('v1')).resolves.toMatchObject({ description: '', summary: '' });
@@ -446,58 +596,30 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     await expect(t.handler.book('v1')).resolves.toBeNull();
   });
 
-  // Посадки решения `F09 | F09-6` Q17: описание длиннее 1200 только в последнем ответе.
-  const DESC_STEP: SeoMetaData = {
-    ...emptySeoMetaData(),
-    step: 2,
-    steps: [
-      { name: 'meta', status: 'done', note: null },
-      { name: 'description', status: 'pending', note: null },
-    ],
-  };
-  // Предложение в 92 знака с пробелом; абзац из четырёх — 367 знаков.
+  // Посадки решения `F09 | F09-6` Q17 с числами `F09 | F09-9 п.7b` 1а: описание длиннее 3200 только
+  // в последнем ответе — снимаются целые абзацы перед последним, не короче 1800.
+  const DESC_STEP: SeoMetaData = emptySeoMetaData();
+  // Предложение в 92 знака с пробелом; абзац из девяти — 827 знаков.
   const SENTENCE =
     'Марлоу ведёт пароходик Компании вверх по реке, и каждая станция говорит о Курце всё больше. ';
   const para = (n: number) => SENTENCE.repeat(n).trim();
+  const SITE = 'Читайте полный текст книги на сайте бесплатно.';
   const lastLong = (description: string) =>
     Array.from({ length: SEO_META_REMARKS + 1 }, () => ({ description }));
 
-  it('the last description over 1200: whole paragraphs dropped from the end, step done (Q17)', async () => {
-    const text = [para(4), para(4), para(4), para(2)].join('\n\n');
-    const t = setup(lastLong(text), { main_description: ['сердце тьмы о чём'] }, DESC_STEP);
+  it('the last description over 3200: whole paragraphs before the last dropped, the site paragraph kept (1а)', async () => {
+    const text = [para(9), para(9), para(9), para(9), SITE].join('\n\n');
+    const t = setup(lastLong(text), { main_description: ['обломов о чём'] }, DESC_STEP);
     await t.run();
     expect(t.llm.callStage).toHaveBeenCalledTimes(SEO_META_REMARKS + 1);
-    expect(t.data().steps[1]).toEqual({ name: 'description', status: 'done', note: null });
-    expect(t.data().proposal.description).toBe([para(4), para(4), para(4)].join('\n\n'));
+    expect(t.data().steps[0]).toEqual({ name: 'description', status: 'done', note: null });
+    expect(t.data().proposal.description).toBe([para(9), para(9), para(9), SITE].join('\n\n'));
   });
 
-  it('one long paragraph: cut at the last sentence within 1200, not shorter than 500 (Q17)', async () => {
-    const text = para(14);
-    const t = setup(lastLong(text), { main_description: ['сердце тьмы о чём'] }, DESC_STEP);
+  it('one long paragraph: no cut by sentence or word, the step fails (1а)', async () => {
+    const t = setup(lastLong(para(40)), { main_description: ['обломов о чём'] }, DESC_STEP);
     await t.run();
-    const cut = t.data().proposal.description ?? '';
-    expect(t.data().steps[1].status).toBe('done');
-    expect(cut).toBe(para(13));
-    expect(cut.length).toBeLessThanOrEqual(1200);
-    expect(cut.length).toBeGreaterThanOrEqual(500);
-  });
-
-  it('dropping paragraphs would leave under 500: cut at a sentence instead (Q17)', async () => {
-    const text = [para(2), para(12)].join('\n\n');
-    const t = setup(lastLong(text), { main_description: ['сердце тьмы о чём'] }, DESC_STEP);
-    await t.run();
-    const cut = t.data().proposal.description ?? '';
-    expect(t.data().steps[1].status).toBe('done');
-    expect(cut.startsWith(`${para(2)}\n\n`)).toBe(true);
-    expect(cut.length).toBeGreaterThanOrEqual(500);
-    expect(cut.length).toBeLessThanOrEqual(1200);
-  });
-
-  it('no paragraph or sentence boundary in 500–1200: the step fails, nothing cut (Q17)', async () => {
-    const text = 'слово '.repeat(250).trim();
-    const t = setup(lastLong(text), { main_description: ['сердце тьмы о чём'] }, DESC_STEP);
-    await t.run();
-    expect(t.data().steps[1]).toEqual({
+    expect(t.data().steps[0]).toEqual({
       name: 'description',
       status: 'failed',
       note: SEO_META_INVALID_RESPONSE,
@@ -505,47 +627,59 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
     expect(t.data().proposal.description).toBeNull();
   });
 
+  it('dropping paragraphs would leave under 1800: the step fails, nothing cut (1а)', async () => {
+    const text = [para(2), para(40), SITE].join('\n\n');
+    const t = setup(lastLong(text), { main_description: ['обломов о чём'] }, DESC_STEP);
+    await t.run();
+    expect(t.data().steps[0].status).toBe('failed');
+    expect(t.data().proposal.description).toBeNull();
+  });
+
   it('a long description before the last answer is still remarked, not cut (Q17)', async () => {
-    const long = para(14);
+    const long = para(40);
     const t = setup(
       [{ description: long }, { description: para(5) }],
-      { main_description: ['сердце тьмы о чём'] },
+      { main_description: ['обломов о чём'] },
       DESC_STEP,
     );
     await t.run();
     expect(t.llm.callStage).toHaveBeenCalledTimes(2);
-    expect(prompt(t.llm, 1)).toContain(`at most 1200: remove at least ${long.length - 1200}`);
+    expect(prompt(t.llm, 1)).toContain(`at most 3200: remove at least ${long.length - 3200}`);
     expect(t.data().proposal.description).toBe(para(5));
   });
 
-  it('the meta step failed, the description step still writes its proposal (Q12)', async () => {
+  it('the description step failed, the meta step still writes its proposal from the saved description (Q12)', async () => {
     const data: SeoMetaData = {
-      ...emptySeoMetaData(),
-      step: 2,
+      ...META_STEP,
       steps: [
-        { name: 'meta', status: 'failed', note: SEO_META_INVALID_RESPONSE },
-        { name: 'description', status: 'pending', note: null },
+        { name: 'description', status: 'failed', note: SEO_META_INVALID_RESPONSE },
+        { name: 'meta', status: 'pending', note: null },
       ],
     };
-    const t = setup([{ description: 'Абзац.' }], { main_description: ['обломов о чём'] }, data);
+    const t = setup(
+      [{ title: 'Обломов', description: 'Роман.' }],
+      { main_meta: ['обломов'] },
+      data,
+    );
     await expect(t.run()).resolves.toEqual({ kind: 'continue' });
-    expect(t.data().steps[1]).toEqual({ name: 'description', status: 'done', note: null });
+    expect(prompt(t.llm)).toContain('Роман о помещике.');
+    expect(t.data().steps[1]).toEqual({ name: 'meta', status: 'done', note: null });
     expect(t.data().proposal).toEqual({
-      metaTitle: null,
-      metaDescription: null,
-      description: 'Абзац.',
+      metaTitle: 'Обломов',
+      metaDescription: 'Роман.',
+      description: null,
     });
   });
 
   it('a description step that keeps breaking the shape fails alone', async () => {
-    const data: SeoMetaData = { ...emptySeoMetaData(), step: 2 };
+    const data = emptySeoMetaData();
     const t = setup(
       Array.from({ length: SEO_META_REMARKS + 1 }, () => ({ description: '' })),
       { main_description: ['обломов о чём'] },
       data,
     );
     await t.run();
-    expect(t.data().steps[1]).toEqual({
+    expect(t.data().steps[0]).toEqual({
       name: 'description',
       status: 'failed',
       note: SEO_META_INVALID_RESPONSE,
@@ -565,8 +699,8 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
         ...emptySeoMetaData(),
         step: 3,
         steps: [
-          { name: 'meta', status: first, note: null },
-          { name: 'description', status: second, note: SEO_META_INVALID_RESPONSE },
+          { name: 'description', status: first, note: null },
+          { name: 'meta', status: second, note: SEO_META_INVALID_RESPONSE },
         ],
       },
     );
@@ -589,8 +723,8 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
         ...emptySeoMetaData(),
         step: 3,
         steps: [
-          { name: 'meta', status: 'skipped', note: SEO_META_NO_KEYWORDS_NOTE },
           { name: 'description', status: 'skipped', note: SEO_META_NO_KEYWORDS_NOTE },
+          { name: 'meta', status: 'skipped', note: SEO_META_NO_KEYWORDS_NOTE },
         ],
       },
     );
@@ -610,8 +744,8 @@ describe('SeoMetaWriteHandler (F09-6)', () => {
         ...emptySeoMetaData(),
         step: 3,
         steps: [
-          { name: 'meta', status: 'done', note: null },
           { name: 'description', status: 'failed', note: SEO_META_INVALID_RESPONSE },
+          { name: 'meta', status: 'done', note: null },
         ],
       },
     );
