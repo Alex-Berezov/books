@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 /**
- * Сторож LEGACY-450: аудит зависимостей стоит в обоих местах проверок и может покраснеть.
+ * Сторож LEGACY-450: аудит зависимостей стоит на пути выката и может покраснеть.
  *
- * Проверок два места, и они обязаны совпадать: `scripts/ci.sh` (его зовёт `ci.yml`) и
- * `deploy.yml` (выкат по тегу `v*`, где `ci.yml` не запускается вовсе). Шаг, заведённый
- * в одном, на втором пути отсутствует молча — так уезжали релизы мимо проверки
- * (LEGACY-078, LEGACY-207, LEGACY-209).
+ * Шаг стоит в `scripts/ci.sh` (его зовёт `ci.yml`) **и** отдельным job'ом `audit`
+ * в `deploy.yml`. С `T207` (14.12.2026) выкат по тегу других проверок не повторяет — он
+ * требует зелёный прогон `ci.yml` по тому же SHA, — но аудит зависит не от коммита,
+ * а от даты (живые советы, `expires` в allowlist), и прогон в день слияния не равен
+ * прогону в день тега (решение арбитра `T207 | LEGACY-450`). Шаг, пропавший с одного
+ * из путей, отсутствует там молча (LEGACY-078, LEGACY-207, LEGACY-209).
  *
  * Форма строки allowlist здесь не повторяется: её описывает одно место —
  * `entryError` в `scripts/audit-deps.mjs`, спека зовёт его через `--check-allowlist` (L-017).
@@ -27,19 +29,6 @@ const SELF_TEST_CASES = 20;
 const linesOf = (...parts: string[]): string[] =>
   readFileSync(join(ROOT, ...parts), 'utf8').split(/\r?\n/);
 const isMeaningful = (line: string): boolean => line.trim() !== '' && !/^\s*#/.test(line);
-const indentOf = (line: string): number => /^\s*/.exec(line)![0].length;
-
-/** Тело блока, открытого строкой `start`: всё, что вложено глубже неё, без пустых строк и комментариев. */
-const blockAt = (lines: string[], start: number): string[] => {
-  const body: string[] = [];
-  for (let i = start + 1; i < lines.length; i += 1) {
-    if (!isMeaningful(lines[i])) continue;
-    if (indentOf(lines[i]) <= indentOf(lines[start])) break;
-    body.push(lines[i]);
-  }
-  return body;
-};
-
 const runScript = (...args: string[]) =>
   spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8' });
 
@@ -63,26 +52,25 @@ describe('аудит зависимостей в конвейерах (LEGACY-45
     expect(lines.slice(0, selfTest).some((line) => /^set -[a-z]*e/.test(line))).toBe(true);
   });
 
-  it('deploy.yml: шаг в job `test`, от которого зависит `deploy`, без условий и смягчений', () => {
+  it('deploy.yml: job audit на день выката, без условий и смягчений, выкат его ждёт (T207)', () => {
     const lines = linesOf('.github', 'workflows', 'deploy.yml');
-    const jobs = lines
-      .map((line, i) => [line, i] as const)
-      .filter(([line]) => /^ {2}[\w-]+:\s*$/.test(line));
-    const testJob = jobs.find(([line]) => line.trim() === 'test:');
-    expect(testJob).toBeDefined();
-    const testBody = blockAt(lines, testJob![1]);
-    const stepStart = testBody.findIndex((line) => /^\s*- name: .*Dependency Audit/.test(line));
-    expect(stepStart).toBeGreaterThanOrEqual(0);
-    const stepIndent = indentOf(testBody[stepStart]);
-    const nextStep = testBody.findIndex((line, i) => i > stepStart && indentOf(line) <= stepIndent);
-    const step = testBody
-      .slice(stepStart + 1, nextStep === -1 ? undefined : nextStep)
-      .map((line) => line.trim());
-    expect(step).toEqual(['run: |', 'yarn audit:deps:self-test', 'yarn audit:deps']);
-
-    const deployJob = jobs.find(([line]) => line.trim() === 'deploy:');
-    const needs = blockAt(lines, deployJob![1]).find((line) => /^\s*needs:/.test(line));
-    expect(needs).toMatch(/\btest\b/);
+    const start = lines.findIndex((line) => line === '  audit:');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rest = lines.slice(start + 1);
+    const end = rest.findIndex((line) => /^ {0,2}\S/.test(line) && !/^\s*#/.test(line));
+    const job = (end === -1 ? rest : rest.slice(0, end)).filter(isMeaningful);
+    // `if:` и `continue-on-error` — на любом уровне: галка `skip_tests` этот job не снимает.
+    expect(job.filter((line) => /^\s+(if|continue-on-error):/.test(line))).toEqual([]);
+    const at = job.findIndex((line) => /^\s*- name: .*Dependency Audit/.test(line));
+    expect(at).toBeGreaterThanOrEqual(0);
+    const next = job.findIndex((line, i) => i > at && /^\s*- name:/.test(line));
+    expect(job.slice(at + 1, next === -1 ? undefined : next).map((line) => line.trim())).toEqual([
+      'run: |',
+      'yarn audit:deps:self-test',
+      'yarn audit:deps',
+    ]);
+    // Что в job'е только аудит и что выкат его ждёт и требует успеха, держит одним местом
+    // `deploy-trigger.spec.ts`, описание «тег без зелёного CI».
   });
 
   it('скрипты объявлены в package.json', () => {

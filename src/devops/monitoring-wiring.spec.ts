@@ -6,8 +6,8 @@ import { join } from 'node:path';
  * `docker-compose.monitoring.yml`; здесь важно только то, что ни `tsc`, ни
  * `eslint`, ни `promtool` их не ловят: promtool разбирает содержимое конфигов
  * и ничего не знает про то, куда эти файлы смонтированы, а `.github/workflows/**`
- * не читает вообще никто. Спека идёт в `yarn test`, то есть на обоих путях
- * выката (`scripts/ci.sh` и `deploy.yml`).
+ * не читает вообще никто. Спека идёт в `yarn test` (`scripts/ci.sh`), а выкат по тегу
+ * ждёт его зелёный прогон по тому же SHA (`ci_gate` в `deploy.yml`, `T207`).
  *
  * YAML разбирается вручную: ни `yaml`, ни `js-yaml` не объявлены в
  * `package.json`, а транзитивная зависимость исчезнет на первом обновлении
@@ -429,13 +429,17 @@ describe('DevOps: monitoring config wiring', () => {
     };
 
     // Форма выражения — половина дела. Вторая половина — сам инвариант: выкат
-    // требует пройденных тестов, а пропуск возможен только по осознанной галке.
-    // Без этого гейт можно переписать на `skip_tests != 'false'` (на push вход
-    // пуст, условие истинно) и выкатывать прод при красных тестах — формально
-    // сравнение с литералом на месте.
-    it('job test выполняется всюду, кроме осознанного skip_tests', () => {
-      expect(jobCondition('test')).toBe("${{ github.event.inputs.skip_tests != 'true' }}");
-    });
+    // требует зелёного `ci.yml` на выкатываемом коммите, а пропуск возможен только по
+    // осознанной галке. Без этого гейт можно переписать на `skip_tests != 'false'`
+    // (на теге вход пуст, условие истинно) и выкатывать прод при красном CI —
+    // формально сравнение с литералом на месте.
+    //
+    // 🔴 14.12.2026, `T207`. Job'ов `test` и `e2e` в `deploy.yml` больше нет (слово
+    // владельца): проверки кода на пути выката держит один `ci_gate`. Поэтому он идёт
+    // и на теге, и на ручном запуске (решение арбитра `T207`: по `github.sha`, его же
+    // собирает `build`), а не только на теге, как до снятия.
+    // Равенство условия `if:` у `ci_gate` (сравнение с `'true'`) и отсутствие job'ов
+    // `test`/`e2e` держит `deploy-trigger.spec.ts`, описание «тег без зелёного CI».
 
     // Равенством, а не набором `toContain`: дописанное `|| github.event_name ==
     // 'workflow_dispatch'` оставило бы все подстроки на месте, и ручной выкат снова
@@ -452,9 +456,15 @@ describe('DevOps: monitoring config wiring', () => {
     // запускается и при упавшей зависимости. То есть одного `needs: [..., e2e, ...]`
     // мало: без этой скобки красный набор перестал бы останавливать прод, а выглядело бы
     // это как исправная зависимость. Сравнение по-прежнему на равенство целиком.
-    it('выкат требует пройденных тестов, пропуск — только по галке', () => {
+    //
+    // 🔴 14.12.2026, `T207`. Слагаемые `test` и `e2e` ушли вместе с job'ами; их место
+    // занял `ci_gate`, и безусловное `|| ci_gate skipped` снято (решение арбитра `T207`):
+    // пропущенный гейт пускает выкат только вместе с осознанной галкой `skip_tests`.
+    // Тем же заходом добавлено `needs.audit.result` (решение арбитра `T207 | LEGACY-450`):
+    // аудит зависимостей идёт на день выката, и `!cancelled()` требует для него своей скобки.
+    it('выкат требует зелёного ci.yml на коммите, пропуск — только по галке', () => {
       expect(jobCondition('deploy')).toBe(
-        "${{ !cancelled() && needs.build.result == 'success' && (needs.test.result == 'success' || github.event.inputs.skip_tests == 'true') && (needs.e2e.result == 'success' || github.event.inputs.skip_tests == 'true') && (needs.ci_gate.result == 'success' || needs.ci_gate.result == 'skipped') }}",
+        "${{ !cancelled() && needs.build.result == 'success' && needs.audit.result == 'success' && (needs.ci_gate.result == 'success' || (needs.ci_gate.result == 'skipped' && github.event.inputs.skip_tests == 'true')) }}",
       );
     });
 
@@ -491,7 +501,7 @@ describe('DevOps: monitoring config wiring', () => {
       // push в `main`; после `LEGACY-241` автоматический путь остался один — тег `v*`, — и
       // откат ему не полагался вовсе. Снимать это было можно только вместе с ADR-018: откат
       // откатывает **образ**, а не схему, и полноценным становится лишь при обратно
-      // совместимых миграциях; это держит сторож `check-migration-compat` в обоих путях.
+      // совместимых миграциях; это держит сторож `check-migration-compat` в `scripts/ci.sh` (на теге — через `ci_gate`).
       expect(jobCondition('rollback')).toBe(
         "${{ !cancelled() && needs.deploy.result == 'failure' && needs.deploy.outputs.server_stage_reached == 'true' }}",
       );

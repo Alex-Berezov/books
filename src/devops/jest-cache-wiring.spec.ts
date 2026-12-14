@@ -10,8 +10,9 @@ import { join, resolve } from 'node:path';
  * Почему каталога не было, не проверено (гипотеза - uid раннера); каталог теперь
  * задан явно, и сторож держит то, чего не видит ни одна другая проверка:
  * каждый запуск Jest в конвейере получает этот каталог, шаг кэша с ним стоит
- * в том же job'е раньше запуска, а кэш `main` - первое, что находят `restore-keys`
- * выката: тег видит только кэш `main`, и любой ключ выше отдал бы кэш старее.
+ * в том же job'е раньше запуска. С `T207` (14.12.2026) выкат по тегу Jest не гоняет
+ * вовсе, и сторож держит это: прежняя связка «первый `restore-keys` выката = кэш `main`»
+ * снята вместе с job'ами `test` и `e2e` в `deploy.yml`.
  */
 
 const ROOT = resolve(__dirname, '..', '..');
@@ -76,45 +77,41 @@ const restoreKeys = (step: Step): string[] => {
   return keys;
 };
 
-const keyOf = (step: Step | undefined): string | undefined =>
-  step?.body.map((l) => /^\s*key:\s*(.+)$/.exec(l)?.[1]?.trim()).find(Boolean);
-
 describe('LEGACY-516: Jest transform cache wiring', () => {
   it('no workflow keeps the old path that never existed on the runner', () => {
     expect(CI.join('\n')).not.toMatch(/jest_rs/);
     expect(DEPLOY.join('\n')).not.toMatch(/jest_rs/);
   });
 
-  it.each([
-    ['ci.yml', CI, 2],
-    ['deploy.yml', DEPLOY, 2],
-  ] as const)('%s: every cache step stores the directory Jest writes to', (_n, lines, count) => {
-    const cache = stepsNamed(lines, 'Cache Jest transform');
-    expect(cache).toHaveLength(count);
+  // `T207` (слово владельца 14.12.2026): выкат по тегу тестов не гоняет - их прогон по тому
+  // же SHA в `ci.yml` требует `ci_gate`. Вернувшийся сюда Jest - это повторный прогон
+  // без кэша этого сторожа, поэтому `deploy.yml` держится пустым, а не «с кэшем».
+  it('deploy.yml runs no Jest and keeps no Jest cache', () => {
+    expect(jestCalls(DEPLOY)).toEqual([]);
+    expect(stepsNamed(DEPLOY, 'Cache Jest transform')).toEqual([]);
+  });
+
+  it('ci.yml: every cache step stores the directory Jest writes to', () => {
+    const cache = stepsNamed(CI, 'Cache Jest transform');
+    expect(cache).toHaveLength(2);
     for (const step of cache) expect(step.body).toContainEqual(`          path: ${DIR}`);
   });
 
-  it.each([
-    ['ci.yml', CI, 1],
-    ['deploy.yml', DEPLOY, 2],
-  ] as const)('%s: every Jest call carries the directory', (_n, lines, count) => {
-    const calls = jestCalls(lines);
-    expect(calls).toHaveLength(count);
-    for (const i of calls) expect(lines[i].split(/\s+/)).toContain(FLAG);
+  it('ci.yml: every Jest call carries the directory', () => {
+    const calls = jestCalls(CI);
+    expect(calls).toHaveLength(1);
+    for (const i of calls) expect(CI[i].split(/\s+/)).toContain(FLAG);
   });
 
-  it.each([
-    ['ci.yml', CI, 'Run portable CI script'],
-    ['deploy.yml', DEPLOY, ''],
-  ] as const)('%s: a cache step precedes every Jest run in the same job', (_n, lines, extra) => {
-    const cacheStarts = stepsNamed(lines, 'Cache Jest transform').map((s) => s.start);
+  it('ci.yml: a cache step precedes every Jest run in the same job', () => {
+    const cacheStarts = stepsNamed(CI, 'Cache Jest transform').map((s) => s.start);
     const runs = [
-      ...jestCalls(lines),
-      ...(extra ? stepsNamed(lines, extra).map((s) => s.start) : []),
+      ...jestCalls(CI),
+      ...stepsNamed(CI, 'Run portable CI script').map((s) => s.start),
     ];
     expect(runs.length).toBeGreaterThan(0);
     for (const run of runs) {
-      const job = jobStartOf(lines, run);
+      const job = jobStartOf(CI, run);
       expect(cacheStarts.some((c) => c > job && c < run)).toBe(true);
     }
   });
@@ -129,32 +126,13 @@ describe('LEGACY-516: Jest transform cache wiring', () => {
     expect(shJest).toEqual([`yarn test:cov ${passthrough}`, `yarn test:e2e:serial ${passthrough}`]);
   });
 
-  it.each([
-    ['ci.yml', CI],
-    ['deploy.yml', DEPLOY],
-  ] as const)('%s: every restore key is bound to the lockfile hash', (_n, lines) => {
+  it('ci.yml: every restore key is bound to the lockfile hash', () => {
     // Решение арбитра 09.12.2026 `T202`: ключ без хэша переносил кэш через смену
     // `yarn.lock`, а Jest старое не чистит - кэш рос бы без предела.
-    for (const step of stepsNamed(lines, 'Cache Jest transform')) {
+    for (const step of stepsNamed(CI, 'Cache Jest transform')) {
       const keys = restoreKeys(step);
       expect(keys.length).toBeGreaterThan(0);
       expect(keys.filter((k) => !k.includes('hashFiles('))).toEqual([]);
     }
-  });
-
-  it('the first restore key of each deploy cache finds the cache main saves', () => {
-    const [ciUnit, ciE2e] = stepsNamed(CI, 'Cache Jest transform');
-    const [deployUnit, deployE2e] = stepsNamed(DEPLOY, 'Cache Jest transform');
-    const unitKey = keyOf(ciUnit);
-    const e2eKey = keyOf(ciE2e);
-    expect(unitKey).toMatch(/-ci-\$\{\{ github\.sha \}\}$/);
-    expect(e2eKey).toBeDefined();
-
-    // Первым, а не просто «где-то в списке»: `restore-keys` берут первое совпадение,
-    // и ключ выше отдал бы кэш старее того, что `main` сохраняет на каждом push.
-    const [unitFirst] = restoreKeys(deployUnit);
-    const [e2eFirst] = restoreKeys(deployE2e);
-    expect(unitKey!.startsWith(unitFirst)).toBe(true);
-    expect(e2eKey!.startsWith(e2eFirst)).toBe(true);
   });
 });

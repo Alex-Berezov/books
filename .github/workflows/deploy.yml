@@ -7,12 +7,15 @@ name: 📦 Production Deployment
 # и предупредить об этом было нечем. Теперь выкат — явное действие: тег `v*` или
 # `workflow_dispatch`.
 #
-# ⚠️ Проверок от этого не убавилось, но само собой это не получилось. Всё, что делает
-# job `test` ниже, на push в `main` выполняет `ci.yml`: `yarn ci` (lint, typecheck,
-# `bash -n` по `scripts/*.sh`, drift-check, check:env, конфиги Prometheus и Alertmanager,
-# `test:cov` с порогом) плюс отдельный job `e2e` с postgres и redis.
+# ⚠️ Проверки кода здесь не повторяются (`T207`, слово владельца 14.12.2026). Lint,
+# typecheck, `bash -n`, drift-check, check:env, конфиги мониторинга, `test:cov` с порогом
+# (`scripts/ci.sh`) и e2e с postgres и redis гоняет `ci.yml` на push в `main`; выкат
+# требует, чтобы этот прогон был зелёным **на том же SHA** (job `ci_gate` ниже). До
+# 14.12.2026 job'ы `test` и `e2e` гоняли тот же набор здесь второй раз — полный прогон
+# на каждый тег при уже зелёном `ci.yml` по этому коммиту.
 #
-# 🔴 А вот job `build` counterpart'а не имела: `docker/build-push-action` жила только
+# 🔴 (История, 17.08.2026, когда здесь ещё стояли job'ы `test` и `e2e`.) Job `build` пары
+# в `ci.yml` не имела: `docker/build-push-action` жила только
 # здесь, и со снятием триггера сборка образа ушла бы с пути слияния целиком — поломка
 # `Dockerfile` впервые краснела бы на теге, когда окно выката уже объявлено в канал.
 # Поэтому в `ci.yml` заведён отдельный job `image` (`Docker image (build only)`) —
@@ -29,7 +32,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to deploy: tag or commit sha (letters, digits, . _ -; no "/")'
+        # Только имя образа: собирается и выкатывается коммит ветки или тега, выбранного
+        # в «Use workflow from» (`github.sha`), — его же проверяет `ci_gate` (решение арбитра `T207`).
+        description: 'Image name only (letters, digits, . _ -; no "/"); the deployed commit is the ref chosen in "Use workflow from"'
         required: true
         default: 'main'
       # 🔴 LEGACY-247. Вариант `staging` убран 18.08.2026. Он не переключал ничего:
@@ -52,8 +57,10 @@ on:
         type: choice
         options:
           - production
+      # `T207`: тестов в этом файле больше нет, галка пропускает гейт `ci_gate` -
+      # требование зелёного `ci.yml` на выкатываемом коммите. Только аварийно.
       skip_tests:
-        description: 'Skip tests (emergency deploy)'
+        description: 'Skip the green ci.yml check for this commit (emergency deploy only)'
         required: false
         type: boolean
         default: false
@@ -114,368 +121,12 @@ env:
 
 jobs:
   # =====================================================
-  # TESTING AND QUALITY CHECKS
-  # =====================================================
-
-  test:
-    name: 🧪 Tests & Quality Checks
-    runs-on: ubuntu-22.04
-    # Замер 08.12.2026 (запуск 48005096350, v1.0.367): медленному раннеру нужно около 35 минут
-    # (4 до тестов + 30,6 тесты), две попытки сняты на 30-й минуте без единого упавшего теста.
-    timeout-minutes: 50
-    # LEGACY-222. Сравнение именно с `'true'`, а не `!github.event.inputs.skip_tests`:
-    # булев вход `workflow_dispatch` приходит в `github.event.inputs` **строкой**, и
-    # непустая `'false'` в выражениях GitHub истинна — с отрицанием job пропускалась
-    # при любом ручном запуске, и со снятой галкой тоже. На теге `v*` вход пуст:
-    # `'' != 'true'` истинно, job выполняется. (До 17.08.2026 сюда же попадал push
-    # в `main` — триггер снят, `LEGACY-241`.)
-    if: ${{ github.event.inputs.skip_tests != 'true' }}
-
-    # ⚠️ С 03.09.2026 (`LEGACY-364`) оба шага, которые пользовались базой, уехали
-    # в job `e2e`, и `DATABASE_URL` в этом job'е больше не задаётся нигде: юниты
-    # в базу не ходят. Сервисы **оставлены намеренно** и снимаются отдельно —
-    # снятие поднимает вопрос «а не ходит ли туда хоть один юнит», а ответ на него
-    # проверяется только красным прогоном на теге, то есть ценой ещё одного
-    # сгоревшего выката. Не читать этот блок как «`test:cov` работает с базой».
-    services:
-      postgres:
-        image: postgres:14
-        env:
-          POSTGRES_USER: test_user
-          POSTGRES_PASSWORD: test_pass
-          POSTGRES_DB: books_test
-        # ⚠️ `max_connections` здесь не поднять: `services` в GitHub Actions не
-        # принимает команду контейнера, а у `postgres:14` он по умолчанию 100.
-        # Поэтому расход подключений ограничен со стороны клиента — `max` у пула
-        # `pg` в `src/prisma/prisma.service.ts`, значение приходит из
-        # `DATABASE_POOL_MAX`, а для e2e его выставляет
-        # `test/setup-after-env-e2e.ts` (5 на воркер). Без потолка параллельный
-        # прогон падает с «sorry, too many clients already», причём падает не
-        # тест, а случайный запрос внутри него, и выглядит это как сломанный код.
-        #
-        # 🔴 До `LEGACY-237` здесь было написано `connection_limit=5` — параметр
-        # движка Prisma, который драйверный адаптер не читает вовсе. Потолка
-        # не существовало, а комментарий называл его настроенным.
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
-
-      redis:
-        image: redis:7-alpine
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 6379:6379
-
-    steps:
-      - name: 📥 Checkout Code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0 # For semantic versioning
-
-      - name: 📦 Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          cache: yarn
-
-      - name: 🔧 Install Dependencies
-        run: |
-          yarn --frozen-lockfile
-          yarn prisma generate
-
-      - name: 📋 Lint & Type Check
-        run: |
-          yarn lint
-          yarn typecheck
-
-      # ⚠️ Продублировано из `scripts/ci.sh` по той же причине, что и шаги ниже: выкат
-      # идёт по тегу `v*`, где `ci.yml` не запускается вовсе. `scripts/*.sh` не читает ни
-      # eslint, ни tsc, ни jest, а `notify_telegram.sh` вызывается из job `deploy` до
-      # отметки `📍 Mark server stage reached` — опечатка в нём валит релиз при исправном
-      # приложении (LEGACY-241).
-      - name: 🐚 Shell Script Syntax
-        run: |
-          for sh_file in scripts/*.sh; do
-            echo "  $(basename "$sh_file")"
-            bash -n "$sh_file"
-          done
-
-      # LEGACY-123. Тот же вызов несёт третий проход: идентификаторы сырого SQL из `src/`,
-      # `prisma/` и `libs/` сверяются со `schema.prisma`. Отдельного шага у него нет —
-      # см. `scripts/ci.sh`.
-      - name: 🔀 Schema/Migration Drift + Raw SQL Identifiers
-        run: |
-          yarn drift-check:self-test
-          yarn drift-check
-
-      # LEGACY-045. Продублировано из `scripts/ci.sh` по той же причине, что и шаг выше: выкат
-      # идёт по тегу `v*`, где `ci.yml` не запускается вовсе. Делегат-чек лежал неподключённым
-      # с 04.08.2026, потому что первая версия была слишком шумной, чтобы её вывод что-то значил.
-      - name: 🔗 Prisma Delegate Access vs schema.prisma
-        run: |
-          yarn delegate-check:self-test
-          yarn delegate-check
-
-      # 🔴 ADR-018, `LEGACY-242`. Релиз несёт всё, что слито с прошлого тега, а
-      # `prisma migrate deploy` не оборачивает пачку в транзакцию: отказ на пятой миграции
-      # из семи оставляет четыре применёнными. Пережить это можно ровно пока предыдущий
-      # образ работает на новой схеме — то есть пока в миграции нет разрушающей конструкции.
-      # Откат в этом проекте откатывает образ, а не схему, поэтому проверка и делает откат
-      # осмысленным. Продублировано из `scripts/ci.sh`: выкат идёт по тегу `v*`, где
-      # `ci.yml` не запускается вовсе (`LEGACY-207`, `LEGACY-209`).
-      - name: 🧬 Migration Backwards-Compatibility Check
-        run: |
-          yarn check-migration-compat:self-test
-          yarn check-migration-compat
-
-      # ⚠️ Продублировано из `scripts/ci.sh` по той же причине, что и drift-check выше:
-      # `ci.yml` триггерится только на push в `main` и на pull request, а выкат идёт отсюда
-      # и по тегу `v*` тоже. Без этой строки релиз по тегу уезжал бы без сверки ключей
-      # окружения с `.env.example` — то самое расхождение конвейеров, которое закрывал
-      # LEGACY-078 на фронте (LEGACY-207, LEGACY-209).
-      - name: 🔑 Environment Key Check
-        run: |
-          yarn check:env:self-test
-          yarn check:env
-
-      # LEGACY-450. Продублировано из `scripts/ci.sh`: выкат идёт по тегу `v*`, где `ci.yml`
-      # не запускается вовсе (LEGACY-207, LEGACY-209). Совет high/critical вне
-      # `scripts/audit-allowlist.json` или со строкой с истёкшим сроком роняет шаг.
-      - name: 🛡️ Dependency Audit (high/critical)
-        run: |
-          yarn audit:deps:self-test
-          yarn audit:deps
-
-      # ⚠️ Продублировано из `scripts/ci.sh` по той же причине, что и четыре шага выше:
-      # выкат идёт по тегу `v*`, где `ci.yml` не запускается вовсе (LEGACY-078,
-      # LEGACY-207, LEGACY-209). Шаг сверяет схему ответа в `libs/api-client/api-schema.json`
-      # с фактическим типом возврата метода контроллера: DTO, забывший поле, документирует
-      # меньше, чем ручка отдаёт, и толкает `books-front` выкинуть верное поле из своих
-      # рукописных типов — на этом встал строгий слой type-sync в пачке `Q4`.
-      - name: 📐 Response Schema vs Controller Return Types
-        run: |
-          yarn check:response-schema:self-test
-          yarn check:response-schema
-
-      # ⚠️ Продублировано из `scripts/ci.sh` по той же причине, что и три шага выше:
-      # выкат идёт по тегу `v*`, где `ci.yml` не запускается вовсе. Содержимое конфигов
-      # мониторинга не разбирает больше ничто — ни tsc, ни eslint; битый
-      # `alertmanager.yml` обнаруживался бы только тем, что контейнер на сервере
-      # не поднялся (LEGACY-096). Версии образов совпадают с docker-compose.monitoring.yml.
-      # (Раскладку монтирований и пути внутри контейнера сверяет спека
-      # `src/devops/monitoring-wiring.spec.ts` — но не то, что написано в правилах.)
-      - name: 📡 Monitoring Config Check
-        run: |
-          docker run --rm --entrypoint promtool -v "$PWD/configs:/cfg:ro" \
-            prom/prometheus:v2.45.1 check rules /cfg/alert_rules.yml /cfg/recording_rules.yml
-          docker run --rm --entrypoint amtool -v "$PWD/configs:/cfg:ro" \
-            prom/alertmanager:v0.26.0 check-config /cfg/alertmanager.yml
-          # Поведение правил, а не только синтаксис: без этого шага правило с верными
-          # скобками и несовпадающими метками молчит навсегда при зелёном конвейере.
-          docker run --rm --entrypoint promtool -w /cfg -v "$PWD/configs:/cfg:ro" \
-            prom/prometheus:v2.45.1 test rules /cfg/alert_rules.test.yml
-
-      # LEGACY-224/225. Пара к шагу `Prometheus config check` в `scripts/ci.sh` — здесь
-      # обязательно, потому что выкат идёт по тегу `v*`, где `ci.yml` не запускается.
-      # `prometheus.yml` не разбирал ни один шаг до 16.08.2026: `check rules` читает только
-      # файлы правил, `amtool check-config` — только конфиг Alertmanager. А абсолютные пути
-      # внутрь контейнера (`credentials_file`) и относительные `rule_files` живут именно там.
-      #
-      # ⚠️ Каталог копируется с пустышкой вместо токена: в непроверочном режиме
-      # `check config` требует существования файла из `credentials_file`, а
-      # `configs/metrics_token` в git не едет (`.gitignore`). `--syntax-only` не годится —
-      # он отключает как раз проверку существования файлов правил.
-      - name: 📡 Prometheus Config Check
-        run: |
-          CFG_CHECK_DIR="$(mktemp -d)"
-          SECRETS_CHECK_DIR="$(mktemp -d)"
-          trap 'rm -rf "$CFG_CHECK_DIR" "$SECRETS_CHECK_DIR"' EXIT
-          tar -cf - -C configs --exclude='*token*' . | tar -xf - -C "$CFG_CHECK_DIR"
-          # Секреты монтируются отдельным каталогом (LEGACY-226), и `check config`
-          # в непроверочном режиме требует существования файла из `credentials_file`.
-          printf 'ci-dummy-token\n' > "$SECRETS_CHECK_DIR/metrics_token"
-          # 🔴 `mktemp -d` даёт `0700`, а promtool в образе работает под `nobody`
-          # (uid 65534): без прав на вход он не откроет ни конфиг, ни секрет.
-          chmod -R a+rX "$CFG_CHECK_DIR" "$SECRETS_CHECK_DIR"
-          docker run --rm --entrypoint promtool \
-            -v "$CFG_CHECK_DIR:/cfg:ro" -v "$SECRETS_CHECK_DIR:/secrets:ro" \
-            prom/prometheus:v2.45.1 check config /cfg/prometheus.yml
-
-      - name: ♻️ Cache Jest transform
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /tmp/jest_cache
-          key: jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
-          restore-keys: |
-            jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-
-      # ⚠️ `test:cov`, а не `test`: порог покрытия живёт в `jest.coverageThreshold`
-      # и проверяется только при `--coverage`. Если здесь оставить `yarn test`,
-      # порог будет краснеть в CI и молчать при выкате — ровно то расхождение
-      # конвейеров, которое закрывал LEGACY-078 на фронте. Цена — прогон дольше
-      # обычного, и она принята сознательно.
-      - name: 🧪 Unit Tests (with coverage thresholds)
-        run: yarn test:cov --cacheDirectory=/tmp/jest_cache
-        env:
-          NODE_ENV: test
-
-  # =====================================================
-  # E2E TESTS
-  # =====================================================
-
-  # 🔴 `LEGACY-364`. Отдельный job, а не два шага в конце `test`.
-  #
-  # До 03.09.2026 e2e шли тем же job'ом сразу после `yarn test:cov` по 2569
-  # юнитам с покрытием. Раннер к моменту e2e был занят своим же прогоном, набор
-  # `test/seed-dataset.e2e-spec.ts` шёл втрое дольше обычного (46-48 с против
-  # 17.7 с) и не укладывался в бюджет хука `afterAll`, где стоит один
-  # `await app.close()`. Ни один тест при этом не падал — падал набор целиком,
-  # то есть выкат вставал на шуме. Так сгорели два тега подряд: `v1.0.27`
-  # и `v1.0.28`.
-  #
-  # ⚠️ Тот же самый прогон той же самой командой в `ci.yml:178` — отдельным
-  # job'ом на чистом раннере — на тех же коммитах зелёный. Разница была ровно
-  # в соседстве с `test:cov`, и здесь она снимается тем же способом.
-  #
-  # ⚠️ Шаг `🔧 Setup Test Database` переехал сюда **без изменений** и остаётся
-  # здесь насовсем. Он избыточен (`test/setup-e2e.ts` сам создаёт базы-шаблоны,
-  # а `test/setup-after-env-e2e.ts` уводит каждый воркер в свою копию, так что
-  # `books_test` не читает ни один из них), но оставлен сознательно: снятие
-  # шага конвейера запрещено полностью, а цена ошибки в оценке «мёртвости» -
-  # красный выкат на теге против десятков секунд прогона. Не снимать, не
-  # глушить `if:`, не переносить: вопрос о снятии решён окончательно
-  # (`decisions-log.md`, 03.09.2026). Сама запись `LEGACY-364` при этом
-  # остаётся **живой** с исходом «принято» — она ведёт класс «конвейеры-близнецы
-  # расходятся молча», и закрывать её по этому комментарию нельзя.
-  # Присутствие шага стережёт кейс «job выката с e2e держит шаг подготовки
-  # базы» в `src/devops/ci-e2e-wiring.spec.ts`.
-  #
-  # ⚠️ Сервисы подняты свои: без базы и Redis шаг красен всегда, и «починка»
-  # свелась бы к его удалению. Health-check обязателен — без него шаги стартуют
-  # раньше, чем postgres принимает подключения.
-  e2e:
-    name: 🧪 E2E Tests
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    # 🔴 `if:` у этого job'а нет намеренно (решение арбитра от 03.09.2026).
-    # Условие — это ровно тот способ, которым job тихо становится зелёным
-    # и пустым, а проверка при этом «есть». Пропуск e2e на ручном запуске
-    # разрешает `if:` job'а `deploy` ниже, и там он виден рядом с остальными
-    # разрешениями, а не спрятан здесь.
-
-    services:
-      postgres:
-        image: postgres:14
-        env:
-          POSTGRES_USER: test_user
-          POSTGRES_PASSWORD: test_pass
-          POSTGRES_DB: books_test
-        # `max_connections` здесь не поднять (`services` не принимает команду
-        # контейнера), поэтому расход подключений ограничен со стороны клиента —
-        # `DATABASE_POOL_MAX` выставляет `test/setup-after-env-e2e.ts`, 5 на воркер
-        # (`LEGACY-237`).
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
-
-      redis:
-        image: redis:7-alpine
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 6379:6379
-
-    steps:
-      - name: 📥 Checkout Code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: 📦 Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          cache: yarn
-
-      - name: 🔧 Install Dependencies
-        run: |
-          yarn --frozen-lockfile
-          yarn prisma generate
-
-      # Ключ отличается от кэша job'а `test`: тот греется юнитами, этот —
-      # наборами e2e, и общий ключ давал бы гонку двух параллельных job'ов
-      # за одну запись.
-      # LEGACY-516: кэш, сохранённый на теге, другому тегу не виден - виден только кэш
-      # `main`. Поэтому первым в `restore-keys` стоит кэш e2e из `ci.yml` (`jest-e2e-ci-`)
-      # с тем же хэшем: `restore-keys` берут первое совпадение, и любой ключ выше отдал бы
-      # кэш старее того, что `main` сохраняет на каждом push (ручной выкат на `main`
-      # оставляет `jest-e2e-deploy-` и больше его не обновляет).
-      - name: ♻️ Cache Jest transform
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /tmp/jest_cache
-          key: jest-e2e-deploy-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
-          restore-keys: |
-            jest-e2e-ci-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-            jest-e2e-deploy-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-
-      - name: 🔧 Setup Test Database
-        run: |
-          yarn prisma migrate deploy
-          yarn prisma db seed
-        env:
-          NODE_ENV: test
-          DATABASE_URL: postgresql://test_user:test_pass@localhost:5432/books_test?schema=public
-
-      # `--no-cache` убран (был добавлен 23.07.2026 вместе с подъёмом лимита
-      # памяти — причина в коммите не записана, а транспиляция всех наборов заново
-      # стоит минуты). Кэш ts-jest живёт между прогонами через actions/cache выше;
-      # лимит памяти остаётся, так что прежняя защита от OOM не тронута.
-      # 🔴 `test:e2e:serial` содержит `--runInBand`, который **переопределяет**
-      # `maxWorkers` из конфига: с ним параллельность из `jest-e2e.json` не
-      # включилась бы вовсе, и правка выглядела бы сделанной, ничего не ускорив.
-      # Отдельный скрипт `test:e2e:parallel` без этого флага; `:serial` оставлен
-      # для отладки, где важен предсказуемый порядок.
-      - name: 🧪 E2E Tests
-        # ⚠️ Число воркеров задано явно, а не через `50%` из конфига: у раннера
-        # мало ядер, и доля легко даёт одного воркера — параллельность
-        # «включена», а прогон идёт как прежде. `E2E_WORKERS` читает globalSetup,
-        # чтобы создать ровно столько баз, сколько будет воркеров.
-        run: yarn test:e2e:parallel --maxWorkers=2 --cacheDirectory=/tmp/jest_cache
-        env:
-          NODE_ENV: test
-          DATABASE_URL: postgresql://test_user:test_pass@localhost:5432/books_test?schema=public
-          REDIS_HOST: localhost
-          REDIS_PORT: 6379
-          E2E_WORKERS: 2
-          # ⚠️ `NODE_OPTIONS` здесь не задаётся (`LEGACY-237`): скрипт
-          # `test:e2e:parallel` выставляет свой прямо в команде, и он
-          # побеждает переменную job'а. Стоявшие тут 6144 не действовали
-          # никогда — действовали 8192 из `package.json`. Стерегут это
-          # спеки `src/devops/ci-e2e-wiring.spec.ts`.
-
-  # =====================================================
   # DOCKER IMAGE BUILD
   # =====================================================
 
-  # ⚠️ Сборка образа идёт ПАРАЛЛЕЛЬНО тестам, а не после них (10.08.2026).
-  # Раньше `needs: [test]` держал её за 11 минутами проверок, хотя образ от их
-  # исхода не зависит: выкат всё равно ждёт обоих (`deploy: needs [test, build]`),
-  # и при красных тестах собранный образ просто не выкатывается. Экономия — вся
-  # длительность сборки, около трёх минут из критического пути.
+  # ⚠️ Сборка образа идёт ПАРАЛЛЕЛЬНО гейту `ci_gate` и аудиту, а не после них: образ от их
+  # исхода не зависит, выкат ждёт всех (`deploy: needs [build, ci_gate, audit]`), и при
+  # красном `ci.yml` собранный образ просто не выкатывается.
   build:
     name: 🏗️ Build Docker Image
     runs-on: ubuntu-22.04
@@ -628,28 +279,75 @@ jobs:
           if-no-files-found: warn
 
   # =====================================================
+  # DEPENDENCY AUDIT ON THE DAY OF RELEASE
+  # =====================================================
+
+  # 🔴 Решение арбитра `T207 | LEGACY-450` (14.12.2026). Единственная проверка, которая
+  # осталась в этом файле после снятия job'ов `test` и `e2e`, и это не повтор `ci.yml`:
+  # результат аудита зависит не от коммита, а от **даты** — живые советы реестра и `expires`
+  # в `scripts/audit-allowlist.json`. Прогон `ci.yml` в день слияния не равен прогону в день
+  # тега: коммит, слитый в понедельник, тегом в пятницу уехал бы с уязвимостью, опубликованной
+  # в среду. Команда побайтно та же, что в `scripts/ci.sh`. Галка `skip_tests` этот job
+  # **не** снимает: ручной передеплой старого коммита тоже проходит свежий аудит, а от
+  # известной уязвимости без исправления защищает строка allowlist, а не обход.
+  # Больше в job ничего не кладётся: тесты сюда не возвращаются.
+  audit:
+    name: 🛡️ Dependency Audit (high/critical)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: 📦 Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: yarn
+
+      - name: 🔧 Install Dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: 🛡️ Dependency Audit (high/critical)
+        run: |
+          yarn audit:deps:self-test
+          yarn audit:deps
+
+  # =====================================================
   # PRODUCTION DEPLOYMENT
   # =====================================================
 
   # 🔒 Выкат по тегу не запускает `ci.yml` вовсе: тот висит на push в `main` и на pull
-  # request. Собственная job `test` ниже гоняет тот же `yarn ci`, но она — про код в
-  # момент выката, а не про то, что этот коммит когда-либо проходил конвейер целиком
-  # (`ci.yml` держит ещё e2e с postgres и redis и отдельную сборку образа).
+  # request. С `T207` (14.12.2026) этот гейт — **единственная** проверка кода на пути
+  # выката: своих job'ов `test` и `e2e` здесь больше нет, весь набор (`scripts/ci.sh`,
+  # e2e, сборка образа) живёт в `ci.yml`.
   #
   # Гейт ждёт, пока прогон `ci.yml` по этому же SHA завершится, и требует `success`.
   # Тег, поставленный на коммит, который в `main` не проходил, до сервера не доходит.
-  # На `workflow_dispatch` гейт пропускается: там ветку выбирает человек, а `ci.yml`
-  # по ней прогонялся на слиянии.
+  #
+  # 🔴 На `workflow_dispatch` гейт тоже идёт, по `github.sha` (решение арбитра `T207`):
+  # именно этот коммит собирает `build` и выкатывает сервер, вход `version` — только
+  # имя образа. Пропускает гейт только осознанно поставленная галка `skip_tests`
+  # (сравнение с `'true'`, `LEGACY-222`) — аварийный выкат.
   ci_gate:
     name: 🔒 CI Green For This Commit
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    # Бюджет ожидания (`deadline` ниже, 50 минут) с запасом на job: с `T207` гейт — это всё
+    # ожидание проверок на пути выката, а `yarn ci` на медленном раннере шёл около 35 минут
+    # (замер 08.12.2026, запуск 48005096350, тогда ещё job `test` этого файла).
+    timeout-minutes: 55
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.event.inputs.skip_tests != 'true') }}
     permissions:
       actions: read
       contents: read
+    # Причина отказа — для уведомления: «ci.yml красный» и «не дождались ci.yml» ведут
+    # человека в разные места, и одно сообщение на оба исхода посылало бы искать красный
+    # тест, которого нет.
+    outputs:
+      reason: ${{ steps.wait.outputs.reason }}
     steps:
       - name: 🔎 Wait for a successful ci.yml run on ${{ github.sha }}
+        id: wait
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -660,10 +358,37 @@ jobs:
           # Пуш тега часто идёт следом за пушем коммита, поэтому прогон может ещё не
           # завершиться — ждём. Отсутствие прогона вовсе тоже ожидание: он заводится
           # не мгновенно.
-          deadline=$(( $(date +%s) + 25 * 60 ))
+          #
+          # 🔴 Засчитывается только прогон на `push` (в `ci.yml` это push в `main`). Прогон
+          # `pull_request` с тем же `head_sha` проверял не этот коммит, а его слияние
+          # с `main` (`refs/pull/N/merge`): ручной выкат ветки прошёл бы гейт по тестам
+          # другого дерева. Ветка, которой нет в `main`, гейт не проходит — только
+          # аварийно, галкой `skip_tests`.
+          #
+          # 🔴 Прогона может не быть никогда: коммит ветки, которой нет в `main`, тег на
+          # среднем коммите пуша из нескольких, старый тег, чьи прогоны удалены по сроку
+          # хранения. Ждать его все 50 минут — значит держать очередь `production-deploy`
+          # и дать третьему прогону молча снять ожидающий тег (`LEGACY-249`). Прогон на
+          # push в `main` заводится за секунды, поэтому без единого прогона гейт
+          # отказывает через 5 минут на любом событии; длинное ожидание — только для
+          # прогона, который уже есть и ещё идёт.
+          start=$(date +%s)
+          deadline=$(( start + 50 * 60 ))
+          no_run_deadline=$(( start + 5 * 60 ))
           while :; do
-            runs=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
-              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")]')
+            # Сбой одного запроса к API (5xx, лимит) — не повод краснеть: следующий
+            # опрос через 30 секунд. Долгий сбой упрётся в срок и назовётся им.
+            if ! runs=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .event == "push")]'); then
+              echo "::warning::Запрос прогонов ci.yml не удался, повторю через 30 секунд."
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "::error::За 50 минут не удалось получить прогоны ci.yml для $SHA. Выкат отменён."
+                echo "reason=timeout" >> "$GITHUB_OUTPUT"
+                exit 1
+              fi
+              sleep 30
+              continue
+            fi
             total=$(echo "$runs" | jq 'length')
             done_ok=$(echo "$runs" | jq '[.[] | select(.conclusion == "success")] | length')
             pending=$(echo "$runs" | jq '[.[] | select(.status != "completed")] | length')
@@ -676,11 +401,19 @@ jobs:
             if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
               echo "::error::Прогон ci.yml на коммите $SHA завершился неуспешно. Выкат отменён."
               echo "$runs" | jq -r '.[] | "  \(.name): \(.status) \(.conclusion) \(.html_url)"'
+              echo "reason=red" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+
+            if [ "$total" -eq 0 ] && [ "$(date +%s)" -ge "$no_run_deadline" ]; then
+              echo "::error::У коммита $SHA нет прогона ci.yml на push в main — его нет в main или прогоны удалены. Выкат отменён; выкатывается только коммит из main (аварийно — галкой skip_tests)."
+              echo "reason=no-run" >> "$GITHUB_OUTPUT"
               exit 1
             fi
 
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::За 25 минут у коммита $SHA так и не появилось успешного прогона ci.yml (найдено прогонов: $total). Выкат отменён."
+              echo "::error::За 50 минут у коммита $SHA так и не появилось успешного прогона ci.yml на push (найдено прогонов: $total). Выкат отменён."
+              echo "reason=timeout" >> "$GITHUB_OUTPUT"
               exit 1
             fi
 
@@ -692,26 +425,23 @@ jobs:
     name: 🚀 Deploy to Production
     runs-on: ubuntu-22.04
     timeout-minutes: 30
-    # Ждёт четверых: тесты больше не блокируют сборку, но по-прежнему блокируют
-    # выкат, а `ci_gate` держит требование зелёного `ci.yml` на самом коммите тега.
-    # 🔴 `e2e` в списке с 03.09.2026 (`LEGACY-364`): набор переехал из job'а `test`
-    # отдельным job'ом, и без него здесь выкат уходил бы на прод, не дождавшись e2e
-    # вовсе — то есть починка красноты обернулась бы снятием проверки с пути выката.
-    needs: [test, e2e, build, ci_gate]
+    # Ждёт троих: собранный образ, `ci_gate` — требование зелёного `ci.yml` (lint,
+    # типы, юниты с порогом, e2e, сборка образа) на самом выкатываемом коммите — и `audit`
+    # (аудит зависимостей на день выката, решение арбитра `T207 | LEGACY-450`).
+    # `test` и `e2e` сняты отсюда вместе с job'ами 14.12.2026 (`T207`, слово владельца):
+    # они повторяли `ci.yml` по тому же SHA.
+    needs: [build, ci_gate, audit]
     # LEGACY-222. `skip_tests == 'true'`, а не сам вход: строка `'false'` истинна, и выкат
-    # считал пропуск проверок разрешённым на каждом ручном запуске. Теперь пропуск проходит
-    # только по осознанно поставленной галке, а на push и теге требуется `test == 'success'`.
-    # `ci_gate` на ручном запуске пропускается, и `skipped` здесь — разрешение, а не отказ;
-    # `failure` и `cancelled` останавливают выкат. Перечислены допустимые значения, а не
-    # исключены недопустимые: новое состояние job'ы должно ошибаться в безопасную сторону.
+    # считал пропуск проверок разрешённым на каждом ручном запуске.
+    # `ci_gate` = `skipped` допустим **только** вместе с осознанной галкой `skip_tests`
+    # (решение арбитра `T207`): без неё пропущенный гейт выкат не пускает — новое
+    # состояние должно ошибаться в безопасную сторону. `failure` и `cancelled`
+    # останавливают выкат всегда.
     #
-    # 🔴 `needs.e2e.result` перечислен **явно**, и это не дублирование `needs`.
-    # `!cancelled()` снимает неявный гейт «все зависимости зелены»: с ним job
-    # запускается и при упавшей зависимости. То есть без этой скобки перенос
-    # e2e отдельным job'ом (`LEGACY-364`) снял бы набор с пути выката целиком —
-    # красные e2e перестали бы останавливать прод, а выглядело бы это как
-    # починка красноты.
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.test.result == 'success' || github.event.inputs.skip_tests == 'true') && (needs.e2e.result == 'success' || github.event.inputs.skip_tests == 'true') && (needs.ci_gate.result == 'success' || needs.ci_gate.result == 'skipped') }}
+    # 🔴 `!cancelled()` снимает неявный гейт «все зависимости зелены», поэтому каждая
+    # зависимость перечислена здесь явно: без своей скобки упавший `ci_gate` выкат
+    # бы не остановил.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.audit.result == 'success' && (needs.ci_gate.result == 'success' || (needs.ci_gate.result == 'skipped' && github.event.inputs.skip_tests == 'true')) }}
     # `packages: read` - токен уезжает на сервер для `docker login` и тянет образ (`LEGACY-458`).
     permissions:
       contents: read
@@ -778,8 +508,8 @@ jobs:
       # которые админка не отвечает, и человек за ней должен знать, что это выкат,
       # а не поломка, и что сохранять сейчас нечего.
       #
-      # ⚠️ Шаг стоит здесь, а не отдельным job'ом перед `test`: до этой точки уже
-      # пройдены тесты и сборка, то есть выкат действительно начинается. Объявление
+      # ⚠️ Шаг стоит здесь, а не отдельным job'ом перед `ci_gate`: до этой точки уже
+      # пройдены гейт зелёного `ci.yml` и сборка, то есть выкат действительно начинается. Объявление
       # раньше врало бы каждый раз, когда конвейер краснеет на проверках.
       #
       # ⚠️ Это не отмена решения владельца от 16.08.2026 не слать в канал успехи.
@@ -1198,10 +928,11 @@ jobs:
     name: 📢 Notifications
     runs-on: ubuntu-22.04
     timeout-minutes: 10
-    # `test` и `e2e` в списке намеренно: `deploy` зависит от обоих, и при красных
-    # тестах получает `skipped`. Без них здесь сообщение называло бы стадией «выкат»,
-    # а сломаны были бы тесты — человек шёл бы смотреть не туда.
-    needs: [test, e2e, build, deploy]
+    # `ci_gate` в списке намеренно: `deploy` зависит от него, и при красном `ci.yml`
+    # получает `skipped`. Без него здесь сообщение называло бы стадией «выкат»,
+    # а не прошёл бы гейт — человек шёл бы смотреть не туда. (До `T207` на этом
+    # месте стояли `test` и `e2e`.)
+    needs: [ci_gate, audit, build, deploy]
     if: always()
 
     steps:
@@ -1267,23 +998,22 @@ jobs:
       # объявление — неудобство, здесь пропущенное сообщение об отказе — потеря
       # единственного сигнала, и она обязана краснеть job'ом `notify`.
       #
-      # 🔴 Условие шире, чем `deploy.result == 'failure'`: при падении `test` или
+      # 🔴 Условие шире, чем `deploy.result == 'failure'`: при падении `ci_gate` или
       # `build` job `deploy` не запускается вовсе и получает `skipped`, а не
       # `failure` — с прежним условием отказ сборки не сообщался никуда. Отменённые
       # прогоны отсеиваются `!cancelled()`: отмена руками — не происшествие, а
       # сообщение о ней приучает не читать канал.
       #
-      # 🔴 У `test` проверяется именно `== 'failure'`, а не `!= 'success'`, и это
-      # не небрежность. Job `test` пропускается по собственному условию (`if:` в самом
-      # начале job `test`) при осознанно поставленной галке `skip_tests` — это аварийный
+      # 🔴 У `ci_gate` проверяется именно `== 'failure'`, а не `!= 'success'`, и это
+      # не небрежность. Job `ci_gate` пропускается по собственному условию (`if:` в самом
+      # начале job `ci_gate`) при осознанно поставленной галке `skip_tests` — это аварийный
       # выкат, а не отказ, и `skipped` в этом случае сообщать некуда. С `!= 'success'`
-      # каждый такой выкат слал бы «Выкат упал · проверки (skipped)». Job `deploy` тот же
-      # случай допускает явно, своим `if:`. Номера строк здесь не ставятся намеренно:
-      # они уже дважды разъезжались с кодом от правок в этом же файле. Оба условия
-      # закреплены спекой `src/devops/monitoring-wiring.spec.ts`.
-      # До починки LEGACY-222 (16.08.2026) `skipped` приходил вообще на
-      # каждом ручном запуске — строка `'false'` в `!github.event.inputs.skip_tests`
-      # истинна; теперь пропуск бывает только по галке, но условие от этого не меняется.
+      # каждый такой выкат слал бы «Выкат упал · сборка (…)» или «выкат (skipped)». Job
+      # `deploy` тот же случай допускает явно, своим `if:`. Номера строк здесь не ставятся
+      # намеренно: они уже дважды разъезжались с кодом от правок в этом же файле. Условие
+      # выката закреплено спекой `src/devops/monitoring-wiring.spec.ts`, условие шага —
+      # `src/devops/deploy-trigger.spec.ts`. (До `T207`, 14.12.2026, на месте `ci_gate`
+      # здесь стоял job `test` с тем же собственным условием по галке, `LEGACY-222`.)
       #
       # 🔴 Токен передаётся через `env`, а не подставляется в строку команды:
       # GitHub маскирует в логах только точные совпадения со значением секрета,
@@ -1295,15 +1025,16 @@ jobs:
       # и свободный ввод `workflow_dispatch` вида `x" "$(...)` исполнился бы прямо здесь,
       # в шаге с токеном в окружении.
       - name: 🚨 Notify Failure
-        # 🔴 `needs.e2e.result` добавлен 03.09.2026 вместе с переездом набора
-        # (`LEGACY-364`): без него отказ e2e не поднимал уведомление вовсе, если
-        # `deploy` при этом получал `skipped`, — выкат вставал молча.
-        if: ${{ !cancelled() && (needs.test.result == 'failure' || needs.e2e.result == 'failure' || needs.build.result != 'success' || needs.deploy.result != 'success') }}
+        # 🔴 `needs.ci_gate.result` перечислен явно (`T207`, на месте прежних `test`
+        # и `e2e`): без него красный `ci.yml` оставлял бы `deploy` в `skipped`, и
+        # сообщение называло бы стадией выкат, которого не было.
+        if: ${{ !cancelled() && (needs.ci_gate.result == 'failure' || needs.audit.result == 'failure' || needs.build.result != 'success' || needs.deploy.result != 'success') }}
         env:
           TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TEST_RESULT: ${{ needs.test.result }}
-          E2E_RESULT: ${{ needs.e2e.result }}
+          CI_GATE_RESULT: ${{ needs.ci_gate.result }}
+          CI_GATE_REASON: ${{ needs.ci_gate.outputs.reason }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
           VERSION: ${{ needs.build.outputs.version }}
@@ -1313,14 +1044,26 @@ jobs:
 
           # Первая по порядку сломавшаяся стадия — она и есть причина;
           # остальные после неё получают `skipped` и о причине ничего не говорят.
-          if [[ "${TEST_RESULT}" == "failure" ]]; then
-            STAGE="проверки (${TEST_RESULT})"
-          # 🔴 `LEGACY-364`. Отдельная стадия, а не молчание: с переездом набора
-          # отдельным job'ом упавшие e2e оставляют `deploy` в `skipped`, и без этой
-          # ветки сообщение называло бы стадией «выкат» - человек шёл бы смотреть
-          # логи выката, которого не было.
-          elif [[ "${E2E_RESULT}" == "failure" ]]; then
-            STAGE="e2e (${E2E_RESULT})"
+          # `T207`: проверки кода живут в `ci.yml`, здесь их отказ виден как
+          # отказ гейта — человек идёт смотреть прогон `ci.yml` на этом коммите.
+          # Срок ожидания и красный прогон — разные стадии: по первой ждут и ставят тег
+          # снова, по второй чинят код.
+          if [[ "${CI_GATE_RESULT}" == "failure" && "${CI_GATE_REASON}" == "timeout" ]]; then
+            STAGE="не дождались ci.yml на коммите (${CI_GATE_RESULT})"
+          # Ждать бесполезно: коммита нет в `main`, прогона не будет никогда.
+          elif [[ "${CI_GATE_RESULT}" == "failure" && "${CI_GATE_REASON}" == "no-run" ]]; then
+            STAGE="у коммита нет прогона ci.yml на main (${CI_GATE_RESULT})"
+          elif [[ "${CI_GATE_RESULT}" == "failure" ]]; then
+            STAGE="ci.yml на коммите не зелёный (${CI_GATE_RESULT})"
+          # Гейт снят по собственному `timeout-minutes` (например, завис `gh api`): `deploy`
+          # получает `skipped`, и без этой ветки стадией назвался бы выкат, которого не было.
+          # Гейт упал, не назвав причину (сбой самого шага, раннера): это не красный `ci.yml`.
+          elif [[ "${CI_GATE_RESULT}" == "failure" && -z "${CI_GATE_REASON}" ]]; then
+            STAGE="гейт ci.yml упал сам, см. лог ci_gate (${CI_GATE_RESULT})"
+          elif [[ "${CI_GATE_RESULT}" == "cancelled" ]]; then
+            STAGE="гейт ci.yml прерван (${CI_GATE_RESULT})"
+          elif [[ "${AUDIT_RESULT}" != "success" ]]; then
+            STAGE="аудит зависимостей (${AUDIT_RESULT})"
           elif [[ "${BUILD_RESULT}" != "success" ]]; then
             STAGE="сборка (${BUILD_RESULT})"
           else
@@ -1349,7 +1092,7 @@ jobs:
       # job объявлен с `if: always()` — такие job'ы GitHub доводит до конца и на отмене.
       #
       # ⚠️ Условие не сужается до `needs.deploy.result == 'cancelled'`, но текст сообщения
-      # разный. Один текст на оба случая был бы ложной тревогой: отмена на стадии `test`
+      # разный. Один текст на оба случая был бы ложной тревогой: отмена на стадии `ci_gate`
       # или `build` до сервера не доходила вовсе, а «прод мог остаться посреди миграций»
       # погонит дежурного смотреть `_prisma_migrations` на нетронутом проде. Два-три таких
       # сообщения — и канал перестают читать, то есть ровно то, от чего защищались.
@@ -1410,7 +1153,7 @@ jobs:
     # путь остался один — тег `v*`, — и у него отката не было вовсе. Снимать это было нельзя до
     # ADR-018: откат здесь откатывает **образ**, а не схему, и полноценным откатом он становится
     # только при обратно совместимых миграциях. Теперь это правило держит шаг
-    # `🧬 Migration Backwards-Compatibility Check` в обоих путях.
+    # `🧬 Migration Backwards-Compatibility Check` в `scripts/ci.sh`; на теге — через `ci_gate` (`T207`).
     #
     # Остальные три части условия сохранены дословно и снятию не подлежат: `!cancelled()`,
     # настоящий отказ выката, и отметка `server_stage_reached` — без неё откат срабатывал на

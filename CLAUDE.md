@@ -142,7 +142,8 @@ cd /opt/books/app/src            # каталог репозитория на с
 `--max-warnings=0` (скрипт `lint` в `package.json`), а
 `@typescript-eslint/no-floating-promises` и `@typescript-eslint/no-unsafe-argument` подняты
 в `eslint.config.mjs` до `error`. Любое предупреждение роняет прогон, а с ним оба
-конвейера: `scripts/ci.sh` и `deploy.yml` зовут этот же скрипт.
+конвейера: `scripts/ci.sh` зовёт этот же скрипт, а выкат по тегу (`deploy.yml`) требует
+зелёный `ci.yml` по тому же SHA (`ci_gate`, `T207`) - своих проверок кода в нём нет.
 ⚠️ Два места, где строгость слабее: `lint-staged` (блок `lint-staged` в `package.json`) зовёт
 `eslint --fix` без флага, поэтому `pre-commit` мягче CI; и `--max-warnings=0` стоит после
 `--fix`, то есть счёт берётся после автопочинки и автопочинимые правила гейт не красят.
@@ -161,7 +162,7 @@ Swagger отдаётся по `/docs-json`, не по `/api/docs-json`.
 - **Prisma только напрямую.** Приведение клиента к своему интерфейсу (`as unknown as SomeDelegate`,
   `prisma as any`, `prisma['model']`) выключает проверку типов, и опечатка в имени модели или поля
   доживает до прода. Это сверяет `yarn delegate-check` (`LEGACY-045`): он стоит
-  в `scripts/ci.sh` и в `deploy.yml` рядом с `drift-check`, красным отвечает на обращение
+  в `scripts/ci.sh` рядом с `drift-check` (выкат ждёт его зелёный прогон, `T207`), красным отвечает на обращение
   к несуществующей модели - через точку, через `prisma['model']` и через `*DatabaseClient`,
   который объявляет модель не из схемы. Чего он **не** видит: получателя без типа и без единого
   верного вызова в том же файле (нечем подтвердить, что это клиент Prisma), и модель, которую
@@ -198,7 +199,7 @@ Swagger отдаётся по `/docs-json`, не по `/api/docs-json`.
   стоят в `test/*.e2e-spec.ts` на `no-unsafe-member-access`, `no-unsafe-assignment`,
   `no-unsafe-argument` (тело ответа `supertest` типизировано как `any`), часть из них без причины.
   Новое файловое отключение - только с правилом и причиной после `--`. Возврат любого `any` красит `yarn lint`,
-  а значит и оба конвейера. ⚠️ `noImplicitAny` в `tsconfig.json` по-прежнему выключен:
+  а значит `ci.yml` и, через `ci_gate`, выкат. ⚠️ `noImplicitAny` в `tsconfig.json` по-прежнему выключен:
   переменная без типа и без инициализатора компилятором не ловится, это отдельная работа.
 - **Форма списочного ответа одна** (`LEGACY-177` за логином 13.09.2026,
   `LEGACY-378`/`379` на публичном контуре 23.09.2026): `{items, pagination:{page,limit,total,totalPages}}`,
@@ -234,7 +235,7 @@ Swagger отдаётся по `/docs-json`, не по `/api/docs-json`.
 - **E2E поднимает базу `e2e_<метка времени>`,** поэтому `.env.test` обязан смотреть на localhost.
   Прогон на чужой базе - это прогон по продовым данным.
 - **У `prisma/seed.ts` три потребителя** (`LEGACY-294`). Кроме шаблонной
-  базы e2e (`test/setup-e2e.ts`) и `books_test` в `deploy.yml`, его зовёт **конвейер соседнего
+  базы e2e (`test/setup-e2e.ts`) и `books_test` в `ci.yml` (с `T207`, раньше в `deploy.yml`), его зовёт **конвейер соседнего
   репозитория**: `books-front/.github/workflows/ci.yml` выполняет `prisma db seed` внутри
   контейнера из `ghcr.io/alex-berezov/books:latest`, чтобы набор playwright шёл не по пустой базе.
   Сократишь сид «за ненадобностью» - красным ответит не свой репозиторий, а чужой.

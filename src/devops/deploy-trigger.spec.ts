@@ -172,6 +172,29 @@ const stepCondition = (s: Step): string => {
   return line === undefined ? '' : line.replace(/^\s*if:\s*/, '');
 };
 
+/**
+ * `T207` (слово владельца 14.12.2026): проверки кода на пути выката — это `scripts/ci.sh`
+ * в `ci.yml`, а `deploy.yml` ждёт его зелёный прогон по тому же SHA. Здесь держится
+ * сторона `ci.yml`: шаг зовёт `yarn ci` без `if:` и `continue-on-error`, и у самого job'а
+ * `build` условия нет — `if:` на job'е даёт `skipped`, а прогон при этом `success`, и гейт
+ * его засчитал бы. Сторону выката (`ci_gate` в `needs` и `if:` выката) держит описание
+ * «тег без зелёного CI до сервера не доходит» ниже, одним местом.
+ */
+const expectCiYmlRunsCiSh = (): void => {
+  const build = jobBodyOf(CI_LINES, 'ci.yml', 'build');
+  const run = orFail(
+    steps(build).find((s) => s.name === 'Run portable CI script'),
+    'в job `build` файла ci.yml нет шага `Run portable CI script`',
+  );
+  expect(
+    runBody(run)
+      .split('\n')
+      .map((l) => l.trim()),
+  ).toContain('yarn ci');
+  expect(run.lines.some((l) => /^\s*(if|continue-on-error):/.test(l))).toBe(false);
+  expect(build.filter((l) => /^ {4}(if|continue-on-error):/.test(l))).toEqual([]);
+};
+
 const OPENED = '📢 Deploy Window Opened';
 const CLOSED = '📢 Deploy Window Closed';
 const FAILED = '🚨 Notify Failure';
@@ -301,31 +324,47 @@ describe('LEGACY-241: окно выката объявляется, закрыв
     });
 
     /**
-     * 🔴 `LEGACY-364`. С 03.09.2026 e2e идут отдельным job'ом `e2e`, а не хвостом
-     * job'а `test`. Отказ e2e оставляет `deploy` в состоянии `skipped`, поэтому
-     * без явного упоминания этого job'а отказ уходил бы в канал двумя разными
-     * способами неверно: либо уведомление не поднималось бы вовсе (условие шага
-     * смотрело только на `test`, `build` и `deploy`), либо называло бы стадией
-     * «выкат (skipped)» — и человек шёл бы читать логи выката, которого не было.
+     * 🔴 `T207` (14.12.2026). Проверок кода в `deploy.yml` больше нет, их отказ — это отказ
+     * `ci_gate` (красный `ci.yml` на коммите). Он оставляет `deploy` в состоянии `skipped`,
+     * поэтому без явного упоминания гейта отказ уходил бы в канал неверно: либо
+     * уведомление не поднималось бы вовсе, либо называло бы стадией «выкат (skipped)» —
+     * и человек шёл бы читать логи выката, которого не было. До `T207` то же держали
+     * ветки `test` и `e2e` (`LEGACY-364`).
      *
      * ⚠️ Проверяется и условие шага, и то, что стадия считается по своей ветке:
      * одного `needs` в job'е мало — он лишь даёт доступ к результату, а решение
      * о тексте принимает `run`.
      */
-    it('отказ e2e поднимает уведомление и называется своей стадией', () => {
+    it('отказ гейта ci.yml поднимает уведомление и называется своей стадией', () => {
       const failed = step('notify', FAILED);
 
-      // Условие шага обязано видеть отказ e2e: без этого при `deploy: skipped`
-      // уведомление молчит, и выкат встаёт без единого сообщения.
-      expect(stepCondition(failed)).toContain("needs.e2e.result == 'failure'");
+      expect(jobBody('notify').find((l) => /^ {4}needs:/.test(l))).toMatch(/\bci_gate\b/);
+      expect(stepCondition(failed)).toContain("needs.ci_gate.result == 'failure'");
+      expect(stepCondition(failed)).not.toMatch(/needs\.(test|e2e)\./);
 
       const body = failed.lines.join('\n');
       // Результат прокинут через `env`, а не подставлен в тело `run` выражением:
       // то же правило, что и для версии в этом же шаге.
-      expect(body).toMatch(/E2E_RESULT:\s*\$\{\{\s*needs\.e2e\.result\s*\}\}/);
+      expect(body).toMatch(/CI_GATE_RESULT:\s*\$\{\{\s*needs\.ci_gate\.result\s*\}\}/);
       // И читается: переменная в окружении без ветки в `run` ничего не меняет.
-      expect(body).toContain('E2E_RESULT');
-      expect(body).toMatch(/STAGE="e2e/);
+      expect(runBody(failed)).toContain('"${CI_GATE_RESULT}" == "failure"');
+      expect(body).toMatch(/STAGE="ci\.yml/);
+
+      // Срок ожидания и красный прогон — разные стадии: по первой ждут, по второй чинят.
+      // Причину отдаёт сам гейт выходом `reason`, а не догадка по результату job'а.
+      expect(body).toMatch(/CI_GATE_REASON:\s*\$\{\{\s*needs\.ci_gate\.outputs\.reason\s*\}\}/);
+      expect(runBody(failed)).toContain('"${CI_GATE_REASON}" == "timeout"');
+      expect(body).toMatch(/STAGE="не дождались ci\.yml/);
+      // Гейт, снятый по `timeout-minutes`, — `cancelled`: без своей ветки стадией
+      // назвался бы выкат, которого не было.
+      expect(runBody(failed)).toContain('"${CI_GATE_RESULT}" == "cancelled"');
+      // Аудит на день выката (решение арбитра `T207 | LEGACY-450`) — тоже своя стадия.
+      expect(stepCondition(failed)).toContain("needs.audit.result == 'failure'");
+      expect(body).toMatch(/AUDIT_RESULT:\s*\$\{\{\s*needs\.audit\.result\s*\}\}/);
+      expect(runBody(failed)).toContain('STAGE="аудит зависимостей');
+      expect(jobBody('ci_gate').join('\n')).toMatch(
+        /reason: \$\{\{ steps\.wait\.outputs\.reason \}\}/,
+      );
     });
 
     // 🔴 Условие шага по умолчанию — `success()`, а он ложен и на отмене тоже. Чекаут без
@@ -480,9 +519,9 @@ describe('LEGACY-241: окно выката объявляется, закрыв
     });
   });
 
-  // `scripts/*.sh` не читает ни eslint, ни tsc, ни jest. Проверка заведена на обоих
-  // путях: `ci.yml` не запускается по тегу, `deploy.yml` — на pull request.
-  describe('синтаксис shell-скриптов проверяется на обоих путях', () => {
+  // `scripts/*.sh` не читает ни eslint, ни tsc, ни jest. Проверка живёт в `scripts/ci.sh`;
+  // `ci.yml` не запускается по тегу, поэтому выкат ждёт его зелёный прогон (`T207`).
+  describe('синтаксис shell-скриптов проверяется на пути выката', () => {
     // 🔴 Регулярка привязана к началу строки, а не `toContain('bash -n')`: у шага есть
     // подпись `step "Shell script syntax (bash -n)"`, и сверка по вхождению подстроки
     // проходила бы на одной подписи — снятие самой команды уходило зелёным (проверено
@@ -493,8 +532,8 @@ describe('LEGACY-241: окно выката объявляется, закрыв
       expect(CALLS_BASH_N.test(CI_SH)).toBe(true);
     });
 
-    it('job test в deploy.yml зовёт bash -n', () => {
-      expect(CALLS_BASH_N.test(runBody(step('test', '🐚 Shell Script Syntax')))).toBe(true);
+    it('ci.yml зовёт scripts/ci.sh без условий, выкат ждёт его через ci_gate (T207)', () => {
+      expectCiYmlRunsCiSh();
     });
   });
 });
@@ -748,7 +787,7 @@ describe('LEGACY-246: тело heredoc уезжает на сервер как �
  * на pull request. Шаг, заведённый только в одном, на втором отсутствует молча
  * (`LEGACY-207`, `LEGACY-209`).
  */
-describe('LEGACY-242: разрушающая миграция краснеет на обоих путях', () => {
+describe('LEGACY-242: разрушающая миграция краснеет на пути выката', () => {
   const SELF_TEST = 'yarn check-migration-compat:self-test';
   const RUN = 'yarn check-migration-compat';
 
@@ -773,20 +812,13 @@ describe('LEGACY-242: разрушающая миграция краснеет �
     expect([`вложенность блока перед шагом`, depth]).toEqual([`вложенность блока перед шагом`, 0]);
   });
 
-  // 🔴 Шаг сверяется равенством строк. Набор `toContain` пропускал и `if:` на шаге (булев
-  // вход `workflow_dispatch` на теге ложен всегда — шаг молча пропускается на каждом
-  // выкате, ровно `LEGACY-222`), и `continue-on-error: true`. Соседняя спека
-  // `ci-e2e-wiring.spec.ts` закрепляет то же самое и тем же способом.
-  it('job test в deploy.yml зовёт сторож без if: и continue-on-error', () => {
-    const lines = step('test', '🧬 Migration Backwards-Compatibility Check')
-      .lines.map((l) => l.trim())
-      .filter(Boolean);
-    expect(lines).toEqual([
-      '- name: 🧬 Migration Backwards-Compatibility Check',
-      'run: |',
-      SELF_TEST,
-      RUN,
-    ]);
+  // 🔴 `T207` (14.12.2026). До снятия job'а `test` из `deploy.yml` здесь равенством строк
+  // сверялся его шаг сторожа: набор `toContain` пропускал `if:` на шаге (`LEGACY-222`)
+  // и глушение шага ключом `continue-on-error`. Теперь сторож идёт только в `scripts/ci.sh` (кейс выше),
+  // и на пути выката его держит зелёный `ci.yml` на том же коммите.
+  it('ci.yml зовёт scripts/ci.sh со сторожем, deploy.yml его не повторяет (T207)', () => {
+    expectCiYmlRunsCiSh();
+    expect(DEPLOY_CODE).not.toContain('check-migration-compat');
   });
 
   it('сторож и его самопроверка объявлены в package.json ровно так, как вызываются', () => {
@@ -1327,9 +1359,10 @@ describe('выкат по тегу собирает образ с годным �
 /**
  * Гейт зелёного `ci.yml` на коммите тега.
  *
- * `ci.yml` висит на push в `main` и на pull request, на тег он не срабатывает вовсе. Job
- * `test` внутри выката гоняет `yarn ci`, но это проверка кода в момент выката, а не факт,
- * что этот коммит проходил конвейер целиком — с e2e на postgres и redis и со сборкой образа.
+ * `ci.yml` висит на push в `main` и на pull request, на тег он не срабатывает вовсе. С `T207`
+ * (14.12.2026) своих job'ов `test` и `e2e` у выката нет, и гейт — единственная проверка кода
+ * на пути на прод: на теге и на ручном запуске (решение арбитра `T207`, по `github.sha` —
+ * его собирает `build`). Пропускает гейт только осознанная галка `skip_tests`.
  *
  * 🔴 Проверяется и наличие job'ы, и то, что выкат от неё зависит. Job, на которую никто не
  * ссылается в `needs`, выполняется параллельно и ничего не задерживает: её отказ был бы
@@ -1342,13 +1375,104 @@ describe('тег без зелёного CI до сервера не доход�
     return orFail(line, `в job '${job}' нет ключа '${name}'`).trim();
   };
 
-  it('job гейта существует и работает только на пуше тега', () => {
+  it('job гейта существует и работает на теге и на ручном запуске без галки', () => {
     const gate = jobBody('ci_gate');
 
     expect(gate.length).toBeGreaterThan(0);
-    expect(gate.join('\n')).toContain(
-      "if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}",
+    expect(jobKey('ci_gate', 'if')).toBe(
+      "if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.event.inputs.skip_tests != 'true') }}",
     );
+  });
+
+  it('в deploy.yml нет job test и e2e: проверки не гоняются второй раз (T207)', () => {
+    expect(() => jobBody('test')).toThrow();
+    expect(() => jobBody('e2e')).toThrow();
+  });
+
+  /**
+   * 🔴 Правилом, а не списком команд: проверка `scripts/ci.sh`, вернувшаяся в `deploy.yml`
+   * любым job'ом или шагом, — это снова два расходящихся списка (`LEGACY-207`, `LEGACY-209`)
+   * и повтор, снятый словом владельца. Единственное исключение — аудит зависимостей на день
+   * выката (решение арбитра `T207 | LEGACY-450`): его результат зависит от даты, а не от SHA.
+   */
+  it('deploy.yml не зовёт ни yarn-скриптов, ни проверок ci.sh, кроме аудита на день выката', () => {
+    const yarnCalls = DEPLOY_CODE.split(/\r?\n/)
+      .filter((line) => /\byarn\b/.test(line))
+      .map((line) => line.trim());
+    expect(yarnCalls).toEqual([
+      'cache: yarn',
+      'run: yarn install --frozen-lockfile',
+      'yarn audit:deps:self-test',
+      'yarn audit:deps',
+    ]);
+    expect(DEPLOY_CODE).not.toMatch(/\b(promtool|amtool|jest|npx|bash -n)\b|scripts\/ci\.sh/);
+    // Обход `yarn` (`node scripts/drift-check.mjs`): ни один файл, который зовёт `scripts/ci.sh`
+    // сам или через скрипт `package.json`, в коде `deploy.yml` не упоминается.
+    const pkg = (
+      JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+        scripts: Record<string, string>;
+      }
+    ).scripts;
+    const ciFiles = new Set([...CI_SH.matchAll(/scripts\/[\w./-]+/g)].map((m) => m[0]));
+    for (const [, name] of CI_SH.matchAll(/\byarn\s+([\w:.-]+)/g)) {
+      for (const m of (pkg[name] ?? '').matchAll(/scripts\/[\w./-]+/g)) ciFiles.add(m[0]);
+    }
+    expect(ciFiles.has('scripts/drift-check.mjs')).toBe(true);
+    expect([...ciFiles].filter((file) => DEPLOY_CODE.includes(file))).toEqual([]);
+    expect(jobKey('deploy', 'needs')).toContain('audit');
+    expect(jobKey('deploy', 'if')).toContain("needs.audit.result == 'success'");
+  });
+
+  /**
+   * 🔴 Тело гейта, а не только его `if:`. С `T207` это единственная проверка кода на пути
+   * выката, и мутация внутри цикла ожидания (`conclusion` → `status`, снятый фильтр
+   * `head_sha`, `exit 0` на красном) оставляла бы все кейсы зелёными, а прод — без проверки.
+   */
+  it('гейт засчитывает только успешный push-прогон ci.yml по этому SHA и краснеет иначе', () => {
+    const body = runBody(
+      step('ci_gate', '🔎 Wait for a successful ci.yml run on ${{ github.sha }}'),
+    );
+
+    expect(body).toContain('repos/$REPO/actions/runs?head_sha=$SHA');
+    expect(jobBody('ci_gate').join('\n')).toMatch(/^\s+SHA: \$\{\{ github\.sha \}\}$/m);
+    // Прогон `pull_request` проверял слияние с `main`, а не этот коммит.
+    expect(body).toContain('select(.path == ".github/workflows/ci.yml" and .event == "push")');
+    expect(body).toContain('select(.conclusion == "success")');
+    // Единственный `exit 0` — после найденного успешного прогона; все остальные ветки —
+    // отказ, и каждый называет причину строкой выше: без неё уведомление назовёт стадию наугад.
+    const exits = body.match(/exit \d/g) ?? [];
+    expect(exits.filter((e) => e === 'exit 0')).toHaveLength(1);
+    expect(exits.filter((e) => e === 'exit 1')).toHaveLength(4);
+    expect(body.indexOf('exit 0')).toBeGreaterThan(body.indexOf('if [ "$done_ok" -gt 0 ]'));
+    const lines = body.split('\n').map((line) => line.trim());
+    lines.forEach((line, i) => {
+      if (line === 'exit 1')
+        expect(lines[i - 1]).toMatch(/^echo "reason=[a-z-]+" >> "\$GITHUB_OUTPUT"$/);
+    });
+  });
+
+  /**
+   * Коммит, у которого push-прогона `ci.yml` не будет никогда (ветка вне `main`, тег на
+   * среднем коммите пуша, прогоны удалены по сроку), отказывает через 5 минут на любом
+   * событии, а не держит очередь `production-deploy` все 50: третий прогон в группе молча
+   * снимает ожидающий тег (`LEGACY-249`). Длинное ожидание — только для идущего прогона.
+   */
+  it('гейт без единого прогона отказывает быстро и называет причину', () => {
+    const wait = step('ci_gate', '🔎 Wait for a successful ci.yml run on ${{ github.sha }}');
+    const body = runBody(wait);
+
+    expect(body).toContain('no_run_deadline=$(( start + 5 * 60 ))');
+    expect(body).toContain(
+      'if [ "$total" -eq 0 ] && [ "$(date +%s)" -ge "$no_run_deadline" ]; then',
+    );
+    expect(body).toContain('echo "reason=no-run" >> "$GITHUB_OUTPUT"');
+    // Отказ по этой причине — своя стадия в уведомлении.
+    expect(runBody(step('notify', FAILED))).toContain('"${CI_GATE_REASON}" == "no-run"');
+    // Причина не названа (сбой самого шага) — своя стадия, а не «ci.yml не зелёный».
+    expect(runBody(step('notify', FAILED))).toContain('-z "${CI_GATE_REASON}"');
+    // Сбой запроса к API — повтор, а не мгновенный отказ без причины.
+    expect(body).toMatch(/if ! runs=\$\(gh api /);
+    expect(body).not.toMatch(/\|\|\s*(true|:)|set \+e/);
   });
 
   it('выкат ждёт гейт', () => {
@@ -1364,7 +1488,12 @@ describe('тег без зелёного CI до сервера не доход�
     const condition = jobKey('deploy', 'if');
 
     expect(condition).toContain("needs.ci_gate.result == 'success'");
-    expect(condition).toContain("needs.ci_gate.result == 'skipped'");
+    // `skipped` — разрешение только вместе с осознанной галкой (решение арбитра `T207`):
+    // безусловное `|| skipped` пускало бы выкат при пропущенном по любой причине гейте.
+    expect(condition).toContain(
+      "(needs.ci_gate.result == 'skipped' && github.event.inputs.skip_tests == 'true')",
+    );
+    expect(condition.match(/needs\.ci_gate\.result == 'skipped'/g)).toHaveLength(1);
     expect(condition).not.toContain('needs.ci_gate.result != ');
   });
 });
@@ -1481,7 +1610,7 @@ describe('LEGACY-458: конвейер выката усилен', () => {
       const at = s.lines.findIndex((line) => /^ {8}run:/.test(line));
       return at === -1 ? '' : s.lines.slice(at).join('\n');
     };
-    const job = ['build', 'deploy', 'rollback', 'notify', 'test', 'e2e', 'ci_gate'];
+    const job = ['build', 'deploy', 'rollback', 'notify', 'ci_gate', 'audit'];
     for (const name of job) {
       for (const s of steps(jobBody(name))) {
         expect([

@@ -105,7 +105,8 @@ yarn check:env
 
 # LEGACY-450. Аудит рабочих зависимостей: совет high/critical вне `scripts/audit-allowlist.json`
 # (или со строкой с истёкшим сроком) роняет шаг. Уязвимая зависимость приходила обновлением
-# lockfile и уезжала на прод молча. Продублирован в `deploy.yml` (тег `v*` не проходит `ci.yml`).
+# lockfile и уезжала на прод молча. Тег `v*` не проходит `ci.yml`, но выкат требует его зелёный
+# прогон по тому же SHA (`ci_gate` в `deploy.yml`, `T207`) - второй копии шага там нет.
 step "Dependency audit (high/critical)"
 yarn audit:deps:self-test
 yarn audit:deps

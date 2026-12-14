@@ -29,12 +29,14 @@ describe('DevOps: Docker artifacts', () => {
   const root = join(__dirname, '..', '..');
 
   /**
-   * Одна версия Node на всех путях: образ (`Dockerfile`), проверка на push (`ci.yml`) и проверка
-   * на теге (`deploy.yml`, там `ci.yml` не запускается). Шаг, поднятый только в одном месте,
+   * Одна версия Node на всех путях: образ (`Dockerfile`), проверка на push (`ci.yml`) и выкат
+   * по тегу (`deploy.yml`). С `T207` (14.12.2026) тестов в `deploy.yml` нет, Node там ставит
+   * один job `audit` (аудит на день выката, решение арбитра `T207 | LEGACY-450`); число шагов
+   * закреплено, чтобы новый `setup-node` не прошёл мимо сверки. Шаг, поднятый только в одном месте,
    * отправляет на прод образ, проверенный другой версией (`LEGACY-078`, `LEGACY-207`), а сверки
    * версий до 29.11.2026 не было - переход на Node 24 держался только на глазах ревьюера.
    */
-  it('Dockerfile, ci.yml, deploy.yml and the devcontainer use one Node version', () => {
+  it('Dockerfile, ci.yml and the devcontainer use one Node version (deploy.yml: job audit only)', () => {
     // Строки-комментарии YAML выбрасываются, как и у Dockerfile: `# node-version: 22` не шаг.
     const yaml = (...path: string[]) =>
       readFileSync(join(root, ...path), 'utf8')
@@ -57,7 +59,7 @@ describe('DevOps: Docker artifacts', () => {
     ].map((m) => m[1]);
     expect(images).toHaveLength(2);
     expect(setups('ci.yml')).toHaveLength(2);
-    expect(setups('deploy.yml')).toHaveLength(2);
+    expect(setups('deploy.yml')).toHaveLength(1);
     expect(devcontainer).toHaveLength(1);
     const versions = new Set([
       ...images,
