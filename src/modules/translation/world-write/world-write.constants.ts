@@ -198,10 +198,12 @@ export const WORLD_NEEDS_ANALYSIS = 'WORLD_NEEDS_ANALYSIS';
  * сущности изменили после предложения (в теле `current`); `WORLD_PROPOSAL_CHANGED` - предложение
  * перегенерировали после того, как его прочитали; `WORLD_WRITE_REFUSED` - импорт мира отказал
  * в записи (ссылка, глава, цитата на слитой записи); `WORLD_REGEN_IN_PROGRESS` - блок перегенерируется;
- * `WORLD_ITEM_NOT_REGENERABLE` - формы имени не перегенерируются (их пишет выбор героев).
+ * `WORLD_ITEM_NOT_REGENERABLE` - формы имени не перегенерируются (их пишет выбор героев);
+ * `WORLD_ACCEPT_ALL_ITEMS` (400) - тело `accept-all` со списком `items` (`T218`).
  */
 export const WORLD_WRITE_NOT_READY = 'WORLD_WRITE_NOT_READY';
 export const WORLD_ITEM_UNKNOWN = 'WORLD_ITEM_UNKNOWN';
+export const WORLD_ACCEPT_ALL_ITEMS = 'WORLD_ACCEPT_ALL_ITEMS';
 export const WORLD_ITEM_NOT_PROPOSED = 'WORLD_ITEM_NOT_PROPOSED';
 export const WORLD_BLOCK_CHANGED = 'WORLD_BLOCK_CHANGED';
 export const WORLD_PROPOSAL_CHANGED = 'WORLD_PROPOSAL_CHANGED';

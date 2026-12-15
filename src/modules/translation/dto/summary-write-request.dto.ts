@@ -95,7 +95,7 @@ export class AcceptAllItemsDto {
     type: [AcceptAllItemDto],
     maxItems: ACCEPT_ALL_ITEMS_MAX,
     description:
-      'Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version',
+      'Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version. A world run accepts all and refuses any items (400 WORLD_ACCEPT_ALL_ITEMS)',
   })
   // `null` - не «списка нет»: он принял бы всё без сверки.
   @ValidateIf((_dto, value) => value !== undefined)

@@ -5641,7 +5641,7 @@ export interface components {
       print: string;
     };
     AcceptAllItemsDto: {
-      /** @description Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version */
+      /** @description Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version. A world run accepts all and refuses any items (400 WORLD_ACCEPT_ALL_ITEMS) */
       items?: components['schemas']['AcceptAllItemDto'][];
       /** @description Summary and analysis runs: the editor has read the text. Required on a published version together with the print (409 AUTO_TEXT_READ_REQUIRED): the accepted text is marked read in the same write */
       readConfirmed?: boolean;
@@ -18679,6 +18679,13 @@ export interface operations {
             | components['schemas']['AnalysisAcceptAllDto']
             | components['schemas']['WorldAcceptAllDto'];
         };
+      };
+      /** @description WORLD_ACCEPT_ALL_ITEMS: the body of a world run carries items - the run accepts all, nothing is written */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Run not found (a draft of another kind too) */
       404: {

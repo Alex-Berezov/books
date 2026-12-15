@@ -1044,6 +1044,19 @@ describe('World run «Write World» (e2e)', () => {
     const short = itemOf(run, 'boris', 'short');
     const character = itemOf(run, 'boris', 'character');
     expect([short.outcome, character.outcome]).toEqual(['proposed', 'proposed']);
+    // T218: список `items` ход мира не знает - 400 до записи, а не проход по всем.
+    const refused = await auth(http().post(content(run.id, '/accept-all')))
+      .send({ items: [{ index: short.index, print: 'p' }] })
+      .expect(400);
+    expect(refused.body.code).toBe('WORLD_ACCEPT_ALL_ITEMS');
+    const emptyList = await auth(http().post(content(run.id, '/accept-all')))
+      .send({ items: [] })
+      .expect(400);
+    expect(emptyList.body.code).toBe('WORLD_ACCEPT_ALL_ITEMS');
+    const untouched = await runOf(versionId);
+    expect(itemOf(untouched, 'boris', 'short').outcome).toBe('proposed');
+    expect(itemOf(untouched, 'boris', 'character').outcome).toBe('proposed');
+    expect((await entityOf(versionId, 'boris'))?.short).toBe('Editor text.');
     await putEntity(versionId, 'boris', { short: 'Second edit.' }).expect(200);
     const res = await auth(http().post(content(run.id, '/accept-all')))
       .send({})

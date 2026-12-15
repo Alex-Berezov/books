@@ -862,6 +862,10 @@ export class ContentDraftController {
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiBody({ type: AcceptAllItemsDto, required: false })
   @ApiOkResponse(ACCEPT_ALL_RESPONSE)
+  @ApiBadRequestResponse({
+    description:
+      'WORLD_ACCEPT_ALL_ITEMS: the body of a world run carries items - the run accepts all, nothing is written',
+  })
   @ApiNotFoundResponse({ description: 'Run not found (a draft of another kind too)' })
   @ApiConflictResponse({
     description: `${READ_CONFLICTS}; ${ITEM_CONFLICTS}; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS, ANALYSIS_PROPOSAL_CHANGED) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass`,
@@ -876,7 +880,7 @@ export class ContentDraftController {
     return this.byProposalKind<SummaryWriteDto | AnalysisAcceptAllDto | WorldAcceptAllDto>(id, {
       summary_write: () => this.summaryWrite.acceptAll(id, confirm),
       analysis_write: () => this.analysisWrite.acceptAll(id, confirm),
-      world_write: () => this.worldWrite.acceptAll(id),
+      world_write: () => this.worldWrite.acceptAll(id, dto.items),
     });
   }
 }

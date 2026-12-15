@@ -23,7 +23,7 @@
       "AcceptAllItemsDto": {
         "properties": {
           "items": {
-            "description": "Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version",
+            "description": "Summary and analysis runs: the proposals shown to the editor; only they are accepted, the others stay proposals. Absent - all proposals; required on a published version. A world run accepts all and refuses any items (400 WORLD_ACCEPT_ALL_ITEMS)",
             "items": {
               "$ref": "#/components/schemas/AcceptAllItemDto"
             },
@@ -37932,6 +37932,9 @@
               }
             },
             "description": ""
+          },
+          "400": {
+            "description": "WORLD_ACCEPT_ALL_ITEMS: the body of a world run carries items - the run accepts all, nothing is written"
           },
           "404": {
             "description": "Run not found (a draft of another kind too)"

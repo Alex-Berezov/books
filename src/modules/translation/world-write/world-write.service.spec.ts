@@ -517,6 +517,37 @@ describe('WorldWriteService.acceptAll: one geo pass for the whole pass (F08-12b,
     return { service, accept, noteAccepted, accepted };
   };
 
+  it.each([[[{ index: 0, print: 'p' }]], [[]]])(
+    'a body with items %j - 400 WORLD_ACCEPT_ALL_ITEMS, nothing is accepted (T218)',
+    async (items) => {
+      const { service, accept, noteAccepted } = setupAll();
+      await expect(service.acceptAll('d1', items)).rejects.toMatchObject({
+        status: 400,
+        response: { statusCode: 400, code: 'WORLD_ACCEPT_ALL_ITEMS' },
+      });
+      expect(accept).not.toHaveBeenCalled();
+      expect(noteAccepted).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a run that is not ready with items - still 400 WORLD_ACCEPT_ALL_ITEMS, not 409 (T218)', async () => {
+    const { service, accept, noteAccepted } = setupAll();
+    const prisma = (service as unknown as { prisma: { contentDraft: { findUnique: jest.Mock } } })
+      .prisma;
+    prisma.contentDraft.findUnique.mockResolvedValueOnce({
+      id: 'd1',
+      kind: 'world_write',
+      status: 'building',
+      data: {},
+    });
+    await expect(service.acceptAll('d1', [])).rejects.toMatchObject({
+      status: 400,
+      response: { statusCode: 400, code: 'WORLD_ACCEPT_ALL_ITEMS' },
+    });
+    expect(accept).not.toHaveBeenCalled();
+    expect(noteAccepted).not.toHaveBeenCalled();
+  });
+
   it('every accepted item of the pass gets the same WorldGeoPass', async () => {
     const { service, accept } = setupAll();
     await service.acceptAll('d1');

@@ -380,4 +380,22 @@ describe('ContentDraftController: the «read» confirmation of Accept (T196)', (
     expect(analysis.analysis.acceptAll).toHaveBeenCalledTimes(1);
     expect(analysis.analysis.acceptAll).toHaveBeenCalledWith('d1', { items, readerId: null });
   });
+
+  it('«accept-all» of a world run passes items to the world service: it refuses them itself', async () => {
+    const world = setup('world_write');
+    const items = [{ index: 2, print: 'p' }];
+    await world.controller.acceptAll('d1', { readConfirmed: true, items }, user);
+    expect(world.world.acceptAll).toHaveBeenCalledTimes(1);
+    expect(world.world.acceptAll).toHaveBeenCalledWith('d1', items);
+    await world.controller.acceptAll('d1', { items: [] }, user);
+    expect(world.world.acceptAll).toHaveBeenCalledTimes(2);
+    expect(world.world.acceptAll).toHaveBeenLastCalledWith('d1', []);
+  });
+
+  it('«accept-all» of a world run without items passes none: the run accepts all (T218)', async () => {
+    const world = setup('world_write');
+    await world.controller.acceptAll('d1', {}, user);
+    expect(world.world.acceptAll).toHaveBeenCalledTimes(1);
+    expect(world.world.acceptAll).toHaveBeenCalledWith('d1', undefined);
+  });
 });

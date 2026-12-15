@@ -48,6 +48,7 @@ import {
 } from '../dto/world-write-response.dto';
 import { contextUpperChars } from '../translate/translate-estimate';
 import {
+  WORLD_ACCEPT_ALL_ITEMS,
   WORLD_ACCEPT_ALL_SKIP_CODES,
   WORLD_ANALYSIS_MISSING,
   WORLD_ITEM_NOT_PROPOSED,
@@ -340,9 +341,19 @@ export class WorldWriteService {
    * «Accept all»: предложения по одному в порядке пунктов (страница героя - до внешних блоков).
    * 409 самого пункта (`WORLD_WRITE_REFUSED`, `WORLD_BLOCK_CHANGED`, `WORLD_REGEN_IN_PROGRESS`) -
    * пункт пропускается и остаётся предложением с кодом в `skipped`; обрывает проход только 409 хода.
+   * `items` - список тела `accept-all`: ход мира принимает всё и списка не знает, поэтому любой
+   * список (и пустой) - 400 `WORLD_ACCEPT_ALL_ITEMS` до записи, а не молчаливый проход по всем (`T218`, `LEGACY-513`).
    */
-  async acceptAll(id: string): Promise<WorldAcceptAllDto> {
+  async acceptAll(id: string, items?: readonly unknown[]): Promise<WorldAcceptAllDto> {
     const row = await this.row(id);
+    if (items !== undefined) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'The world run accepts all proposals: items is not supported',
+        code: WORLD_ACCEPT_ALL_ITEMS,
+      });
+    }
     if (row.status !== 'ready') {
       throw llmTaskConflict(WORLD_WRITE_NOT_READY, 'The world run is not ready');
     }
