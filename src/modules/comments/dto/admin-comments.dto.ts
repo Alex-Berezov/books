@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 
 export const ADMIN_COMMENTS_MAX_LIMIT = 100;
 
@@ -25,9 +27,13 @@ export class AdminCommentsQueryDto {
   @Max(ADMIN_COMMENTS_MAX_LIMIT)
   limit?: number = 20;
 
-  @ApiPropertyOptional({ description: 'Substring of the comment text, author name or e-mail' })
+  @ApiPropertyOptional({
+    description: `Substring of the comment text, author name or e-mail. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   search?: string;
 
   @ApiPropertyOptional({ enum: ['visible', 'hidden', 'all'], default: 'all' })

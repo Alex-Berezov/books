@@ -1,12 +1,18 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { ContributorRole } from '../../persons/person-interface';
 
 export class QueryContributorsDto {
-  @ApiPropertyOptional({ description: 'Search term for name or authority identifiers' })
+  @ApiPropertyOptional({
+    description: `Search term for name or authority identifiers. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   @ApiPropertyOptional({ enum: ContributorRole, description: 'Filter by contributor role' })

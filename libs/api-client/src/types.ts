@@ -18223,7 +18223,7 @@ export interface operations {
         page?: number;
         /** @description Number of records per page */
         limit?: number;
-        /** @description Search by author name */
+        /** @description Search by author name. Longer than 200 characters is cut to 200. */
         q?: string;
       };
       header?: never;
@@ -18629,7 +18629,7 @@ export interface operations {
       query?: {
         page?: number;
         limit?: number;
-        /** @description Substring of the comment text, author name or e-mail */
+        /** @description Substring of the comment text, author name or e-mail. Longer than 200 characters is cut to 200. */
         search?: string;
         status?: 'visible' | 'hidden' | 'all';
         /** @description Limit to comments on a single book */
@@ -18945,7 +18945,7 @@ export interface operations {
   ContributorsController_findAll: {
     parameters: {
       query?: {
-        /** @description Search term for name or authority identifiers */
+        /** @description Search term for name or authority identifiers. Longer than 200 characters is cut to 200. */
         q?: string;
         /** @description Filter by contributor role */
         role?:
@@ -19601,7 +19601,7 @@ export interface operations {
   PersonsController_findAll: {
     parameters: {
       query?: {
-        /** @description Search term for name, sortName, translation, or authority identifiers */
+        /** @description Search term for name, sortName, translation, or authority identifiers. Longer than 200 characters is cut to 200. */
         q?: string;
         role?:
           | 'AUTHOR'
@@ -19668,8 +19668,9 @@ export interface operations {
   };
   PersonsController_search: {
     parameters: {
-      query: {
-        q: string;
+      query?: {
+        /** @description Search term for name, sortName, translation, or authority identifiers. Longer than 200 characters is cut to 200. */
+        q?: string;
       };
       header?: never;
       path?: never;
@@ -19906,7 +19907,7 @@ export interface operations {
   RightsClaimsController_findAll: {
     parameters: {
       query?: {
-        /** @description Search term for claimNumber, claimantName, claimantOrganization, claimantEmail, claimedWorkTitle, claimedWorkAuthor, descriptionRu */
+        /** @description Search term for claimNumber, claimantName, claimantOrganization, claimantEmail, claimedWorkTitle, claimedWorkAuthor, descriptionRu. Longer than 200 characters is cut to 200. */
         q?: string;
         status?:
           | 'RECEIVED'
@@ -20503,7 +20504,7 @@ export interface operations {
           | 'BOOK_CREATED'
           | 'ARCHIVED'
           | 'LAWYER_REVIEW_REQUIRED';
-        /** @description Search query */
+        /** @description Search query. Longer than 200 characters is cut to 200. */
         q?: string;
         /** @description Filter by source provider */
         sourceProvider?: 'PROJECT_GUTENBERG' | 'OTHER' | 'UNKNOWN';
@@ -21827,7 +21828,7 @@ export interface operations {
   RightsLicensesController_findAll: {
     parameters: {
       query?: {
-        /** @description Search term for title, licensor, licensee, rightsHolder, referenceNumber, key */
+        /** @description Search term for title, licensor, licensee, rightsHolder, referenceNumber, key. Longer than 200 characters is cut to 200. */
         q?: string;
         status?:
           | 'DRAFT'
@@ -22842,7 +22843,7 @@ export interface operations {
         page?: number;
         /** @description Number of records per page */
         limit?: number;
-        /** @description Search query */
+        /** @description Search query. Longer than 200 characters is cut to 200. */
         q?: string;
         /** @description Language for per-language counters */
         lang?: 'en' | 'es' | 'fr' | 'pt' | 'ru';
@@ -26894,7 +26895,7 @@ export interface operations {
   MediaController_list: {
     parameters: {
       query?: {
-        /** @description Search by key substring */
+        /** @description Search by key substring. Longer than 200 characters is cut to 200. */
         q?: string;
         /** @description Filter by media category. `document` matches anything not image/video/audio. */
         type?: 'image' | 'video' | 'audio' | 'document';
@@ -27500,7 +27501,7 @@ export interface operations {
       query?: {
         page?: number;
         limit?: number;
-        /** @description Search by email or name */
+        /** @description Search by email or name. Longer than 200 characters is cut to 200. */
         q?: string;
         staff?: 'only' | 'exclude';
       };

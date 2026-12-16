@@ -1,5 +1,16 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsInt, Min, Max, IsEnum, IsString, IsBoolean } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { Type, Transform } from 'class-transformer';
 import { RightsIntakeStatus, RightsSourceProvider } from '@prisma/client';
 
@@ -24,9 +35,13 @@ export class ListRightsIntakesDto {
   @IsEnum(RightsIntakeStatus)
   status?: RightsIntakeStatus;
 
-  @ApiPropertyOptional({ description: 'Search query' })
+  @ApiPropertyOptional({
+    description: `Search query. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   @ApiPropertyOptional({ description: 'Filter by source provider', enum: RightsSourceProvider })

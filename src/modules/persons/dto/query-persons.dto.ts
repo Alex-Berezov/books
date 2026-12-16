@@ -1,15 +1,19 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { Language } from '@prisma/client';
 import { ContributorRole, PersonType } from '../person-interface';
 
 export class QueryPersonsDto {
   @ApiPropertyOptional({
-    description: 'Search term for name, sortName, translation, or authority identifiers',
+    description: `Search term for name, sortName, translation, or authority identifiers. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
   })
   @IsString()
   @IsOptional()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   @ApiPropertyOptional({ enum: ContributorRole })
@@ -61,4 +65,16 @@ export class QueryPersonsDto {
   @Min(1)
   @IsOptional()
   page?: number;
+}
+
+/** Запрос `GET /admin/persons/search`: та же строка поиска с тем же потолком (`LEGACY-471`, `T222`). */
+export class SearchPersonsQueryDto {
+  @ApiPropertyOptional({
+    description: `Search term for name, sortName, translation, or authority identifiers. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
+  @IsString()
+  @IsOptional()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
+  q?: string;
 }

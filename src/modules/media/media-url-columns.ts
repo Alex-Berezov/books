@@ -1,4 +1,5 @@
 import { PrismaService } from '../../prisma/prisma.service';
+import { escapeLikeWildcards } from '../../shared/prisma/escape-like';
 
 /** Строка, чей адрес содержит один из ключей: `url` — само значение колонки. */
 export interface MediaUrlReferenceRow {
@@ -41,7 +42,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.bookVersion.findMany({
-          where: { OR: keys.map((key) => ({ coverImageUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ coverImageUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, title: true, coverImageUrl: true },
           take,
         })
@@ -53,7 +56,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.audioChapter.findMany({
-          where: { OR: keys.map((key) => ({ audioUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ audioUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, title: true, audioUrl: true },
           take,
         })
@@ -65,7 +68,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.user.findMany({
-          where: { OR: keys.map((key) => ({ avatarUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ avatarUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, avatarUrl: true },
           take,
         })
@@ -77,7 +80,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.authorTranslation.findMany({
-          where: { OR: keys.map((key) => ({ photoUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ photoUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, photoUrl: true },
           take,
         })
@@ -89,7 +92,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.personTranslation.findMany({
-          where: { OR: keys.map((key) => ({ photoUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ photoUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, photoUrl: true },
           take,
         })
@@ -101,7 +104,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.seo.findMany({
-          where: { OR: keys.map((key) => ({ ogImageUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ ogImageUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, ogImageUrl: true },
           take,
         })
@@ -113,7 +118,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.seo.findMany({
-          where: { OR: keys.map((key) => ({ eventImageUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ eventImageUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, eventImageUrl: true },
           take,
         })
@@ -125,7 +132,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.categoryTranslation.findMany({
-          where: { OR: keys.map((key) => ({ ogImageUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ ogImageUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, ogImageUrl: true },
           take,
         })
@@ -137,7 +146,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.tagTranslation.findMany({
-          where: { OR: keys.map((key) => ({ ogImageUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ ogImageUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, ogImageUrl: true },
           take,
         })
@@ -149,7 +160,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.bookVersion.findMany({
-          where: { OR: keys.map((key) => ({ referralUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ referralUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, title: true, referralUrl: true },
           take,
         })
@@ -161,7 +174,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.bookVersion.findMany({
-          where: { OR: keys.map((key) => ({ authorPageUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ authorPageUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, title: true, authorPageUrl: true },
           take,
         })
@@ -173,7 +188,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.seo.findMany({
-          where: { OR: keys.map((key) => ({ canonicalUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ canonicalUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, canonicalUrl: true },
           take,
         })
@@ -185,7 +202,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.seo.findMany({
-          where: { OR: keys.map((key) => ({ ogUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ ogUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, ogUrl: true },
           take,
         })
@@ -197,7 +214,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.seo.findMany({
-          where: { OR: keys.map((key) => ({ eventUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ eventUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, eventUrl: true },
           take,
         })
@@ -209,7 +226,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.tagTranslation.findMany({
-          where: { OR: keys.map((key) => ({ canonicalUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ canonicalUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, canonicalUrl: true },
           take,
         })
@@ -221,7 +240,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.authorTranslation.findMany({
-          where: { OR: keys.map((key) => ({ wikidataUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ wikidataUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, wikidataUrl: true },
           take,
         })
@@ -233,7 +254,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.authorTranslation.findMany({
-          where: { OR: keys.map((key) => ({ wikipediaUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ wikipediaUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, wikipediaUrl: true },
           take,
         })
@@ -245,7 +268,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.personTranslation.findMany({
-          where: { OR: keys.map((key) => ({ wikidataUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ wikidataUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, wikidataUrl: true },
           take,
         })
@@ -257,7 +282,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.personTranslation.findMany({
-          where: { OR: keys.map((key) => ({ wikipediaUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ wikipediaUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, wikipediaUrl: true },
           take,
         })
@@ -269,7 +296,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsIntake.findMany({
-          where: { OR: keys.map((key) => ({ sourceUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ sourceUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, sourceUrl: true },
           take,
         })
@@ -281,7 +308,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.sourceEdition.findMany({
-          where: { OR: keys.map((key) => ({ sourceUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ sourceUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, sourceUrl: true },
           take,
         })
@@ -293,7 +320,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsLegalChangeEvent.findMany({
-          where: { OR: keys.map((key) => ({ sourceUrl: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ sourceUrl: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, sourceUrl: true },
           take,
         })
@@ -305,7 +332,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsEvidence.findMany({
-          where: { OR: keys.map((key) => ({ url: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ url: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, url: true },
           take,
         })
@@ -317,7 +344,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsLicense.findMany({
-          where: { OR: keys.map((key) => ({ documentUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ documentUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, documentUrl: true },
           take,
         })
@@ -329,7 +358,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsLicense.findMany({
-          where: { OR: keys.map((key) => ({ documentStorageKey: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ documentStorageKey: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, documentStorageKey: true },
           take,
         })
@@ -341,7 +372,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsLegalOpinion.findMany({
-          where: { OR: keys.map((key) => ({ documentUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ documentUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, documentUrl: true },
           take,
         })
@@ -353,7 +386,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsClaim.findMany({
-          where: { OR: keys.map((key) => ({ originalNoticeUrl: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ originalNoticeUrl: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, originalNoticeUrl: true },
           take,
         })
@@ -365,7 +400,7 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsClaimAttachment.findMany({
-          where: { OR: keys.map((key) => ({ url: { contains: key } })) },
+          where: { OR: keys.map((key) => ({ url: { contains: escapeLikeWildcards(key) } })) },
           select: { id: true, title: true, url: true },
           take,
         })
@@ -377,7 +412,9 @@ export const MEDIA_URL_COLUMNS: readonly MediaUrlColumn[] = [
     find: async (prisma, keys, take) =>
       (
         await prisma.rightsClaimAttachment.findMany({
-          where: { OR: keys.map((key) => ({ storageKey: { contains: key } })) },
+          where: {
+            OR: keys.map((key) => ({ storageKey: { contains: escapeLikeWildcards(key) } })),
+          },
           select: { id: true, title: true, storageKey: true },
           take,
         })

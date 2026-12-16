@@ -335,7 +335,9 @@ const matches = (row: Row, where: Where): boolean =>
     if (field === 'OR') return (cond as Where[]).some((part) => matches(row, part));
     const value = row[field];
     if (cond && typeof cond === 'object' && 'contains' in cond) {
-      return typeof value === 'string' && value.includes(String(cond.contains));
+      // Как `LIKE` в базе: `\%`, `\_` и `\\` в образце — сами символы (`LEGACY-471`, `T222`).
+      const needle = String(cond.contains).replace(/\\([\\%_])/g, '$1');
+      return typeof value === 'string' && value.includes(needle);
     }
     if (cond && typeof cond === 'object' && 'not' in cond) return value != null;
     return value === cond;

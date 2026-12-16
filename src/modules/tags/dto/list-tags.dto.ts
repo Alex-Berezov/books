@@ -1,12 +1,18 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Language } from '@prisma/client';
-import { IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { PaginationDto } from '../../../shared/dto/pagination.dto';
 
 export class ListTagsDto extends PaginationDto {
-  @ApiPropertyOptional({ description: 'Search query' })
+  @ApiPropertyOptional({
+    description: `Search query. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   /**

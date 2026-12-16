@@ -37026,7 +37026,7 @@
             }
           },
           {
-            "description": "Search by author name",
+            "description": "Search by author name. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -37818,7 +37818,7 @@
             }
           },
           {
-            "description": "Substring of the comment text, author name or e-mail",
+            "description": "Substring of the comment text, author name or e-mail. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "search",
             "required": false,
@@ -38297,7 +38297,7 @@
         "operationId": "ContributorsController_findAll",
         "parameters": [
           {
-            "description": "Search term for name or authority identifiers",
+            "description": "Search term for name or authority identifiers. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -39427,7 +39427,7 @@
         "operationId": "PersonsController_findAll",
         "parameters": [
           {
-            "description": "Search term for name, sortName, translation, or authority identifiers",
+            "description": "Search term for name, sortName, translation, or authority identifiers. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -39592,9 +39592,10 @@
         "operationId": "PersonsController_search",
         "parameters": [
           {
+            "description": "Search term for name, sortName, translation, or authority identifiers. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -40061,7 +40062,7 @@
         "operationId": "RightsClaimsController_findAll",
         "parameters": [
           {
-            "description": "Search term for claimNumber, claimantName, claimantOrganization, claimantEmail, claimedWorkTitle, claimedWorkAuthor, descriptionRu",
+            "description": "Search term for claimNumber, claimantName, claimantOrganization, claimantEmail, claimedWorkTitle, claimedWorkAuthor, descriptionRu. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -41257,7 +41258,7 @@
             }
           },
           {
-            "description": "Search query",
+            "description": "Search query. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -44201,7 +44202,7 @@
         "operationId": "RightsLicensesController_findAll",
         "parameters": [
           {
-            "description": "Search term for title, licensor, licensee, rightsHolder, referenceNumber, key",
+            "description": "Search term for title, licensor, licensee, rightsHolder, referenceNumber, key. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -46218,7 +46219,7 @@
             }
           },
           {
-            "description": "Search query",
+            "description": "Search query. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -52773,7 +52774,7 @@
         "operationId": "MediaController_list",
         "parameters": [
           {
-            "description": "Search by key substring",
+            "description": "Search by key substring. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,
@@ -53801,7 +53802,7 @@
             }
           },
           {
-            "description": "Search by email or name",
+            "description": "Search by email or name. Longer than 200 characters is cut to 200.",
             "in": "query",
             "name": "q",
             "required": false,

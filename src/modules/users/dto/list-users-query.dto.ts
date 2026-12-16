@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { PAGINATION_MAX_LIMIT } from '../../../shared/dto/pagination.dto';
 
 /** Значения фильтра по сотрудникам: `only` — только штат, `exclude` — без штата. */
@@ -42,9 +44,13 @@ export class ListUsersQueryDto {
   @Max(PAGINATION_MAX_LIMIT)
   limit?: number = 20;
 
-  @ApiPropertyOptional({ description: 'Search by email or name' })
+  @ApiPropertyOptional({
+    description: `Search by email or name. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   /**

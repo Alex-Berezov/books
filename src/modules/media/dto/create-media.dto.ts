@@ -1,5 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { Type } from 'class-transformer';
 import { PAGINATION_MAX_LIMIT } from '../../../shared/dto/pagination.dto';
 import { IsAbsoluteHttpUrl } from '../../../shared/validators/absolute-http-url.decorator';
@@ -57,9 +68,13 @@ export class ConfirmMediaDto {
 }
 
 export class MediaListQueryDto {
-  @ApiPropertyOptional({ description: 'Search by key substring' })
+  @ApiPropertyOptional({
+    description: `Search by key substring. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
+  })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
   @ApiPropertyOptional({
     description: 'Filter by media category. `document` matches anything not image/video/audio.',

@@ -9,8 +9,11 @@ import {
   IsUUID,
   Matches,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import { IsIsoDateTimeWithZone } from '../../../shared/validators/iso-date-time-with-zone.decorator';
 import {
   RightsClaimChannel,
@@ -33,10 +36,13 @@ export class QueryRightsClaimsDto {
   @ApiPropertyOptional({
     description:
       'Search term for claimNumber, claimantName, claimantOrganization, claimantEmail, ' +
-      'claimedWorkTitle, claimedWorkAuthor, descriptionRu',
+      'claimedWorkTitle, claimedWorkAuthor, descriptionRu. ' +
+      `Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
   })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   @ApiPropertyOptional({ enum: RightsClaimStatus })

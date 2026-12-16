@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { SEARCH_QUERY_MAX_LENGTH } from '../../../shared/constants/validation';
+import { CutSearchQuery } from '../../../shared/validators/cut-search-query.decorator';
 import {
   RightsLicenseMediaFormat,
   RightsLicenseStatus,
@@ -10,10 +12,12 @@ import {
 
 export class QueryRightsLicensesDto {
   @ApiPropertyOptional({
-    description: 'Search term for title, licensor, licensee, rightsHolder, referenceNumber, key',
+    description: `Search term for title, licensor, licensee, rightsHolder, referenceNumber, key. Longer than ${SEARCH_QUERY_MAX_LENGTH} characters is cut to ${SEARCH_QUERY_MAX_LENGTH}.`,
   })
   @IsOptional()
   @IsString()
+  @CutSearchQuery()
+  @MaxLength(SEARCH_QUERY_MAX_LENGTH)
   q?: string;
 
   @ApiPropertyOptional({ enum: RightsLicenseStatus })

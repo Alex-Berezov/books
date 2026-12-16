@@ -12,7 +12,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CreatePersonDto } from './dto/create-person.dto';
 import { PersonDetailDto } from './dto/person-response.dto';
-import { QueryPersonsDto } from './dto/query-persons.dto';
+import { QueryPersonsDto, SearchPersonsQueryDto } from './dto/query-persons.dto';
 import { UpdatePersonDto } from './dto/update-person.dto';
 import { PersonsService } from './persons.service';
 import { PaginationInfoDto, paginatedSchema } from '../../shared/dto/paginated-response.dto';
@@ -40,8 +40,8 @@ export class PersonsController {
   @Get('search')
   @ApiOperation({ summary: 'Search persons by query' })
   @ApiOkResponse({ schema: paginatedSchema(PersonDetailDto) })
-  public async search(@Query('q') q: string) {
-    return this.personsService.search(q || '');
+  public async search(@Query() query: SearchPersonsQueryDto) {
+    return this.personsService.search(query.q || '');
   }
 
   @Get(':id')

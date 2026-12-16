@@ -53,9 +53,18 @@ describe('PersonsController', () => {
     const response = { items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } };
     serviceMock.search.mockResolvedValueOnce(response);
 
-    const result = await controller.search('Twain');
+    const result = await controller.search({ q: 'Twain' });
     expect(serviceMock.search).toHaveBeenCalledWith('Twain');
     expect(result).toEqual(response);
+  });
+
+  it('search without q asks the service for an empty term', async () => {
+    const response = { items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } };
+    serviceMock.search.mockResolvedValueOnce(response);
+
+    await controller.search({});
+    expect(serviceMock.search).toHaveBeenCalledTimes(1);
+    expect(serviceMock.search).toHaveBeenCalledWith('');
   });
 
   it('should return person details by id', async () => {
