@@ -50,10 +50,7 @@ import {
   AdminAuditAction,
   AdminAuditTargetType,
 } from '@prisma/client';
-import {
-  resolveRequestedLanguage,
-  getSupportedLanguages,
-} from '../../shared/language/language.util';
+import { resolveRequestedLanguage } from '../../shared/language/language.util';
 import { cleanDescription } from '../seo/utils/cleanDescription';
 import { RedirectException } from '../../common/exceptions/redirect.exception';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
@@ -67,7 +64,6 @@ import {
   totalPagesOf,
 } from '../../shared/dto/paginated-response.dto';
 import { deleteSeoIfUnreferenced } from '../../shared/seo/seo-orphan.util';
-import { isBookSlugLive } from '../../shared/slug/book-slug-liveness';
 import {
   BOOK_SLUG_TAKEN_BY_OTHER_BOOK_MESSAGE,
   findBookSlugConflict,
@@ -1600,10 +1596,16 @@ export class BookService {
         if (await findBookSlugConflict(tx, data.slug, id)) {
           throw new BadRequestException(BOOK_SLUG_TAKEN_BY_OTHER_BOOK_MESSAGE);
         }
-        await this.slugRedirects.recordBaseSlugChange('book', currentSlug, data.slug, tx);
       }
 
-      return tx.book.update({ where: { id }, data });
+      const updated = await tx.book.update({ where: { id }, data });
+      // История адресов — последней в транзакции: под ней общий замок книжных редиректов, после
+      // которого запирать можно только строки `SlugRedirect` (решение арбитра `T221 | LEGACY-488`);
+      // запись `Book.slug` поднимает замок строки и потому идёт до неё.
+      if (data.slug && data.slug !== currentSlug) {
+        await this.slugRedirects.recordBaseSlugChange('book', currentSlug, data.slug, tx);
+      }
+      return updated;
       // Явный дедлайн (`L-020`): замок слага держит и создание версии до своего коммита
       // (`BOOK_VERSION_CREATE_TX_OPTIONS`); на дефолтных 5 секундах здесь был бы `P2028` и 500.
     }, BOOK_SLUG_WRITE_TX_OPTIONS);
@@ -1742,12 +1744,9 @@ export class BookService {
       for (const { slug } of doomedVersionRefs) {
         if (slug !== null) doomedSlugs.add(slug);
       }
-      for (const slug of doomedSlugs) {
-        const stillLive = await isBookSlugLive(tx, slug);
-        if (!stillLive) {
-          await this.slugRedirects.cleanupDeadRedirects('book', getSupportedLanguages(), slug, tx);
-        }
-      }
+      // Последним в транзакции: живость читается под общим замком книжных редиректов
+      // (`cleanupDeadBookSlugs`, решение арбитра `T221 | LEGACY-488`).
+      await this.slugRedirects.cleanupDeadBookSlugs(doomedSlugs, tx);
 
       return removed;
     }, BOOK_REMOVE_TX_OPTIONS);

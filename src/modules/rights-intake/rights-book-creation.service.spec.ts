@@ -493,6 +493,17 @@ describe('RightsBookCreationService', () => {
         expect(slugRedirects.releaseBookSlug).toHaveBeenCalledWith(makeDto().slug, txStub);
         const checkOrder = (findBookSlugConflict as jest.Mock).mock.invocationCallOrder.at(-1)!;
         expect(checkOrder).toBeLessThan(slugRedirects.releaseBookSlug.mock.invocationCallOrder[0]);
+        // Последним в транзакции — после всех записей (решение арбитра `T221 | LEGACY-488`):
+        // под ним общий замок книжных редиректов, после которого запирать можно только `SlugRedirect`.
+        const releaseOrder = slugRedirects.releaseBookSlug.mock.invocationCallOrder[0];
+        for (const write of [
+          txStub.book.create,
+          txStub.bookVersion.create,
+          txStub.rightsIntake.update,
+        ] as jest.Mock[]) {
+          expect(write).toHaveBeenCalled();
+          expect(write.mock.invocationCallOrder.at(-1)).toBeLessThan(releaseOrder);
+        }
       });
 
       it('refuses with SLUG_TAKEN and creates nothing when another book holds the slug', async () => {

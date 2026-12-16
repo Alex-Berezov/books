@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { Language, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { getSupportedLanguages } from '../../shared/language/language.util';
@@ -13,6 +13,9 @@ import { isBookSlugLive } from '../../shared/slug/book-slug-liveness';
  */
 export const SLUG_REDIRECT_ENTITY_TYPES = ['category', 'tag', 'book', 'author', 'page'] as const;
 export type SlugRedirectEntityType = (typeof SLUG_REDIRECT_ENTITY_TYPES)[number];
+
+// Пространство имён двухаргументного `pg_advisory_xact_lock`; занятые — в перечне у `RECHECK_SCAN_LOCK_KEY`.
+const BOOK_REDIRECT_LOCK_NAMESPACE = 831_427_010;
 
 /** Клиент внутри транзакции или обычный — запись обязана идти вместе со сменой слага. */
 type PrismaLike = Prisma.TransactionClient | PrismaService;
@@ -63,6 +66,7 @@ export class SlugRedirectService {
 
     // (3) новый слаг снова живой — редирект с него больше не нужен
     if (entityType === 'book') {
+      // Общий замок книжных редиректов берёт `releaseBookSlug` первым же запросом.
       await this.releaseBookSlug(newSlug, db);
     } else {
       await db.slugRedirect.deleteMany({ where: { entityType, language, oldSlug: newSlug } });
@@ -117,15 +121,17 @@ export class SlugRedirectService {
    * - Иначе цепочки, ведшие на старый слаг, ведут на новый. Не переписать их и при
    *   неотвечающем новом нельзя: строка осталась бы на слаге, который потом займёт другая книга.
    * - Строка «старый → новый» пишется, только если новый отвечает.
-   * - Своя строка языка, цель которой кто-то держит (так же, в любом статусе), главнее:
-   *   она остаётся, и цепочки идут туда же.
+   * - Своя строка языка, цель которой держит **эта же книга** (версия в любом статусе или
+   *   `Book.slug`), главнее: она остаётся, и цепочки идут туда же. Цель, занятую чужой книгой
+   *   (`T221`), строка не держит: она устарела, и цепочка, ушедшая за ней, привела бы на чужую книгу.
    */
   async propagateBookSlugChange(
-    change: Omit<SlugChange, 'entityType'>,
+    change: Omit<SlugChange, 'entityType'> & { bookId: string },
     tx: Prisma.TransactionClient,
   ): Promise<void> {
-    const { language: ownLanguage, oldSlug, newSlug } = change;
+    const { language: ownLanguage, oldSlug, newSlug, bookId } = change;
 
+    await this.lockBookRedirects(tx);
     if (await this.isBookSlugHeld(oldSlug, tx)) return;
     const newSlugLive = await isBookSlugLive(tx, newSlug);
 
@@ -138,7 +144,7 @@ export class SlugRedirectService {
 
     const keptLanguages: Language[] = [];
     for (const row of ownRows) {
-      if (!(await this.isBookSlugHeld(row.newSlug, tx))) continue;
+      if (!(await this.isBookSlugHeld(row.newSlug, tx, bookId))) continue;
       keptLanguages.push(row.language);
       await tx.slugRedirect.updateMany({
         // Строка с самой цели стала бы редиректом на себя.
@@ -186,6 +192,7 @@ export class SlugRedirectService {
    */
   async releaseBookSlug(slug: string, tx?: PrismaLike): Promise<void> {
     if (!slug) return;
+    await this.lockBookRedirects(tx);
     const db = tx ?? this.prisma;
     await db.slugRedirect.deleteMany({
       where: { entityType: 'book', language: { in: Object.values(Language) }, oldSlug: slug },
@@ -216,6 +223,7 @@ export class SlugRedirectService {
 
     // У книги шаг (3) и так идёт во всех языках — один раз до цикла, а не по разу на язык.
     if (entityType === 'book') {
+      // Общий замок книжных редиректов берёт `releaseBookSlug` первым же запросом.
       const db = tx ?? this.prisma;
       await this.releaseBookSlug(newSlug, db);
       for (const language of Object.values(Language)) {
@@ -252,10 +260,31 @@ export class SlugRedirectService {
     tx?: PrismaLike,
   ): Promise<void> {
     if (deadLanguages.length === 0) return;
+    if (entityType === 'book') await this.lockBookRedirects(tx);
     const db = tx ?? this.prisma;
     await db.slugRedirect.deleteMany({
       where: { entityType, language: { in: deadLanguages }, newSlug: deadSlug },
     });
+  }
+
+  /**
+   * Уборка после удаления книги или версии (`LEGACY-395`, `LEGACY-488` пачка `T221`, решение арбитра
+   * `T221 | LEGACY-488`): общий замок книжных редиректов, затем на каждый слаг — жив ли он
+   * (`isBookSlugLive`) и, если нет, снятие строк, ведущих на него, во всех языках.
+   *
+   * Живость читается **под** замком, а не до него: встречная смена слага соседней версии
+   * (`propagateBookSlugChange`) читает держателя под тем же замком, и удаление с ней
+   * сериализуются — без замка слага, который в удалении дал бы цикл со строкой версии (ревью `T221`).
+   * Звать **последним** в транзакции удаления: после каскада, аудита и `Seo`.
+   */
+  async cleanupDeadBookSlugs(slugs: Iterable<string>, tx: Prisma.TransactionClient): Promise<void> {
+    const distinct = [...new Set(slugs)].filter((slug) => !!slug);
+    if (distinct.length === 0) return;
+    await this.lockBookRedirects(tx);
+    for (const slug of distinct) {
+      if (await isBookSlugLive(tx, slug)) continue;
+      await this.cleanupDeadRedirects('book', getSupportedLanguages(), slug, tx);
+    }
   }
 
   /**
@@ -275,17 +304,56 @@ export class SlugRedirectService {
   }
 
   /**
-   * Слаг держит версия в любом статусе или `Book.slug`. Шире `isBookSlugLive`: временно
-   * снятая с публикации версия не отвечает, но адрес остаётся за ней.
+   * Общий замок записи **книжных** редиректов до конца транзакции (`LEGACY-488`, пачка `T221`,
+   * решение арбитра `T221 | LEGACY-488`). Замки слагов (`lockBookSlugs`) закрывают только слаги
+   * самой смены, а `updateMany` по цепочкам трогает чужие строки в неопределённом порядке:
+   * встречные смены давали 40P01, а живость цели чужой строки читалась мимо замка
+   * (`live→z` параллельно оставляло `x→live`).
+   *
+   * Берётся **последним**: после строки `BookVersion`/`Book`, после `lockBookSlugs` и после всех
+   * записей транзакции. Под ним нельзя запирать ничего, кроме строк `SlugRedirect` (ни `FOR UPDATE`
+   * и записи в `Book`, `BookVersion`, `Seo`, связи и правовые таблицы — вставка версии, например,
+   * берёт `FOR KEY SHARE` на `Book`, — ни замков слагов): иначе порядок замков развернётся и 40P01
+   * вернётся (так было с созданием версии против удаления книги, ревью `T221`). Поэтому запись
+   * редиректов стоит в конце транзакции у каждого писателя (решение арбитра `T221 | LEGACY-488`):
+   * `BookVersionService.create` и `update`, `BookService.update`, создание книги из клиренса
+   * (`RightsBookCreationService`); удаления (`BookVersionService.remove`, `BookService.remove`) зовут
+   * `cleanupDeadBookSlugs` в самом конце — живость слага читается уже под замком.
+   *
+   * Без транзакции замок до конца записи не доживёт (на пуле он отпускается сразу после запроса),
+   * поэтому книжный писатель без `tx` или с самим `PrismaService` отказывает, а не работает без замка.
    */
-  private async isBookSlugHeld(slug: string, tx: Prisma.TransactionClient): Promise<boolean> {
+  private async lockBookRedirects(tx?: PrismaLike): Promise<void> {
+    if (!tx || tx === this.prisma) {
+      throw new InternalServerErrorException(
+        'Book slug redirects are written only inside a transaction (LEGACY-488)',
+      );
+    }
+    await (tx as Prisma.TransactionClient).$queryRaw`
+      SELECT true AS locked
+        FROM pg_advisory_xact_lock(${BOOK_REDIRECT_LOCK_NAMESPACE}::int4, 0::int4)`;
+  }
+
+  /**
+   * Слаг держит версия в любом статусе или `Book.slug`. Шире `isBookSlugLive`: временно
+   * снятая с публикации версия не отвечает, но адрес остаётся за ней. С `bookId` — только если
+   * держатель эта книга: слаг чужой книги цепочке своей книги не цель (`T221`).
+   */
+  private async isBookSlugHeld(
+    slug: string,
+    tx: Prisma.TransactionClient,
+    bookId?: string,
+  ): Promise<boolean> {
     const version = await tx.bookVersion.findFirst({
-      where: { slug, language: { in: getSupportedLanguages() } },
+      where: { slug, language: { in: getSupportedLanguages() }, ...(bookId ? { bookId } : {}) },
       select: { id: true },
     });
     if (version) return true;
 
-    const book = await tx.book.findFirst({ where: { slug }, select: { id: true } });
+    const book = await tx.book.findFirst({
+      where: { slug, ...(bookId ? { id: bookId } : {}) },
+      select: { id: true },
+    });
     return !!book;
   }
 }

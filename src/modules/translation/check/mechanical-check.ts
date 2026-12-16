@@ -90,7 +90,9 @@ const FUNCTION_WORDS_NORMALIZED = new Set([...FUNCTION_WORDS].map((w) => normali
  * форму в любом французском тексте (живой прогон F05-9).
  */
 function significantCasedWords(form: string): string[] {
-  const words =
+  // Тип задан явно: без него `match(...) ?? []` в программе сторожа схем ответов
+  // (`scripts/check-response-schema.mjs`) при другом наборе файлов выводился в `never[]` (пачка `T221`).
+  const words: string[] =
     unmarked(form)
       .replace(/(\p{L})'s(?!\p{L})/giu, '$1')
       .match(/\p{L}+/gu) ?? [];

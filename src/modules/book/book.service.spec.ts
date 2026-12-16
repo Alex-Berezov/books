@@ -6,7 +6,7 @@ import { BOOK_CARDS_MAX_LIMIT } from './dto/book-cards-query.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthorService } from '../author/author.service';
 import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service';
-import { BookType, Language } from '@prisma/client';
+import { BookType, Language, Prisma } from '@prisma/client';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { RedirectException } from '../../common/exceptions/redirect.exception';
 import { GeoBlockRuleService } from '../geo-block/geo-block-rule.service';
@@ -129,14 +129,36 @@ const createGeoBlockRuleServiceStub = (): GeoBlockRuleService =>
     assertAccess: jest.fn(),
   }) as unknown as GeoBlockRuleService;
 
+/**
+ * `LEGACY-488`, пачка `T221`: удаление зовёт `SlugRedirectService.cleanupDeadBookSlugs`, а живость
+ * слага читается уже внутри него. Здесь он настоящий (чтение живости идёт по тому же стабу
+ * `prisma`), общий замок — пустышка, уборка — мок `cleanupDeadRedirects`; порядок «замок раньше
+ * живости» держит `slug-redirect.service.spec.ts`.
+ */
+const realCleanupDeadBookSlugs = (cleanupDeadRedirects: jest.Mock): jest.Mock =>
+  jest.fn(
+    (slugs: Iterable<string>, tx: Prisma.TransactionClient) =>
+      SlugRedirectService.prototype.cleanupDeadBookSlugs.call(
+        {
+          lockBookRedirects: () => Promise.resolve(),
+          cleanupDeadRedirects,
+        } as unknown as SlugRedirectService,
+        slugs,
+        tx,
+      ) as Promise<void>,
+  );
+
 /** Чтение обзора историю слагов не пишет — нужен лишь корректный конструктор. */
-const createSlugRedirectStub = (): SlugRedirectService =>
-  ({
+const createSlugRedirectStub = (): SlugRedirectService => {
+  const cleanupDeadRedirects = jest.fn().mockResolvedValue(undefined);
+  return {
     record: jest.fn().mockResolvedValue(undefined),
     recordBaseSlugChange: jest.fn().mockResolvedValue(undefined),
     resolve: jest.fn().mockResolvedValue(null),
-    cleanupDeadRedirects: jest.fn().mockResolvedValue(undefined),
-  }) as unknown as SlugRedirectService;
+    cleanupDeadRedirects,
+    cleanupDeadBookSlugs: realCleanupDeadBookSlugs(cleanupDeadRedirects),
+  } as unknown as SlugRedirectService;
+};
 
 /**
  * Обзор и карточки читает аноним, поэтому во всех спеках ниже модератора нет:
@@ -1454,8 +1476,10 @@ describe('BookService.update (LEGACY-320)', () => {
       'slug-keys:committed-meanwhile,new-slug',
       'slug-lock:11',
       'slug-lock:22',
-      'redirect',
+      // История адресов — после записи `Book.slug`: под ней общий замок книжных редиректов,
+      // после которого не запирается ничего, кроме `SlugRedirect` (решение арбитра `T221 | LEGACY-488`).
       'write',
+      'redirect',
     ]);
     // Явный дедлайн (`L-020`): замок слага держит и создание версии до своего коммита.
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
@@ -1630,6 +1654,7 @@ describe('BookService.remove (LEGACY-395)', () => {
     recordBaseSlugChange: jest.Mock;
     resolve: jest.Mock;
     cleanupDeadRedirects: jest.Mock;
+    cleanupDeadBookSlugs: jest.Mock;
   };
 
   beforeEach(() => {
@@ -1806,6 +1831,26 @@ describe('BookService.remove (LEGACY-395)', () => {
     expect(slugRedirects.cleanupDeadRedirects.mock.calls).toEqual([
       ['book', Object.values(Language), 'karamazovy', expect.anything()],
     ]);
+  });
+
+  it('reads liveness and cleans up last, under the shared redirect lock (LEGACY-488, T221)', async () => {
+    prisma.book.delete.mockResolvedValue({ id: 'b1', slug: 'karamazovy' });
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 'b1' }]).mockResolvedValueOnce([]);
+    prisma.bookVersion.findMany.mockResolvedValue([{ seoId: null, slug: 'karamazovy-ru' }]);
+    prisma.bookVersion.findFirst.mockResolvedValue(null);
+
+    await service.remove('b1', 'admin-1');
+
+    expect(slugRedirects.cleanupDeadBookSlugs).toHaveBeenCalledTimes(1);
+    const [slugs] = slugRedirects.cleanupDeadBookSlugs.mock.calls[0] as [Iterable<string>];
+    expect([...slugs]).toEqual(['karamazovy', 'karamazovy-ru']);
+    const cleanupAt = slugRedirects.cleanupDeadBookSlugs.mock.invocationCallOrder[0];
+    expect(prisma.book.delete.mock.invocationCallOrder[0]).toBeLessThan(cleanupAt);
+    for (const at of adminAudit.record.mock.invocationCallOrder) {
+      expect(at).toBeLessThan(cleanupAt);
+    }
+    // Живость читается внутри уборки (под общим замком), а не до неё.
+    expect(prisma.bookVersion.findFirst.mock.invocationCallOrder[0]).toBeGreaterThan(cleanupAt);
   });
 
   it('throws NotFoundException and cleans up nothing when the book does not exist', async () => {

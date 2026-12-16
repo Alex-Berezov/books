@@ -228,6 +228,25 @@ const noAutoText = () =>
     analysisReadAt: null,
   });
 
+/**
+ * `LEGACY-488`, пачка `T221`: удаление зовёт `SlugRedirectService.cleanupDeadBookSlugs`, а живость
+ * слага читается уже внутри него. Здесь он настоящий (чтение живости идёт по тому же стабу
+ * `prisma`), общий замок — пустышка, уборка — мок `cleanupDeadRedirects`; порядок «замок раньше
+ * живости» держит `slug-redirect.service.spec.ts`.
+ */
+const realCleanupDeadBookSlugs = (cleanupDeadRedirects: jest.Mock): jest.Mock =>
+  jest.fn(
+    (slugs: Iterable<string>, tx: Prisma.TransactionClient) =>
+      SlugRedirectService.prototype.cleanupDeadBookSlugs.call(
+        {
+          lockBookRedirects: () => Promise.resolve(),
+          cleanupDeadRedirects,
+        } as unknown as SlugRedirectService,
+        slugs,
+        tx,
+      ) as Promise<void>,
+  );
+
 describe('BookVersionService', () => {
   let service: BookVersionService;
   let prisma: PrismaStub;
@@ -258,6 +277,7 @@ describe('BookVersionService', () => {
     recordBaseSlugChange: jest.Mock;
     resolve: jest.Mock;
     cleanupDeadRedirects: jest.Mock;
+    cleanupDeadBookSlugs: jest.Mock;
     releaseBookSlug: jest.Mock;
     propagateBookSlugChange: jest.Mock;
   };
@@ -379,11 +399,13 @@ describe('BookVersionService', () => {
     // LEGACY-006: резолвинг переехал в AuthorService, поэтому здесь он мок, а не
     // прогон настоящего запроса. Сама логика вывода ключа проверяется в author.service.spec.ts.
     authorService = { resolveAuthorIdByName: jest.fn().mockResolvedValue(null) };
+    const cleanupDeadRedirects = jest.fn().mockResolvedValue(undefined);
     slugRedirects = {
       record: jest.fn().mockResolvedValue(undefined),
       recordBaseSlugChange: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(null),
-      cleanupDeadRedirects: jest.fn().mockResolvedValue(undefined),
+      cleanupDeadRedirects,
+      cleanupDeadBookSlugs: realCleanupDeadBookSlugs(cleanupDeadRedirects),
       releaseBookSlug: jest.fn().mockResolvedValue(undefined),
       propagateBookSlugChange: jest.fn().mockResolvedValue(undefined),
     };
@@ -2606,6 +2628,50 @@ describe('BookVersionService', () => {
       expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
     });
 
+    it('remove: takes no slug lock; liveness and cleanup go last, under the shared redirect lock (LEGACY-488, T221)', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 'v1' }]);
+      (prisma.bookVersion.delete as jest.Mock).mockResolvedValue({
+        id: 'v1',
+        bookId: 'b1',
+        language: Language.en,
+        slug: 'hamlet',
+        seo: null,
+      });
+      (prisma.bookVersion.findFirst as jest.Mock).mockResolvedValue({ id: 'other' });
+
+      await service.remove('v1', 'admin-1');
+
+      // Замок слага после строки версии давал тройной 40P01 с созданием версии и удалением
+      // книги (блокер круга 3, решение арбитра `T221 | LEGACY-488`).
+      expect(slugLocks()).toHaveLength(0);
+      expect(slugRedirects.cleanupDeadBookSlugs).toHaveBeenCalledTimes(1);
+      expect(slugRedirects.cleanupDeadBookSlugs).toHaveBeenCalledWith(['hamlet'], prisma);
+      const cleanupAt = slugRedirects.cleanupDeadBookSlugs.mock.invocationCallOrder[0];
+      for (const earlier of [prisma.bookVersion.delete as jest.Mock, adminAudit.record]) {
+        expect(earlier.mock.invocationCallOrder[0]).toBeLessThan(cleanupAt);
+      }
+      // Живость читается внутри уборки, а не до неё.
+      expect(
+        (prisma.bookVersion.findFirst as jest.Mock).mock.invocationCallOrder[0],
+      ).toBeGreaterThan(cleanupAt);
+    });
+
+    it('remove: a version without a slug cleans nothing', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 'v1' }]);
+      (prisma.bookVersion.delete as jest.Mock).mockResolvedValue({
+        id: 'v1',
+        bookId: 'b1',
+        language: Language.en,
+        slug: null,
+        seo: null,
+      });
+
+      await service.remove('v1', 'admin-1');
+
+      expect(slugLocks()).toHaveLength(0);
+      expect(slugRedirects.cleanupDeadBookSlugs).not.toHaveBeenCalled();
+    });
+
     it('update: the kept slug is not checked and takes no lock', async () => {
       arrangeCurrentWithBook('hamlet');
       (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
@@ -2702,12 +2768,52 @@ describe('BookVersionService', () => {
 
       expect(slugRedirects.propagateBookSlugChange).toHaveBeenCalledTimes(1);
       expect(slugRedirects.propagateBookSlugChange).toHaveBeenCalledWith(
-        { language: Language.en, oldSlug: 'old', newSlug: 'hamlet' },
+        { bookId: 'b1', language: Language.en, oldSlug: 'old', newSlug: 'hamlet' },
         expect.anything(),
       );
       expect((prisma.bookVersion.update as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
         slugRedirects.propagateBookSlugChange.mock.invocationCallOrder[0],
       );
+    });
+
+    it('update: the address history is written last, after the version and the staleness check (T221)', async () => {
+      arrangeCurrentWithBook('old');
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+
+      await service.update('v1', { slug: 'hamlet', title: 'Hamlet' });
+
+      // Под записью истории — общий замок книжных редиректов: после него запирать можно только
+      // строки `SlugRedirect` (решение арбитра `T221 | LEGACY-488`).
+      const staleness = (
+        mockRightsContentHashService as unknown as { checkVersionStaleness: jest.Mock }
+      ).checkVersionStaleness;
+      expect(staleness).toHaveBeenCalledTimes(1);
+      expect(slugRedirects.record).toHaveBeenCalledTimes(1);
+      const recordOrder = slugRedirects.record.mock.invocationCallOrder[0];
+      expect((prisma.bookVersion.update as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+        recordOrder,
+      );
+      expect(staleness.mock.invocationCallOrder[0]).toBeLessThan(recordOrder);
+      expect(recordOrder).toBeLessThan(
+        slugRedirects.propagateBookSlugChange.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('update: the first slug of a version is released last, after the version is written (T221)', async () => {
+      arrangeCurrentWithBook(null);
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+
+      await service.update('v1', { slug: 'hamlet', title: 'Hamlet' });
+
+      expect(slugRedirects.releaseBookSlug).toHaveBeenCalledTimes(1);
+      const releaseOrder = slugRedirects.releaseBookSlug.mock.invocationCallOrder[0];
+      expect((prisma.bookVersion.update as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+        releaseOrder,
+      );
+      expect(
+        (mockRightsContentHashService.checkVersionStaleness as jest.Mock).mock
+          .invocationCallOrder[0],
+      ).toBeLessThan(releaseOrder);
     });
 
     it('update: the kept slug is not propagated (LEGACY-488)', async () => {
@@ -2792,6 +2898,24 @@ describe('BookVersionService', () => {
         timeout: 30_000,
         maxWait: 10_000,
       });
+    });
+
+    it('create: the leftover redirect is released last, after the version is written (T221)', async () => {
+      arrangeSimpleCreate();
+
+      await service.create('b1', createDto('hamlet'));
+
+      expect(slugRedirects.releaseBookSlug).toHaveBeenCalledTimes(1);
+      expect(slugRedirects.releaseBookSlug).toHaveBeenCalledWith('hamlet', expect.anything());
+      const releaseOrder = slugRedirects.releaseBookSlug.mock.invocationCallOrder[0];
+      expect((prisma.bookVersion.create as jest.Mock).mock.invocationCallOrder.at(-1)).toBeLessThan(
+        releaseOrder,
+      );
+      expect(
+        (
+          mockRightsContentHashService.initializeVersionBaseline as jest.Mock
+        ).mock.invocationCallOrder.at(-1),
+      ).toBeLessThan(releaseOrder);
     });
 
     it('create: without a slug there is no check and no lock', async () => {

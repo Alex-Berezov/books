@@ -638,12 +638,15 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
    * разные, а вот книга и категория с одинаковым слагом — обычное дело.
    */
   it('collapses chains and clears cycles for books, without touching other entity types', async () => {
+    // Книжные редиректы пишутся только в транзакции, под общим замком (`LEGACY-488`, `T221`).
+    const recordInTx = (change: Parameters<SlugRedirectService['record']>[0]) =>
+      prisma.$transaction((tx) => redirects.record(change, tx));
     const a = `sr-${stamp}-bk-a`;
     const b = `sr-${stamp}-bk-b`;
     const c = `sr-${stamp}-bk-c`;
 
-    await redirects.record({ entityType: 'book', language: 'es', oldSlug: a, newSlug: b });
-    await redirects.record({ entityType: 'book', language: 'es', oldSlug: b, newSlug: c });
+    await recordInTx({ entityType: 'book', language: 'es', oldSlug: a, newSlug: b });
+    await recordInTx({ entityType: 'book', language: 'es', oldSlug: b, newSlug: c });
 
     // Цепочка: один переход, а не два — Google учитывает ограниченное число звеньев.
     expect(await redirects.resolve('book', 'es', a)).toBe(c);
@@ -652,7 +655,7 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
     // Слаг занят заново: книга вернулась на `a`. Редирект `a → …` обязан исчезнуть —
     // адрес снова живой, и уводить с него значило бы прятать существующую страницу.
     // Цепочка при этом переписывается на новую конечную точку, а не рвётся.
-    await redirects.record({ entityType: 'book', language: 'es', oldSlug: c, newSlug: a });
+    await recordInTx({ entityType: 'book', language: 'es', oldSlug: c, newSlug: a });
     expect(await redirects.resolve('book', 'es', a)).toBeNull();
     expect(await redirects.resolve('book', 'es', b)).toBe(a);
     expect(await redirects.resolve('book', 'es', c)).toBe(a);

@@ -6,7 +6,6 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { PUBLIC_BOOK_VERSION_SELECT } from '../../common/selects/public-book.select';
-import { getSupportedLanguages } from '../../shared/language/language.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateBookVersionDto } from './dto/create-book-version.dto';
 import { UpdateBookVersionDto } from './dto/update-book-version.dto';
@@ -66,7 +65,6 @@ import {
   lockBookLanguages,
   unfinishedRunLanguages,
 } from './book-language-lock';
-import { isBookSlugLive } from '../../shared/slug/book-slug-liveness';
 import { assertChangedSlugFormat, assertChangedSlugLength } from '../../shared/validators/slug';
 import {
   BOOK_SLUG_TAKEN_BY_OTHER_BOOK_MESSAGE,
@@ -441,8 +439,6 @@ export class BookVersionService {
         const rightsGeoBlockNotesRu = null;
 
         await this.assertVersionSlugFree(tx, dto.slug, effectiveLanguage, { bookId });
-        // Слаг взят — остаточный редирект с него в других языках снимается (`LEGACY-437`).
-        if (dto.slug) await this.slugRedirects.releaseBookSlug(dto.slug, tx);
 
         const newVersion = await tx.bookVersion.create({
           data: {
@@ -545,6 +541,12 @@ export class BookVersionService {
         );
 
         await fromRun?.afterCreate(tx, newVersion);
+
+        // Слаг взят — остаточный редирект с него в других языках снимается (`LEGACY-437`).
+        // Последним в транзакции: под ним общий замок книжных редиректов, после которого запирать
+        // можно только строки `SlugRedirect` (решение арбитра `T221 | LEGACY-488`) — иначе вставка
+        // версии (FK на `Book`) встаёт в цикл с удалением книги.
+        if (dto.slug) await this.slugRedirects.releaseBookSlug(dto.slug, tx);
         return newVersion;
       }, BOOK_LANGUAGE_TX_OPTIONS);
     } catch (e: unknown) {
@@ -1283,27 +1285,6 @@ export class BookVersionService {
           );
         }
 
-        // Слаг версии — публичный адрес книги в этом языке. Его смена без записи в
-        // историю превращает проиндексированный URL в 404 и теряет накопленные
-        // сигналы молча — заметно это становится через недели (LEGACY-062).
-        // Запись обязана идти в той же транзакции, что и сама смена: порознь
-        // существовал бы момент, когда слаг уже новый, а старый адрес ведёт в никуда.
-        if (updateData.slug && current.slug && updateData.slug !== current.slug) {
-          await this.slugRedirects.record(
-            {
-              entityType: 'book',
-              language: current.language,
-              oldSlug: current.slug,
-              newSlug: updateData.slug,
-            },
-            tx,
-          );
-        } else if (updateData.slug && !current.slug) {
-          // Первый слаг версии: старого адреса нет, но остаточный редирект с нового
-          // в других языках снимается так же, как при смене (`LEGACY-437`).
-          await this.slugRedirects.releaseBookSlug(updateData.slug, tx);
-        }
-
         // Смена имени автора обязана вести за собой ключ. Иначе версия осталась бы
         // привязанной к прежнему автору — и это самая тихая форма расхождения:
         // строка на странице показывает одного, счётчик считает другому.
@@ -1331,18 +1312,6 @@ export class BookVersionService {
           include: { seo: true },
         });
 
-        // `LEGACY-488`: после записи версии — живость слагов считается по новым данным.
-        if (updateData.slug && current.slug && updateData.slug !== current.slug) {
-          await this.slugRedirects.propagateBookSlugChange(
-            {
-              language: current.language,
-              oldSlug: current.slug,
-              newSlug: updateData.slug,
-            },
-            tx,
-          );
-        }
-
         descriptionChanged =
           dto.description !== undefined && dto.description !== current.description;
         namesChanged =
@@ -1360,6 +1329,41 @@ export class BookVersionService {
             true,
             tx,
           );
+        }
+
+        // Запись истории адресов — последней в транзакции (решение арбитра `T221 | LEGACY-488`):
+        // под ней общий замок книжных редиректов, после которого запирать можно только строки
+        // `SlugRedirect`. От порядка данные не зависят: `record` и `releaseBookSlug` пишут только
+        // `SlugRedirect`, а `propagateBookSlugChange` читает уже записанную версию.
+        // Слаг версии — публичный адрес книги в этом языке. Его смена без записи в
+        // историю превращает проиндексированный URL в 404 и теряет накопленные
+        // сигналы молча — заметно это становится через недели (LEGACY-062).
+        // Запись обязана идти в той же транзакции, что и сама смена: порознь
+        // существовал бы момент, когда слаг уже новый, а старый адрес ведёт в никуда.
+        if (updateData.slug && current.slug && updateData.slug !== current.slug) {
+          await this.slugRedirects.record(
+            {
+              entityType: 'book',
+              language: current.language,
+              oldSlug: current.slug,
+              newSlug: updateData.slug,
+            },
+            tx,
+          );
+          // `LEGACY-488`: после `record` и записи версии — живость слагов считается по новым данным.
+          await this.slugRedirects.propagateBookSlugChange(
+            {
+              bookId: current.bookId,
+              language: current.language,
+              oldSlug: current.slug,
+              newSlug: updateData.slug,
+            },
+            tx,
+          );
+        } else if (updateData.slug && !current.slug) {
+          // Первый слаг версии: старого адреса нет, но остаточный редирект с нового
+          // в других языках снимается так же, как при смене (`LEGACY-437`).
+          await this.slugRedirects.releaseBookSlug(updateData.slug, tx);
         }
 
         return updated;
@@ -1476,24 +1480,14 @@ export class BookVersionService {
         },
       });
 
-      if (removed.slug) {
-        const stillLive = await isBookSlugLive(tx, removed.slug);
-        if (!stillLive) {
-          // Найдено во втором круге ревью и починено здесь же: ответ
-          // `isBookSlugLive` (`src/shared/slug/`, общий с удалением книги) бинарный
-          // и языконезависимый — мёртвый слаг снимает
-          // записи во всех пяти языках, а не только в языке удалённой версии.
-          // Иначе редирект от смены слага СОСЕДНЕЙ версии на этот же слаг
-          // остаётся висеть, хотя цель мертва так же, как и для языка,
-          // который здесь снят.
-          await this.slugRedirects.cleanupDeadRedirects(
-            'book',
-            getSupportedLanguages(),
-            removed.slug,
-            tx,
-          );
-        }
-      }
+      // Живость слага и уборка — последними, под общим замком книжных редиректов
+      // (`cleanupDeadBookSlugs`, решение арбитра `T221 | LEGACY-488`): ответ `isBookSlugLive`
+      // бинарный и языконезависимый — мёртвый слаг снимает записи во всех пяти языках, а не только
+      // в языке удалённой версии, иначе редирект от смены слага СОСЕДНЕЙ версии на этот же слаг
+      // остаётся висеть. Встречная смена слага соседней версии читает держателя под тем же замком
+      // и с удалением сериализуется (`LEGACY-488`, пачка `T221`). Что писать вместо снятых строк
+      // (например, `a→b` в чужих языках, когда соседняя версия ушла с `a`), — правила, пачка `T231`.
+      if (removed.slug) await this.slugRedirects.cleanupDeadBookSlugs([removed.slug], tx);
 
       return removed;
     }, BOOK_VERSION_REMOVE_TX_OPTIONS);

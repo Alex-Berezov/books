@@ -466,8 +466,6 @@ export class RightsBookCreationService {
             ),
           );
         }
-        // Слаг взят — остаточный книжный редирект с него снимается во всех языках (`LEGACY-437`).
-        await this.slugRedirects.releaseBookSlug(dto.slug, tx);
       }
 
       // Create the book, or bind the clearance to the existing one (WP-L.2).
@@ -627,6 +625,11 @@ export class RightsBookCreationService {
           createdBookId: bookId,
         },
       });
+
+      // Слаг взят — остаточный книжный редирект с него снимается во всех языках (`LEGACY-437`).
+      // Последним в транзакции: под ним общий замок книжных редиректов, после которого запирать
+      // можно только строки `SlugRedirect` (решение арбитра `T221 | LEGACY-488`).
+      if (!attachTargetBookId) await this.slugRedirects.releaseBookSlug(dto.slug, tx);
 
       return { book, versions };
       // 🔴 `L-020`. Границы транзакции взяты у общей константы, а не выдуманы здесь:

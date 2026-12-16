@@ -630,11 +630,14 @@ describe('LEGACY-320 — редирект базового слага пишет
    * с `FOR KEY SHARE`, который берёт проверка внешнего ключа, и вставки со ссылкой
    * на книгу или термин ждали бы всю транзакцию PATCH — до правки такого ожидания
    * не было. `FOR NO KEY UPDATE` их пропускает. Транзакция PATCH держится открытой
-   * на записи редиректа, то есть уже после замка строки и до записи слага.
+   * уже после замка строки и до записи слага: у категории — на записи редиректа, у книги —
+   * сразу после замка строки (`lockBookRow`): с `T221` история адресов книги пишется после
+   * `Book.slug`, последней в транзакции (решение арбитра `T221 | LEGACY-488`).
    */
   const insertWhilePatchHoldsRow = async (
     patch: () => Promise<unknown>,
     insert: () => Promise<unknown>,
+    holdAt: 'lockBookRow' | 'recordBaseSlugChange' = 'recordBaseSlugChange',
   ) => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -644,10 +647,25 @@ describe('LEGACY-320 — редирект базового слага пишет
     const inside = new Promise<void>((resolve) => {
       entered = resolve;
     });
-    const spy = jest.spyOn(slugRedirects, 'recordBaseSlugChange').mockImplementation(async () => {
+    const hold = async () => {
       entered();
       await gate;
-    });
+    };
+    const lockable = BookService.prototype as unknown as {
+      lockBookRow: (...args: unknown[]) => Promise<string>;
+    };
+    const lockBookRow = lockable.lockBookRow;
+    const spy =
+      holdAt === 'lockBookRow'
+        ? jest.spyOn(lockable, 'lockBookRow').mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+          ) {
+            const slug = await (lockBookRow.apply(this, args) as Promise<string>);
+            await hold();
+            return slug;
+          })
+        : jest.spyOn(slugRedirects, 'recordBaseSlugChange').mockImplementation(hold);
 
     const patching = patch().then(
       () => null,
@@ -687,6 +705,7 @@ describe('LEGACY-320 — редирект базового слага пишет
             isFree: true,
           },
         }),
+      'lockBookRow',
     );
   }, 120_000);
 
