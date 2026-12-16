@@ -56,9 +56,13 @@ describe('slug length limit (LEGACY-437)', () => {
    * и требуют решения (новый писатель слага зовёт предел; не писатель прописывается сюда с причиной).
    * Вызов в комментарии вызовом не считается.
    *
-   * ⚠️ Слаг автора предела на записи не имеет вовсе (ни `@MaxLength`, ни вызова) — остаток `LEGACY-437`.
+   * Слаг автора: DTO перевода общий с правкой и длину не проверяет, предел — вызовами в `author.service.ts` (`T220`).
    */
   const WRITERS: Record<string, { calls: number; why: string }> = {
+    'modules/author/author.service.ts': {
+      calls: 2,
+      why: '`create` (новый слаг перевода) и `update` (слаг перевода, изменённый против сохранённого)',
+    },
     'modules/book-version/book-version.service.ts': {
       calls: 1,
       why: '`update`: слаг версии; Create-DTO держит `@MaxLength`, Update-DTO длину не проверяет',

@@ -75,7 +75,10 @@ import {
   lockBookSlugs,
   type VersionSlugOwner,
 } from '../../shared/slug/book-slug-conflict';
-import { assertChangedSlugLength, suggestedSlugCandidate } from '../../shared/validators/slug';
+import {
+  assertChangedSlugLength,
+  findFreeSlugSuggestionOneByOne,
+} from '../../shared/validators/slug';
 
 /**
  * `remove()` каскадом сносит все версии книги вместе с их главами и
@@ -1806,22 +1809,16 @@ export class BookService {
     language?: Language,
     exclude: VersionSlugOwner = {},
   ): Promise<string> {
-    let suffix = 2;
-    let candidateSlug = suggestedSlugCandidate(baseSlug, suffix);
     // The own book is resolved once, not per candidate.
     const owner = language ? await this.resolveVersionSlugOwner(exclude) : {};
-    const isTaken = (candidate: string) =>
-      language
-        ? findVersionSlugConflict(this.prisma, candidate, language, owner)
-        : this.checkSlugExists(candidate, exclude.bookId);
+    const isTaken = async (candidate: string): Promise<boolean> =>
+      Boolean(
+        language
+          ? await findVersionSlugConflict(this.prisma, candidate, language, owner)
+          : await this.checkSlugExists(candidate, exclude.bookId),
+      );
 
-    // Find first available suffix
-    while (await isTaken(candidateSlug)) {
-      suffix++;
-      candidateSlug = suggestedSlugCandidate(baseSlug, suffix);
-    }
-
-    return candidateSlug;
+    return findFreeSlugSuggestionOneByOne(baseSlug, isTaken);
   }
 
   /**

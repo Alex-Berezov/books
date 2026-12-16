@@ -10,6 +10,11 @@ import { getSupportedLanguages } from '../../shared/language/language.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateBookVersionDto } from './dto/create-book-version.dto';
 import { UpdateBookVersionDto } from './dto/update-book-version.dto';
+import {
+  VERSION_AUTHOR_EMPTY_MESSAGE,
+  VERSION_TITLE_MIN_LENGTH,
+  VERSION_TITLE_TOO_SHORT_MESSAGE,
+} from '../../shared/constants/validation';
 import { BookRightsDashboardDto } from './dto/rights-dashboard.dto';
 import { PublicationGateService } from './publication-gate.service';
 import { AUTO_TEXT_MARKS_SELECT, unreadAutoTextKinds } from './auto-text-marks';
@@ -62,7 +67,7 @@ import {
   unfinishedRunLanguages,
 } from './book-language-lock';
 import { isBookSlugLive } from '../../shared/slug/book-slug-liveness';
-import { assertChangedSlugLength } from '../../shared/validators/slug';
+import { assertChangedSlugFormat, assertChangedSlugLength } from '../../shared/validators/slug';
 import {
   BOOK_SLUG_TAKEN_BY_OTHER_BOOK_MESSAGE,
   findVersionSlugConflict,
@@ -1093,6 +1098,28 @@ export class BookVersionService {
   }
 
   /**
+   * Автор и название в правке (`T220`) — только у изменённого значения: края обрезаются, пустой автор
+   * и название короче предела — 400. Хранимое значение, отправленное формой назад как есть, не трогается и
+   * не отказ (так же, как слаг), — `namesChanged` не видит ложной смены. Обрезка как у `POST` (`@Trim()`):
+   * автор с краевыми пробелами иначе не находил бы `resolveAuthorIdByName` и терял привязку.
+   */
+  private normalizeChangedNames(
+    dto: Pick<UpdateBookVersionDto, 'author' | 'title'>,
+    current: { author: string; title: string },
+  ): void {
+    if (dto.author !== undefined && dto.author !== current.author) {
+      dto.author = dto.author.trim();
+      if (dto.author === '') throw new BadRequestException(VERSION_AUTHOR_EMPTY_MESSAGE);
+    }
+    if (dto.title !== undefined && dto.title !== current.title) {
+      dto.title = dto.title.trim();
+      if (dto.title.length < VERSION_TITLE_MIN_LENGTH) {
+        throw new BadRequestException(VERSION_TITLE_TOO_SHORT_MESSAGE);
+      }
+    }
+  }
+
+  /**
    * Какие поля содержимого правка **стирает** — то есть заменяет непустое значение пустым.
    *
    * Именно стирание, а не наполненность вообще: версии с пустым описанием в базе есть (блокер
@@ -1194,6 +1221,9 @@ export class BookVersionService {
         // Предел длины — только у изменённого слага: DTO текущего слага не знает (`LEGACY-437`).
         // До любой записи (`Seo`), чтобы отказ не делал работы под замком.
         assertChangedSlugLength(dto.slug, current.slug);
+        // Формат — тоже только у изменённого слага (`T220`): неизменный слаг старой записи не отказ.
+        assertChangedSlugFormat(dto.slug, current.slug);
+        this.normalizeChangedNames(dto, current);
 
         // Стереть описание или обложку можно только у черновика: то, что уже видел читатель,
         // не должно опустеть. Гейт стоит на входе в публикацию и правку не смотрит вовсе.

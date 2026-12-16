@@ -36,3 +36,57 @@ export function suggestedSlugCandidate(base: string, n: number): string {
   const suffix = `-${n}`;
   return `${base.slice(0, SLUG_MAX_LENGTH - suffix.length).replace(/-+$/, '')}${suffix}`;
 }
+
+/**
+ * Формат у **изменённого** слага при правке (`LEGACY-437`, `T220`). Как и длина, в Update-DTO он стоять не может:
+ * неизменный слаг старой записи, не подходящий под `SLUG_PATTERN`, при отправке формой «как есть» не должен
+ * давать 400. `null` и отсутствующее поле — не смена; пустая строка — смена и отказ.
+ */
+export function assertChangedSlugFormat(
+  next: string | null | undefined,
+  current: string | null,
+): void {
+  if (next !== undefined && next !== null && next !== current && !SLUG_REGEX.test(next)) {
+    throw new BadRequestException(SLUG_REGEX_README);
+  }
+}
+
+/** Сколько кандидатов `<slug>-N` проверяет один запрос подсказки (`LEGACY-370`). */
+export const SLUG_SUGGESTION_BATCH = 20;
+
+/**
+ * Первый свободный слаг подсказки: `<base>-2`, `<base>-3`, … — одна функция на пять писателей (`T220`).
+ * `takenAmong` получает пачку кандидатов и возвращает занятые из неё; писатель, проверяющий по одному
+ * кандидату, передаёт `batchSize: 1`. `includeBase` — сначала сам `baseSlug` (категории и теги отдают его,
+ * если он свободен).
+ */
+export async function findFreeSlugSuggestion(
+  baseSlug: string,
+  takenAmong: (candidates: string[]) => Promise<ReadonlySet<string>>,
+  options: { batchSize?: number; includeBase?: boolean } = {},
+): Promise<string> {
+  const batchSize = options.batchSize ?? SLUG_SUGGESTION_BATCH;
+  let next = options.includeBase ? 1 : 2;
+  for (;;) {
+    const candidates = Array.from({ length: batchSize }, (_, i) =>
+      next + i === 1 ? baseSlug : suggestedSlugCandidate(baseSlug, next + i),
+    );
+    const taken = await takenAmong(candidates);
+    const free = candidates.find((candidate) => !taken.has(candidate));
+    if (free !== undefined) return free;
+    next += batchSize;
+  }
+}
+
+/** `findFreeSlugSuggestion` для проверки «занят ли слаг» по одному кандидату. */
+export function findFreeSlugSuggestionOneByOne(
+  baseSlug: string,
+  isTaken: (candidate: string) => Promise<boolean>,
+  options: { includeBase?: boolean } = {},
+): Promise<string> {
+  return findFreeSlugSuggestion(
+    baseSlug,
+    async ([candidate]) => ((await isTaken(candidate)) ? new Set([candidate]) : new Set<string>()),
+    { batchSize: 1, includeBase: options.includeBase },
+  );
+}

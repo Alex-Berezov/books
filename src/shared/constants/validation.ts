@@ -22,5 +22,8 @@ export const USER_NICKNAME_MAX_LENGTH = 30;
 // конвейер перевода, где DTO не работает (`F05-6`, этап `metadata`).
 export const VERSION_TITLE_MIN_LENGTH = 2;
 export const VERSION_AUTHOR_MAX_LENGTH = 500;
+// `T220`: пустой автор и название короче предела без краевых пробелов. На правке — только у изменённого значения.
+export const VERSION_AUTHOR_EMPTY_MESSAGE = 'Author must not be empty';
+export const VERSION_TITLE_TOO_SHORT_MESSAGE = `Title must be at least ${VERSION_TITLE_MIN_LENGTH} characters long without edge spaces`;
 // Строка поиска: дольше её не набирают, а `ILIKE '%…%'` по длинной строке — лишняя работа базы.
 export const SEARCH_QUERY_MAX_LENGTH = 200;

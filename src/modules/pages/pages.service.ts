@@ -21,7 +21,10 @@ import {
   violationModelName,
 } from '../../shared/prisma/prisma-error.util';
 import { deleteSeoIfUnreferenced, seoOwnersCount } from '../../shared/seo/seo-orphan.util';
-import { assertChangedSlugLength, suggestedSlugCandidate } from '../../shared/validators/slug';
+import {
+  assertChangedSlugLength,
+  findFreeSlugSuggestionOneByOne,
+} from '../../shared/validators/slug';
 import { escapeLikeWildcards } from '../../shared/prisma/escape-like';
 
 /**
@@ -591,16 +594,9 @@ export class PagesService {
    * @returns A unique slug with numeric suffix (e.g., "about-us-2")
    */
   async generateUniqueSuggestedSlug(baseSlug: string, language: Language): Promise<string> {
-    let suffix = 2;
-    let candidateSlug = suggestedSlugCandidate(baseSlug, suffix);
-
-    // Find first available suffix
-    while (await this.checkSlugExists(candidateSlug, language)) {
-      suffix++;
-      candidateSlug = suggestedSlugCandidate(baseSlug, suffix);
-    }
-
-    return candidateSlug;
+    return findFreeSlugSuggestionOneByOne(baseSlug, async (candidate) =>
+      Boolean(await this.checkSlugExists(candidate, language)),
+    );
   }
 
   async findByGroupId(translationGroupId: string) {

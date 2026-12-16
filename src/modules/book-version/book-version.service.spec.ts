@@ -1,4 +1,8 @@
-import { SLUG_MAX_LENGTH_MESSAGE } from '../../shared/validators/slug';
+import { SLUG_MAX_LENGTH_MESSAGE, SLUG_REGEX_README } from '../../shared/validators/slug';
+import {
+  VERSION_AUTHOR_EMPTY_MESSAGE,
+  VERSION_TITLE_TOO_SHORT_MESSAGE,
+} from '../../shared/constants/validation';
 import { BookVersionService } from './book-version.service';
 import { PublicationGateService } from './publication-gate.service';
 import { RightsContentHashService } from '../rights-intake/rights-content-hash.service';
@@ -2628,6 +2632,66 @@ describe('BookVersionService', () => {
       // Отказ до любой записи: `Seo` под замком не пишется.
       expect(prisma.seo.create).not.toHaveBeenCalled();
       expect(prisma.seo.update).not.toHaveBeenCalled();
+    });
+
+    it('update: the kept slug of any format passes, a changed one off the format is refused (T220)', async () => {
+      arrangeCurrentWithBook('Old_Slug');
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+
+      await service.update('v1', { slug: 'Old_Slug', title: 'T2' });
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
+
+      await expect(
+        service.update('v1', { slug: 'New Slug', seoMetaTitle: 'Meta' }),
+      ).rejects.toThrow(SLUG_REGEX_README);
+      await expect(service.update('v1', { slug: '', seoMetaTitle: 'Meta' })).rejects.toThrow(
+        SLUG_REGEX_README,
+      );
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
+      expect(prisma.seo.create).not.toHaveBeenCalled();
+      expect(prisma.seo.update).not.toHaveBeenCalled();
+    });
+
+    it('update: an empty author or a blank title is refused only when changed (T220)', async () => {
+      (prisma.bookVersion.findUnique as jest.Mock).mockResolvedValue({
+        id: 'v1',
+        bookId: 'b1',
+        seoId: null,
+        status: 'draft',
+        description: 'D',
+        coverImageUrl: 'https://cdn.example.com/cover.jpg',
+        language: Language.en,
+        author: '',
+        title: '  ',
+        slug: 'hamlet',
+      } as unknown as BookVersion);
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+
+      // Хранимые значения, отправленные назад как есть, — не отказ.
+      await service.update('v1', { author: '', title: '  ' });
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
+
+      await expect(service.update('v1', { author: '   ' })).rejects.toThrow(
+        VERSION_AUTHOR_EMPTY_MESSAGE,
+      );
+      await expect(service.update('v1', { title: ' a ' })).rejects.toThrow(
+        VERSION_TITLE_TOO_SHORT_MESSAGE,
+      );
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
+
+      // Граница: ровно два символа без краевых пробелов проходят; изменённое значение пишется обрезанным,
+      // как в `POST` — автор с краевыми пробелами иначе терял бы привязку.
+      await service.update('v1', { title: ' ab ', author: ' J.K. Rowling ' });
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(2);
+      expect((prisma.bookVersion.update as jest.Mock).mock.calls[1][0].data).toMatchObject({
+        title: 'ab',
+        author: 'J.K. Rowling',
+      });
+      // Хранимое значение не обрезается: `'  '` ушло в запись как есть.
+      expect((prisma.bookVersion.update as jest.Mock).mock.calls[0][0].data).toMatchObject({
+        title: '  ',
+        author: '',
+      });
     });
 
     it('update: a changed slug is propagated to other languages after the version is written (LEGACY-488)', async () => {

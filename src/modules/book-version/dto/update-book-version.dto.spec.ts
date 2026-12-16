@@ -51,16 +51,17 @@ describe('UpdateBookVersionDto: форма элементов symbols/characters
   });
 });
 
-describe('UpdateBookVersionDto: формат слага (LEGACY-437)', () => {
+describe('UpdateBookVersionDto: формат слага (LEGACY-437, T220)', () => {
   it('принимает слаг по SLUG_PATTERN и правку без слага', () => {
     expect(dtoFieldErrors(UpdateBookVersionDto, { slug: 'harry-potter-2' })).toEqual([]);
     expect(dtoFieldErrors(UpdateBookVersionDto, { title: 'Harry Potter' })).toEqual([]);
   });
 
-  it('отбивает слаг не по формату; длину не проверяет', () => {
+  it('формат и длину не проверяет: предел и формат — у изменённого слага в сервисе', () => {
     for (const slug of ['Harry-Potter', 'harry potter', 'harry-', 'harry_potter', 'гарри', '']) {
-      expect(dtoFieldErrors(UpdateBookVersionDto, { slug })).toContain('slug');
+      expect(dtoFieldErrors(UpdateBookVersionDto, { slug })).toEqual([]);
     }
+    expect(dtoFieldErrors(UpdateBookVersionDto, { slug: 42 })).toContain('slug');
     // С `T109` (решение арбитра 07.10.2026, A) предел 100 — в сервисе и только у изменённого слага:
     // DTO текущего слага не знает, а неизменный слаг старой версии длиннее 100 — не отказ.
     expect(dtoFieldErrors(UpdateBookVersionDto, { slug: 'a'.repeat(101) })).toEqual([]);
@@ -68,6 +69,14 @@ describe('UpdateBookVersionDto: формат слага (LEGACY-437)', () => {
     // `null` записал бы NULL в колонку слага без редиректа (`LEGACY-437`, класс `LEGACY-062`).
     expect(dtoFieldErrors(UpdateBookVersionDto, { slug: null })).toContain('slug');
     expect(dtoFieldErrors(UpdateBookVersionDto, {})).toEqual([]);
+  });
+});
+
+describe('UpdateBookVersionDto: пустые название и автор (LEGACY-437, T220)', () => {
+  it('пустоту не проверяет: хранимое значение, отправленное назад, не отказ — изменённое отбивает сервис', () => {
+    expect(dtoFieldErrors(UpdateBookVersionDto, { author: '' })).toEqual([]);
+    expect(dtoFieldErrors(UpdateBookVersionDto, { author: '   ' })).toEqual([]);
+    expect(dtoFieldErrors(UpdateBookVersionDto, { title: 'A' })).toEqual([]);
   });
 });
 

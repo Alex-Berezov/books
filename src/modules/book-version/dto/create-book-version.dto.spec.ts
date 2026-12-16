@@ -97,6 +97,26 @@ describe('CreateBookVersionDto: форма элементов symbols/characters
   });
 });
 
+describe('CreateBookVersionDto: пустые название и автор (T220)', () => {
+  it('отбивает пустого автора и название из пробелов', () => {
+    for (const author of ['', '   ']) {
+      expect(dtoFieldErrors(CreateBookVersionDto, versionPayload({ author }))).toContain('author');
+    }
+    for (const title of ['   ', ' a ']) {
+      expect(dtoFieldErrors(CreateBookVersionDto, versionPayload({ title }))).toContain('title');
+    }
+  });
+
+  it('принимает автора и название с пробелами по краям, если внутри есть текст', () => {
+    expect(
+      dtoFieldErrors(
+        CreateBookVersionDto,
+        versionPayload({ title: ' Hamlet ', author: ' W. S. ' }),
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('CreateBookVersionDto: формат слага (LEGACY-437)', () => {
   it('принимает слаг по SLUG_PATTERN и создание без слага', () => {
     expect(

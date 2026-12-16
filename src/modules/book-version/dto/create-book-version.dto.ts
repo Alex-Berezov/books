@@ -29,10 +29,13 @@ import {
 import { FaqItemDto } from '../../../shared/dto/faq-item.dto';
 import {
   SHORT_TEXT_MAX_LENGTH,
+  VERSION_AUTHOR_EMPTY_MESSAGE,
   VERSION_AUTHOR_MAX_LENGTH,
   VERSION_TITLE_MIN_LENGTH,
+  VERSION_TITLE_TOO_SHORT_MESSAGE,
 } from '../../../shared/constants/validation';
 import { RICH_HTML_MAX_LENGTH, RichHtml } from '../../../shared/validators/rich-html.decorator';
+import { Trim } from '../../../shared/validators/trim.decorator';
 import {
   SLUG_MAX_LENGTH,
   SLUG_MAX_LENGTH_MESSAGE,
@@ -64,12 +67,17 @@ export class CreateBookVersionDto {
   slug?: string;
 
   @ApiProperty({ description: 'Заголовок', example: "Harry Potter and the Philosopher's Stone" })
+  // `T220`: края обрезаются до проверки — название из пробелов не проходит `@MinLength`.
+  @Trim()
   @IsString()
-  @MinLength(VERSION_TITLE_MIN_LENGTH)
+  @MinLength(VERSION_TITLE_MIN_LENGTH, { message: VERSION_TITLE_TOO_SHORT_MESSAGE })
   title!: string;
 
   @ApiProperty({ description: 'Автор', example: 'J.K. Rowling' })
+  // `T220`: пустой автор давал версию без привязки к автору — 400.
+  @Trim()
   @IsString()
+  @MinLength(1, { message: VERSION_AUTHOR_EMPTY_MESSAGE })
   @MaxLength(VERSION_AUTHOR_MAX_LENGTH, {
     message: `Author must be at most ${VERSION_AUTHOR_MAX_LENGTH} characters long`,
   })

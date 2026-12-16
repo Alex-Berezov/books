@@ -41,7 +41,10 @@ import {
   seoInputHasData,
   mirrorTranslationMetaToSeo,
 } from '../../shared/seo/translation-meta-seo.util';
-import { assertChangedSlugLength, suggestedSlugCandidate } from '../../shared/validators/slug';
+import {
+  assertChangedSlugLength,
+  findFreeSlugSuggestionOneByOne,
+} from '../../shared/validators/slug';
 import { escapeLikeWildcards } from '../../shared/prisma/escape-like';
 
 /**
@@ -865,16 +868,10 @@ export class TagsService {
   }
 
   async generateUniqueSuggestedSlug(baseSlug: string): Promise<string> {
-    let counter = 1;
-    let candidate = baseSlug;
-
-    let exists = await this.prisma.tag.findFirst({ where: { slug: candidate } });
-    while (exists) {
-      counter++;
-      candidate = suggestedSlugCandidate(baseSlug, counter);
-      exists = await this.prisma.tag.findFirst({ where: { slug: candidate } });
-    }
-
-    return candidate;
+    return findFreeSlugSuggestionOneByOne(
+      baseSlug,
+      async (candidate) => !!(await this.prisma.tag.findFirst({ where: { slug: candidate } })),
+      { includeBase: true },
+    );
   }
 }

@@ -1,6 +1,7 @@
 import { AuthorService } from './author.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SlugRedirectService } from '../slug-redirect/slug-redirect.service';
+import { SLUG_MAX_LENGTH_MESSAGE } from '../../shared/validators/slug';
 import { AdminAuditService } from '../../shared/admin-audit/admin-audit.service';
 import {
   BadRequestException,
@@ -271,6 +272,21 @@ describe('AuthorService', () => {
       expect(result).toBeDefined();
     });
 
+    it('слаг перевода длиннее предела — 400 без записи (LEGACY-437, T220)', async () => {
+      const dto = {
+        translations: [{ language: Language.en, name: 'Oscar Wilde', slug: 'a'.repeat(101) }],
+      };
+
+      await expect(service.create(dto)).rejects.toThrow(SLUG_MAX_LENGTH_MESSAGE);
+      expect(prisma.author.create).not.toHaveBeenCalled();
+
+      prisma.authorTranslation.findFirst.mockResolvedValue(null);
+      prisma.author.create.mockResolvedValue({ id: 'auth1', translations: [] });
+      dto.translations[0].slug = 'a'.repeat(100);
+      await service.create(dto);
+      expect(prisma.author.create).toHaveBeenCalledTimes(1);
+    });
+
     it('throws BadRequestException if translation slug exists', async () => {
       prisma.authorTranslation.findFirst.mockResolvedValue({ id: 'trans1', slug: 'oscar-wilde' });
 
@@ -454,6 +470,30 @@ describe('AuthorService', () => {
       expect(order.slice(0, 2)).toEqual(['lock', 'author.update']);
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.$transaction.mock.calls[0][1]).toEqual({ timeout: 30_000, maxWait: 10_000 });
+    });
+
+    it('правка: изменённый слаг длиннее предела — 400 без записи переводов, неизменный длинный слаг проходит (LEGACY-437, T220)', async () => {
+      const longSlug = 'a'.repeat(101);
+      prisma.author.findUnique.mockResolvedValue({ id: 'auth1', translations: [] });
+      prisma.authorTranslation.findMany.mockResolvedValue([
+        { language: Language.en, slug: longSlug, seoId: null, photoUrl: null, seo: null },
+      ]);
+      prisma.authorTranslation.findFirst.mockResolvedValue(null);
+      prisma.$queryRaw.mockResolvedValue([{ id: 'auth1' }]);
+
+      await expect(
+        service.update('auth1', {
+          translations: [{ language: Language.en, name: 'N', slug: 'b'.repeat(101) }],
+        }),
+      ).rejects.toThrow(SLUG_MAX_LENGTH_MESSAGE);
+      expect(prisma.authorTranslation.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.authorTranslation.create).not.toHaveBeenCalled();
+      expect(slugRedirects.record).not.toHaveBeenCalled();
+
+      await service.update('auth1', {
+        translations: [{ language: Language.en, name: 'N', slug: longSlug }],
+      });
+      expect(prisma.authorTranslation.create).toHaveBeenCalledTimes(1);
     });
 
     it('автор удалён в окне до замка — 404 без записи и без редиректа', async () => {

@@ -385,6 +385,7 @@ export class CheckBookSlugResponseDto {
 
 - Каждое поле — валидация (`class-validator`) + Swagger (`@ApiProperty`)
 - Slug-поля — через `SLUG_PATTERN`/`SLUG_REGEX`
+  - Исключение — `UpdateBookVersionDto` (единственный пока; остальные Update-DTO и общий DTO перевода автора держат `@Matches` — хвост `LEGACY-437`), где хранимый слаг может быть старше правила: формат и длину у **изменённого** слага проверяет сервис (`assertChangedSlugFormat`, `assertChangedSlugLength` в `shared/validators/slug.ts`; `UpdateBookVersionDto.slug`, `T220`). `@Matches` туда не возвращать: старый слаг не по формату запер бы правку любого поля.
 - ID-поля — `@IsUUID()`
 - Enum-поля — `@IsEnum(EnumType)` или `@IsIn(Object.values(Enum))`
 - Вложенные DTO — `@ValidateNested()` + `@Type(() => NestedDto)`

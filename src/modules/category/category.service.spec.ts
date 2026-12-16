@@ -3327,4 +3327,18 @@ describe('CategoryService', () => {
       });
     });
   });
+
+  describe('generateUniqueSuggestedSlug (T220: общая функция подсказки)', () => {
+    it('свободный базовый слаг отдаёт как есть, занятый — первым свободным суффиксом', async () => {
+      const taken = new Set(['fiction', 'fiction-2']);
+      prisma.category.findFirst.mockImplementation(({ where }: { where: { slug: string } }) =>
+        Promise.resolve(taken.has(where.slug) ? { id: 'c1' } : null),
+      );
+
+      expect(await service.generateUniqueSuggestedSlug('poetry')).toBe('poetry');
+      expect(await service.generateUniqueSuggestedSlug('fiction')).toBe('fiction-3');
+      expect(prisma.category.findFirst).toHaveBeenCalledWith({ where: { slug: 'fiction' } });
+      expect(prisma.category.findFirst).toHaveBeenCalledTimes(4);
+    });
+  });
 });

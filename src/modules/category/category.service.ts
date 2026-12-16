@@ -38,7 +38,10 @@ import {
   seoInputHasData,
   mirrorTranslationMetaToSeo,
 } from '../../shared/seo/translation-meta-seo.util';
-import { assertChangedSlugLength, suggestedSlugCandidate } from '../../shared/validators/slug';
+import {
+  assertChangedSlugLength,
+  findFreeSlugSuggestionOneByOne,
+} from '../../shared/validators/slug';
 
 export type CategoryTreeNode = {
   id: string;
@@ -1660,18 +1663,10 @@ export class CategoryService {
   }
 
   async generateUniqueSuggestedSlug(baseSlug: string): Promise<string> {
-    let counter = 1;
-    let candidate = baseSlug;
-
-    // Check if base slug exists
-    let exists = await this.prisma.category.findFirst({ where: { slug: candidate } });
-
-    while (exists) {
-      counter++;
-      candidate = suggestedSlugCandidate(baseSlug, counter);
-      exists = await this.prisma.category.findFirst({ where: { slug: candidate } });
-    }
-
-    return candidate;
+    return findFreeSlugSuggestionOneByOne(
+      baseSlug,
+      async (candidate) => !!(await this.prisma.category.findFirst({ where: { slug: candidate } })),
+      { includeBase: true },
+    );
   }
 }

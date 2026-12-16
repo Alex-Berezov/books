@@ -1078,4 +1078,20 @@ describe('PagesService (unit)', () => {
       expect(tx.seo.deleteMany).toHaveBeenCalledWith({ where: { id: 7 } });
     });
   });
+
+  describe('generateUniqueSuggestedSlug (T220: общая функция подсказки)', () => {
+    it('начинает с суффикса -2 и проверяет занятость в языке страницы', async () => {
+      prisma.page.findFirst.mockImplementation(({ where }: { where: { slug: string } }) =>
+        Promise.resolve(where.slug === 'about-2' ? { id: 'p1' } : null),
+      );
+
+      expect(await service.generateUniqueSuggestedSlug('about', Language.fr)).toBe('about-3');
+      expect(prisma.page.findFirst).toHaveBeenCalledTimes(2);
+      for (const [args] of prisma.page.findFirst.mock.calls as Array<
+        [{ where: { language: Language } }]
+      >) {
+        expect(args.where.language).toBe(Language.fr);
+      }
+    });
+  });
 });

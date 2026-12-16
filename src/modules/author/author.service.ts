@@ -42,7 +42,7 @@ import {
   sortLetters,
 } from './author-index.util';
 import { deleteSeoIfUnreferenced } from '../../shared/seo/seo-orphan.util';
-import { suggestedSlugCandidate } from '../../shared/validators/slug';
+import { assertChangedSlugLength, findFreeSlugSuggestion } from '../../shared/validators/slug';
 import { escapeLikeWildcards } from '../../shared/prisma/escape-like';
 import { pickSlugOwner } from '../../shared/slug/book-slug-owner';
 import { seoDtoToData } from '../seo/utils/seo-dto-to-data.util';
@@ -176,9 +176,6 @@ const PUBLISHED_BOOKS_JOIN = Prisma.sql`
 export function authorSlugKey(authorId: string, language: Language): string {
   return `${authorId}:${language}`;
 }
-
-/** Сколько кандидатов `<slug>-N` проверяет один запрос подсказки (LEGACY-370). */
-const SLUG_SUGGESTION_BATCH = 20;
 
 /**
  * Предохранитель выборки книг автора для «Вводных для промпта» и для счёта оценок шапки:
@@ -734,6 +731,8 @@ export class AuthorService {
 
     // Check slug uniqueness in translations table for all translations
     for (const t of dto.translations) {
+      // Предел длины: DTO перевода общий с правкой и длину не проверяет (`LEGACY-437`, `T220`).
+      assertChangedSlugLength(t.slug, null);
       const existingTrans = await this.prisma.authorTranslation.findFirst({
         where: { language: t.language, slug: t.slug },
       });
@@ -866,6 +865,12 @@ export class AuthorService {
             include: { seo: true },
           });
           const oldByLanguage = new Map(oldTranslations.map((t) => [t.language, t]));
+          // Предел длины — только у изменённого слага (`LEGACY-437`, `T220`): неизменный слаг старого перевода
+          // длиннее предела не отказ. Сравнение с запертыми под замком автора слагами; отказ откатывает транзакцию
+          // до любой записи переводов и редиректов.
+          for (const t of dto.translations) {
+            assertChangedSlugLength(t.slug, oldByLanguage.get(t.language)?.slug ?? null);
+          }
           const seoIdsToDelete = oldTranslations
             .map((t) => t.seoId)
             .filter((sid): sid is number => sid !== null);
@@ -1068,21 +1073,14 @@ export class AuthorService {
     language: Language,
     excludeId?: string,
   ): Promise<string> {
-    for (let start = 2; ; start += SLUG_SUGGESTION_BATCH) {
-      const candidates = Array.from({ length: SLUG_SUGGESTION_BATCH }, (_, i) =>
-        suggestedSlugCandidate(baseSlug, start + i),
-      );
+    return findFreeSlugSuggestion(baseSlug, async (candidates) => {
       const taken = await this.prisma.authorTranslation.findMany({
         where: this.buildTakenSlugWhere({ in: candidates }, language, excludeId),
         select: { slug: true },
-        take: SLUG_SUGGESTION_BATCH,
+        take: candidates.length,
       });
-      const takenSlugs = new Set(taken.map((row) => row.slug));
-      const free = candidates.find((candidate) => !takenSlugs.has(candidate));
-      if (free) {
-        return free;
-      }
-    }
+      return new Set(taken.map((row) => row.slug));
+    });
   }
 
   async getPublicBySlug(slug: string, language: Language) {
