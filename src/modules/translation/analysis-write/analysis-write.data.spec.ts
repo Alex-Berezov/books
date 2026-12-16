@@ -261,6 +261,36 @@ describe('the result of a regeneration in the data of the run (F07-1b, /fix 1 bl
     expect(withRegenTaken(before, 0, 'x')).toBe(before);
   });
 
+  it('themes taken into the analysis drop the links to a theme the regeneration removed (T219, LEGACY-514)', () => {
+    const themes = item({
+      target: 'themes',
+      step: 3,
+      outcome: 'written',
+      pendingDropped: [],
+      pendingLinks: { characters: { anna: ['home'] }, keyQuotes: {} },
+    });
+    const before = {
+      ...data([themes]),
+      merged: { themes: [{ key: 'gone' }, { key: 'loss' }] as never },
+      themeLinks: {
+        characters: { anna: ['gone', 'loss', 'unseen'], boris: ['gone'] },
+        keyQuotes: { q: ['gone'] },
+      },
+    };
+    const taken = withRegenTaken(before, 0, [{ key: 'loss' }, { key: 'home' }]);
+    expect(taken.themeLinks).toEqual({
+      characters: { anna: ['loss', 'unseen', 'home'], boris: [] },
+      keyQuotes: { q: [] },
+    });
+    // Блок не тем: связи хода как есть.
+    const other = withRegenTaken(
+      { ...before, items: [{ ...before.items[0], target: 'characters', pendingLinks: null }] },
+      0,
+      [{ key: 'x' }],
+    );
+    expect(other.themeLinks).toEqual(before.themeLinks);
+  });
+
   it('the block before the regeneration and the pending dropped quotations survive the round trip through the stored data', () => {
     const drop = {
       step: 1 as const,

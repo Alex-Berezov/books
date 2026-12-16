@@ -1782,3 +1782,100 @@ describe('SEO after Accept (F09-5)', () => {
     );
   });
 });
+
+describe('LEGACY-514: the run does not close its own proposal (T219)', () => {
+  const SRC = (n: number) => ({ title: `Source ${n}`, url: `https://s.example/${n}` });
+
+  it('Accept of a step 5 block with new sources while the run does not own them: the sources proposal is not 409', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, context: 'Old.', sources: [SRC(0)] };
+    const data = runData([
+      item('context', {
+        step: 5,
+        hash: blockPrint('Old.'),
+        value: 'New.',
+        pendingDropped: [],
+        pendingSources: [SRC(1)],
+      }),
+      item('sources', { step: 5, hash: blockPrint([SRC(0)]), value: [SRC(0), SRC(3)] }),
+    ]);
+    const h = harness(data, stored);
+    await h.fields.accept(ROW, 0);
+    expect(h.db.stored.sources).toEqual([SRC(0), SRC(1)]);
+    expect(h.run().items[1].hash).toBe(blockPrint([SRC(0), SRC(1)]));
+    expect(h.run().written.sources).toBeUndefined();
+    await h.fields.accept(ROW, 1);
+    expect(h.run().items[1].outcome).toBe('accepted');
+    // Импорт заменяет блок целиком: источник, дописанный самим ходом, не стёрт (code-review, круг 1).
+    expect(h.db.stored.sources).toEqual([SRC(0), SRC(3), SRC(1)]);
+  });
+
+  it('a sources proposal waiting under a regeneration: the previous proposal moves to the written block with the added source', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, context: 'Old.', sources: [SRC(0)] };
+    const previous = item('sources', {
+      step: 5,
+      hash: blockPrint([SRC(0)]),
+      value: [SRC(0), SRC(3)],
+    });
+    const data = runData([
+      item('context', {
+        step: 5,
+        hash: blockPrint('Old.'),
+        value: 'New.',
+        pendingDropped: [],
+        pendingSources: [SRC(1)],
+      }),
+      item('sources', {
+        step: 5,
+        outcome: 'waiting',
+        value: [SRC(0), SRC(4)],
+        regen: { operationId: 'op2', remark: null, pending: null, previous },
+      }),
+    ]);
+    const h = harness(data, stored);
+    await h.fields.accept(ROW, 0);
+    expect(h.run().items[1].regen?.previous).toMatchObject({
+      hash: blockPrint([SRC(0), SRC(1)]),
+      value: [SRC(0), SRC(3), SRC(1)],
+    });
+  });
+
+  it('the editor changed the sources himself: their proposal stays stale and Accept answers 409', async () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, context: 'Old.', sources: [SRC(0)] };
+    const data = runData([
+      item('context', {
+        step: 5,
+        hash: blockPrint('Old.'),
+        value: 'New.',
+        pendingDropped: [],
+        pendingSources: [SRC(1)],
+      }),
+      item('sources', { step: 5, hash: blockPrint([SRC(7)]), value: [SRC(7), SRC(3)] }),
+    ]);
+    const h = harness(data, stored);
+    await h.fields.accept(ROW, 0);
+    expect(h.db.stored.sources).toEqual([SRC(0), SRC(1)]);
+    expect(h.run().items[1]).toMatchObject({ hash: blockPrint([SRC(7)]), value: [SRC(7), SRC(3)] });
+    expect((await h.codeOf(h.fields.accept(ROW, 1))).code).toBe('ANALYSIS_BLOCK_CHANGED');
+  });
+
+  it('a stale themes proposal (its print is not the stored themes) does not take links off the site on Accept of characters', async () => {
+    const site = {
+      ...EMPTY_BOOK_ANALYSIS,
+      themes: [theme('guilt'), theme('home')],
+      characters: [{ ...ANNA, description: 'live', themeKeys: ['guilt', 'home'] }],
+    } as StoredBookAnalysis;
+    const text = item('characters', { hash: blockPrint(site.characters), value: [ANNA] });
+    const stale = item('themes', {
+      step: 3,
+      hash: blockPrint([theme('other')]),
+      value: [theme('home'), theme('loss')],
+    });
+    const h = harness(runData([text, stale], { characters: {}, keyQuotes: {} }), site);
+    h.db.published = true;
+    await h.fields.accept(ROW, 0, {
+      expectedPrint: proposalPrint(h.run().items[0]),
+      readerId: 'u1',
+    });
+    expect(h.db.stored.characters).toEqual([{ ...ANNA, themeKeys: ['guilt', 'home'] }]);
+  });
+});

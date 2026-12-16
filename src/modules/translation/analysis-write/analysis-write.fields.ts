@@ -338,7 +338,10 @@ function keptThemeKeys(data: AnalysisWriteData, stored: StoredBookAnalysis): Set
     (item) =>
       item.target === 'themes' &&
       !item.links &&
-      (item.outcome === 'proposed' || item.outcome === 'waiting') &&
+      // Устаревшее предложение (редактор правил темы, его «Accept» - 409) не решает, какие связи
+      // остаются: у `proposed` отпечаток обязан быть равен отпечатку сохранённых тем (`T219`).
+      ((item.outcome === 'proposed' && item.hash === blockPrint(stored.themes)) ||
+        item.outcome === 'waiting') &&
       Array.isArray(item.value),
   );
   if (!next) return saved;
@@ -508,6 +511,11 @@ interface AcceptPlan {
   cut: StepFix[];
   /** Запись несёт новые `sources` (блок шага 5 из перегенерации), и ход владеет ими. */
   sourcesOwned: boolean;
+  /**
+   * Запись дополняет `sources`, которыми ход не владеет: их отпечаток до записи и дописанные
+   * источники - ждущее предложение `sources` переезжает на записанное (`afterForeignSources`, `T219`).
+   */
+  foreignSources: { before: string; added: AnalysisSource[] } | null;
   /** Опубликованная версия: новые связи тем не вливаются в принятое, а остаются предложением (`T196`). */
   published: boolean;
 }
@@ -558,6 +566,13 @@ function acceptPlan(
     linked,
     cut,
     sourcesOwned: own.adds && writable(data, 'sources', state),
+    foreignSources:
+      own.adds && !writable(data, 'sources', state)
+        ? {
+            before: blockPrint(targetValue(state.stored, 'sources')),
+            added: own.merged.slice((state.stored.sources ?? []).length),
+          }
+        : null,
     published: state.published,
   };
 }
@@ -628,6 +643,58 @@ function afterSourcesWrite(
 }
 
 /**
+ * «Accept» блока шага 5 дописал `sources`, которыми ход не владеет: ждущее предложение `sources`,
+ * снятое с прежнего блока, сверяется с записанным - иначе его «Accept» отвечал бы 409
+ * `ANALYSIS_BLOCK_CHANGED` из-за записи самого хода. Его значение получает дописанные источники:
+ * импорт заменяет блок целиком, и «Accept» без них стёр бы то, что сейчас записал сам ход.
+ * Предложение с другим отпечатком (редактор правил `sources` сам) не трогается: оно и правда
+ * устарело (`T219`, `LEGACY-514`).
+ */
+function afterForeignSources(
+  data: AnalysisWriteData,
+  sources: { before: string; added: AnalysisSource[] },
+  saved: StoredBookAnalysis,
+): AnalysisWriteData {
+  return withPrintMoved(data, 'sources', sources.before, saved, (proposal) => ({
+    ...proposal,
+    value: withSources(proposal.value as AnalysisSource[] | null, sources.added),
+  }));
+}
+
+/**
+ * Блок `target` изменил сам ход: обычное предложение этого блока, снятое с отпечатка `before`
+ * (или прежнее предложение под ждущей перегенерацией), получает отпечаток записанного блока и,
+ * если нужно, новое значение (`rebase`). Предложение с другим отпечатком - правка редактора между
+ * ними - не трогается. Одно правило у `afterLinksAccept` и `afterForeignSources`.
+ */
+function withPrintMoved(
+  data: AnalysisWriteData,
+  target: AnalysisTarget,
+  before: string | null,
+  saved: StoredBookAnalysis,
+  rebase: (proposal: AnalysisItem) => AnalysisItem = (proposal) => proposal,
+): AnalysisWriteData {
+  const hash = blockPrint(targetValue(saved, target));
+  return {
+    ...data,
+    items: data.items.map((other) => {
+      if (other.links || other.target !== target) return other;
+      if (other.outcome === 'proposed') {
+        return other.hash === before ? { ...rebase(other), hash } : other;
+      }
+      const previous = other.regen?.previous;
+      return other.outcome === 'waiting' &&
+        other.regen &&
+        previous?.outcome === 'proposed' &&
+        !previous.links &&
+        previous.hash === before
+        ? { ...other, regen: { ...other.regen, previous: { ...rebase(previous), hash } } }
+        : other;
+    }),
+  };
+}
+
+/**
  * Данные хода после записи «Accept» (`saved` - перечитанные блоки): предложение принято; блоки
  * связей, записанные вместе с темой, - в `written`; предложения связей тронутых блоков
  * пересобраны на записанном блоке (`syncLinks`): иначе их хэш, снятый с прежнего блока, отбил бы
@@ -655,6 +722,7 @@ function applyAccept(
   };
   // `sources` записаны «Accept» блока шага 5 или самого `sources`: соседи сверяют записанное.
   if (plan.sourcesOwned) next = afterSourcesWrite(next, saved, index);
+  else if (plan.foreignSources) next = afterForeignSources(next, plan.foreignSources, saved);
   if (item.links) next = afterLinksAccept(next, item, saved);
   // Принятые темы перегенерации уже вошли в связи хода (`withRegenTaken`).
   const links = next.themeLinks;
@@ -683,24 +751,7 @@ function afterLinksAccept(
   links: AnalysisItem,
   saved: StoredBookAnalysis,
 ): AnalysisWriteData {
-  const hash = blockPrint(targetValue(saved, links.target));
-  return {
-    ...data,
-    items: data.items.map((other) => {
-      if (other.links || other.target !== links.target) return other;
-      if (other.outcome === 'proposed') {
-        return other.hash === links.hash ? { ...other, hash } : other;
-      }
-      const previous = other.regen?.previous;
-      return other.outcome === 'waiting' &&
-        other.regen &&
-        previous?.outcome === 'proposed' &&
-        !previous.links &&
-        previous.hash === links.hash
-        ? { ...other, regen: { ...other.regen, previous: { ...previous, hash } } }
-        : other;
-    }),
-  };
+  return withPrintMoved(data, links.target, links.hash, saved);
 }
 
 /**

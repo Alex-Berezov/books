@@ -806,9 +806,12 @@ export function withRegenTaken(
     // Связи новых тем входят в связи хода только взятым итогом (решение арбитра `F07 | F07-2b`,
     // п.3) - слиянием по герою и цитате: пустой ответ о связях не стирает связи, на которых стоят
     // ещё не принятые предложения героев и цитат.
-    themeLinks: item.pendingLinks
-      ? mergedLinks(data.themeLinks, item.pendingLinks)
-      : data.themeLinks,
+    themeLinks: keptLinks(
+      item.pendingLinks ? mergedLinks(data.themeLinks, item.pendingLinks) : data.themeLinks,
+      item,
+      written,
+      data.merged.themes,
+    ),
     merged: mergeSteps(data.merged, targetBlocks(item.target, written)),
     droppedQuotes: [
       ...data.droppedQuotes.filter(
@@ -874,6 +877,31 @@ export function withRegenDropped(
       ...dropped.filter((source) => !known.has(key(source))),
     ],
   };
+}
+
+/**
+ * Записан итог перегенерации тем: связи с темами, которые были в итоге шага до неё (`before`), а в
+ * записанном блоке их нет, из связей хода уходят; связи с темами, которых ход не видел, остаются
+ * (на них стоят ещё не принятые предложения) - иначе ключ убранной темы влился бы в героев и цитаты, и новые темы отбивались бы
+ * висячей ссылкой (`T219`, `LEGACY-514`). Прочие блоки - связи как есть.
+ */
+function keptLinks(
+  links: ThemeLinks | null,
+  item: AnalysisItem,
+  written: unknown,
+  before: unknown,
+): ThemeLinks | null {
+  if (!links || item.target !== 'themes' || item.links) return links;
+  if (!Array.isArray(written) || !Array.isArray(before)) return links;
+  const keys = new Set((written as Array<{ key: string }>).map((theme) => theme.key));
+  const removed = new Set(
+    (before as Array<{ key: string }>).map((theme) => theme.key).filter((key) => !keys.has(key)),
+  );
+  const keep = (byId: Record<string, string[]>) =>
+    Object.fromEntries(
+      Object.entries(byId).map(([id, list]) => [id, list.filter((key) => !removed.has(key))]),
+    );
+  return { characters: keep(links.characters), keyQuotes: keep(links.keyQuotes) };
 }
 
 /** Связи тем `added` поверх `base`: ключи тем героя или цитаты объединяются, порядок - прежние, затем новые. */
