@@ -29,8 +29,8 @@ describe('DevOps: Docker artifacts', () => {
   const root = join(__dirname, '..', '..');
 
   /**
-   * Одна версия Node на всех путях: образ (`Dockerfile`), проверка на push (`ci.yml`) и выкат
-   * по тегу (`deploy.yml`). С `T207` (14.12.2026) тестов в `deploy.yml` нет, Node там ставит
+   * Одна версия Node на всех путях: образ (`Dockerfile`), все workflow (`ci.yml`, выкат по тегу
+   * `deploy.yml` и любые другие) и devcontainer. С `T207` (14.12.2026) тестов в `deploy.yml` нет, Node там ставит
    * один job `audit` (аудит на день выката, решение арбитра `T207 | LEGACY-450`); число шагов
    * закреплено, чтобы новый `setup-node` не прошёл мимо сверки. Шаг, поднятый только в одном месте,
    * отправляет на прод образ, проверенный другой версией (`LEGACY-078`, `LEGACY-207`), а сверки
@@ -38,42 +38,81 @@ describe('DevOps: Docker artifacts', () => {
    */
   it('Dockerfile, ci.yml and the devcontainer use one Node version (deploy.yml: job audit only)', () => {
     // Строки-комментарии YAML выбрасываются, как и у Dockerfile: `# node-version: 22` не шаг.
-    const yaml = (...path: string[]) =>
-      readFileSync(join(root, ...path), 'utf8')
-        .split(/\r?\n/)
-        .filter((line) => !/^\s*#/.test(line))
-        .join('\n');
-    const images = [
-      ...stripComments(readFileSync(join(root, 'Dockerfile'), 'utf8')).matchAll(
-        /^FROM node:(\d+)-alpine/gm,
-      ),
-    ].map((m) => m[1]);
-    const setups = (name: string) =>
-      [...yaml('.github', 'workflows', name).matchAll(/node-version:\s*['"]?(\d+)['"]?/g)].map(
-        (m) => m[1],
+    const read = (...path: string[]) => stripComments(readFileSync(join(root, ...path), 'utf8'));
+    const workflows = readdirSync(join(root, '.github', 'workflows')).filter((f) =>
+      /\.ya?ml$/.test(f),
+    );
+    // Каждая стадия, каким бы `FROM` она ни была записана (`--platform=`, реестр, без `AS`).
+    const images = [...read('Dockerfile').matchAll(/^FROM\s+(?:--\S+\s+)*(\S+)/gm)].map(
+      (m) => m[1],
+    );
+    // Версия только числом: файл версии, выражение (`${{ matrix.node }}`) и алиас (`lts/*`,
+    // `latest`) сверку обходят. Значение берётся целиком до конца строки.
+    const setupValues = (name: string) =>
+      [...read('.github', 'workflows', name).matchAll(/node-version(-file)?:[ \t]*(.*)$/gm)].map(
+        (m) => (m[1] ? `file:${m[2]}` : m[2].trim()),
+      );
+    const majors = (name: string) =>
+      setupValues(name).map(
+        (v) => /^['"]?(\d+)(?:\.\d+)*['"]?$/.exec(v)?.[1] ?? `not a number: ${v}`,
       );
     const devcontainer = [
-      ...yaml('.devcontainer', 'docker-compose.devcontainer.yml').matchAll(
+      ...read('.devcontainer', 'docker-compose.devcontainer.yml').matchAll(
         /javascript-node:(\d+)/g,
       ),
     ].map((m) => m[1]);
-    expect(images).toHaveLength(2);
-    expect(setups('ci.yml')).toHaveLength(2);
-    expect(setups('deploy.yml')).toHaveLength(1);
+
+    expect(images).toEqual(['node:24-alpine', 'node:24-alpine']);
+    expect(majors('ci.yml')).toHaveLength(2);
+    expect(majors('deploy.yml')).toHaveLength(1);
     expect(devcontainer).toHaveLength(1);
     const versions = new Set([
-      ...images,
-      ...setups('ci.yml'),
-      ...setups('deploy.yml'),
+      ...images.map((image) => /^node:(\d+)/.exec(image)?.[1]),
+      ...workflows.flatMap(majors),
       ...devcontainer,
     ]);
     expect([...versions]).toEqual(['24']);
   });
 
+  /**
+   * Проверка `engines` включена (`books/.yarnrc`, `ignore-engines false`, с 29.11.2026). Обход
+   * прячет несовпадение версии Node на машине, в образе и в CI, и сверка версий выше его не видит.
+   * В `.yarnrc` ровно одна строка `ignore-engines` со значением `false`: yarn 1 берёт последнюю,
+   * и вторая строка `ignore-engines "true"` перебила бы первую. Флаг `--ignore-engines`
+   * и переменная `YARN_IGNORE_ENGINES` в командах установки - тот же обход другим путём.
+   */
+  it('the engines check is on: .yarnrc says false once, no install bypasses it', () => {
+    const rc = stripComments(readFileSync(join(root, '.yarnrc'), 'utf8'));
+    const lines = rc.split('\n').filter((line) => /ignore-engines/.test(line));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\s*["']?ignore-engines["']?\s+["']?false["']?\s*$/);
+
+    // Всё, что ставит зависимости или задаёт окружение установки: образ, скрипты, Makefile,
+    // devcontainer (`postCreateCommand`), compose-файлы и workflow.
+    const filesOf = (dir: string, pattern: RegExp) =>
+      readdirSync(join(root, dir))
+        .filter((f) => pattern.test(f))
+        .map((f) => join(dir, f));
+    const installers = [
+      'Dockerfile',
+      'package.json',
+      'Makefile',
+      ...filesOf('.', /^docker-compose.*\.ya?ml$/),
+      ...filesOf('.devcontainer', /./),
+      ...filesOf('scripts', /\.sh$/),
+      ...filesOf(join('.github', 'workflows'), /\.ya?ml$/),
+    ];
+    const bypasses = installers.filter((file) =>
+      /ignore-engines|IGNORE_ENGINES/i.test(stripComments(readFileSync(join(root, file), 'utf8'))),
+    );
+    expect(bypasses).toEqual([]);
+  });
+
   it('Dockerfile exists and has multi-stage build', () => {
     const dockerfile = join(root, 'Dockerfile');
     expect(existsSync(dockerfile)).toBe(true);
-    const content = readFileSync(dockerfile, 'utf8');
+    // Без комментариев: строка `# FROM node:24-alpine AS runner` не стадия.
+    const content = stripComments(readFileSync(dockerfile, 'utf8'));
     expect(content).toContain('FROM node:24-alpine AS builder');
     expect(content).toContain('FROM node:24-alpine AS runner');
     expect(content).toContain('yarn build');
