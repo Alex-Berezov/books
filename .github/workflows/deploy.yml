@@ -756,8 +756,10 @@ jobs:
         run: |
           echo "📊 Verifying deployment..."
 
-          # Which image actually answers. `unknown` means the running container predates the
-          # APP_VERSION plumbing — reported, but not treated as a failed deployment.
+          # Which image actually answers. `unknown` is the compose default `${APP_VERSION:-unknown}`:
+          # the serving container was started without APP_VERSION, so it is not proven to be the
+          # built image (a rollback reports `rolled-back-*`, LEGACY-357). Since T223 that is a
+          # failed deployment, not a skip.
           #
           # 🔴 Ретраи, а не одна попытка. 30.08.2026 выкат `v1.0.15` покраснел здесь на
           # исправном проде: `curl -sf` упёрся в свой `--max-time 20` через секунду после
@@ -801,7 +803,10 @@ jobs:
             echo "❌ This says nothing about which image is serving: the version was never read."
             exit 1
           elif [[ "$api_version" == "unknown" ]]; then
-            echo "⚠️  Running container does not report its version — skipping the version check."
+            # `T223`: `unknown` краснеет. Контейнер без `APP_VERSION` не доказывает, что
+            # выкатился этот образ, а пропуск проверки пускал дальше старый.
+            echo "❌ Running container reports version unknown (started without APP_VERSION) — the built image is not confirmed."
+            exit 1
           elif [[ "$api_version" != "${{ needs.build.outputs.version }}" ]]; then
             echo "❌ Deployed version does not match the built one — the old container is still serving."
             exit 1
@@ -932,7 +937,11 @@ jobs:
     # получает `skipped`. Без него здесь сообщение называло бы стадией «выкат»,
     # а не прошёл бы гейт — человек шёл бы смотреть не туда. (До `T207` на этом
     # месте стояли `test` и `e2e`.)
-    needs: [ci_gate, audit, build, deploy]
+    # 🔴 `T223` (`LEGACY-474`): `rollback` в списке, чтобы сообщение о упавшем выкате
+    # говорило, откатили прод или нет. Цикла нет: `rollback` зависит только от `deploy`.
+    # Цена (решение арбитра `T223 | LEGACY-474`): при откате «Выкат упал» приходит после него,
+    # в худшем случае через `timeout-minutes` job `rollback`; одно сообщение с исходом вместо двух.
+    needs: [ci_gate, audit, build, deploy, rollback]
     if: always()
 
     steps:
@@ -1037,6 +1046,10 @@ jobs:
           AUDIT_RESULT: ${{ needs.audit.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
+          ROLLBACK_RESULT: ${{ needs.rollback.result }}
+          DEPLOYED_LIVE: ${{ needs.rollback.outputs.deployed_live }}
+          ROLLBACK_STEP: ${{ needs.rollback.outputs.rollback_step }}
+          SERVER_STAGE_REACHED: ${{ needs.deploy.outputs.server_stage_reached }}
           VERSION: ${{ needs.build.outputs.version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -1068,6 +1081,30 @@ jobs:
             STAGE="сборка (${BUILD_RESULT})"
           else
             STAGE="выкат (${DEPLOY_RESULT})"
+          fi
+
+          # `T223`: исход отката - только когда job `deploy` стартовал; при отказе гейта, аудита
+          # или сборки откатывать нечего. Исход берётся из выходов job `rollback`, а не из его
+          # результата: пропуск отката пробой оставляет job `success`.
+          if [[ "${DEPLOY_RESULT}" != "skipped" ]]; then
+            if [[ "${DEPLOY_RESULT}" == "cancelled" && "${SERVER_STAGE_REACHED}" == "true" ]]; then
+              # Выкат снят по `timeout-minutes` на сервере: откат ждёт `failure` и не запускается.
+              ROLLBACK="откат не запускался, выкат прерван - прод мог остаться посреди миграций, проверь вручную"
+            elif [[ "${DEPLOY_RESULT}" == "cancelled" ]]; then
+              ROLLBACK="откат не запускался: выкат прерван до сервера, прод не тронут"
+            elif [[ "${ROLLBACK_RESULT}" == "skipped" ]]; then
+              # `rollback` ждёт отметку `server_stage_reached`: без неё выкат до сервера не дошёл.
+              ROLLBACK="откат не запускался: выкат до сервера не дошёл, прод не тронут"
+            elif [[ "${DEPLOYED_LIVE}" == "yes" ]]; then
+              ROLLBACK="откат пропущен: канал выката оборвался, прод отдаёт эту версию и readiness up, дым не запускался - проверь вручную"
+            elif [[ "${ROLLBACK_STEP}" == "success" ]]; then
+              ROLLBACK="откат выполнен, прод на прошлой версии"
+            elif [[ "${ROLLBACK_RESULT}" == "cancelled" ]]; then
+              ROLLBACK="откат прерван, проверь прод вручную"
+            else
+              ROLLBACK="ОТКАТ УПАЛ или отказал (${ROLLBACK_RESULT}, шаг ${ROLLBACK_STEP:-нет}) - на какой версии прод, смотри лог rollback"
+            fi
+            STAGE="${STAGE}; ${ROLLBACK}"
           fi
 
           echo "❌ Deployment failed on stage: ${STAGE}"
@@ -1160,6 +1197,11 @@ jobs:
     # отказе checkout и переливал прод (`LEGACY-227`).
     needs: [deploy]
     if: ${{ !cancelled() && needs.deploy.result == 'failure' && needs.deploy.outputs.server_stage_reached == 'true' }}
+    # `T223`: исход отката для job `notify`. Результат job'а его не различает: когда проба
+    # пропускает откат, пропускается шаг, а job всё равно `success`.
+    outputs:
+      deployed_live: ${{ steps.live.outputs.deployed_live }}
+      rollback_step: ${{ steps.rollback_step.outcome }}
     environment:
       name: production
 
@@ -1254,6 +1296,7 @@ jobs:
       # `!cancelled()` и проверка ключа: отказ самой пробы не должен снимать откат молча -
       # откат пропускается только по явному `yes`, а не по упавшему шагу пробы.
       - name: ⏪ Rollback Deployment
+        id: rollback_step
         if: ${{ !cancelled() && steps.pin_host_key.outcome == 'success' && steps.live.outputs.deployed_live != 'yes' }}
         run: |
           ssh -o StrictHostKeyChecking=$HOST_KEY_CHECK -o ServerAliveInterval=30 -o ServerAliveCountMax=10 ${{ env.DEPLOY_USER }}@${{ vars.PRODUCTION_SERVER }} << 'EOF'

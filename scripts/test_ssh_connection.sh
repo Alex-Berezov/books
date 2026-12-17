@@ -59,7 +59,7 @@ fi
 echo -e "${BLUE}🔌 Attempting to connect to the server...${NC}"
 echo ""
 
-if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=no -o ConnectTimeout=10 "deploy@$SERVER" "echo '✅ SSH connection successful!'" 2>/dev/null; then
+if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "deploy@$SERVER" "echo '✅ SSH connection successful!'"; then
     echo ""
     echo -e "${GREEN}✅ Successfully connected to the server!${NC}"
     echo ""
@@ -69,14 +69,14 @@ if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=no -o ConnectTimeout=10 "deploy
     echo ""
     
     # Docker check
-    if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=no "deploy@$SERVER" "docker --version" 2>/dev/null; then
+    if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new "deploy@$SERVER" "docker --version" 2>/dev/null; then
         echo -e "${GREEN}✅ Docker available${NC}"
     else
         echo -e "${YELLOW}⚠️  Docker not available for user 'deploy'${NC}"
     fi
     
     # Directory check
-    if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=no "deploy@$SERVER" "test -d /opt/books/app && echo 'exists'" 2>/dev/null | grep -q "exists"; then
+    if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new "deploy@$SERVER" "test -d /opt/books/app && echo 'exists'" 2>/dev/null | grep -q "exists"; then
         echo -e "${GREEN}✅ Directory /opt/books/app exists${NC}"
     else
         echo -e "${YELLOW}⚠️  Directory /opt/books/app not found${NC}"
@@ -84,7 +84,7 @@ if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=no -o ConnectTimeout=10 "deploy
     fi
     
     # Write permission check
-    if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=no "deploy@$SERVER" "test -w /opt/books/app && echo 'writable'" 2>/dev/null | grep -q "writable"; then
+    if ssh -i "$DEPLOY_KEY" -o StrictHostKeyChecking=accept-new "deploy@$SERVER" "test -w /opt/books/app && echo 'writable'" 2>/dev/null | grep -q "writable"; then
         echo -e "${GREEN}✅ User 'deploy' has write permissions to /opt/books/app${NC}"
     else
         echo -e "${YELLOW}⚠️  User 'deploy' lacks write permissions to /opt/books/app${NC}"
@@ -107,6 +107,7 @@ else
     echo -e "  2. Wrong server address"
     echo -e "  3. User 'deploy' not created"
     echo -e "  4. Incorrect permissions on ~/.ssh/authorized_keys"
+    echo -e "  5. Server host key changed (reinstall or spoofed route) - compare the server fingerprint over a trusted channel BEFORE ssh-keygen -R <host>"
     echo ""
     echo -e "${BLUE}📝 For detailed diagnostics, use:${NC}"
     echo -e "  ssh -vvv -i $DEPLOY_KEY deploy@$SERVER"

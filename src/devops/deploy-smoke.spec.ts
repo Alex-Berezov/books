@@ -383,8 +383,7 @@ describe('DevOps: дым по маршрутам на выкате', () => {
       expect(mismatch).toBeGreaterThanOrEqual(0);
       expect(emptyCheck).toBeLessThan(mismatch);
       // И она обязана краснеть, а не уходить в «skipping». Сравнивается только
-      // тело этой ветки — до `elif` про `unknown`, где «skipping» законен:
-      // контейнер, не умеющий сообщать версию, выкат валить не должен.
+      // тело этой ветки — до `elif` про `unknown` (с `T223` она тоже краснеет, своим тестом ниже).
       const unknownBranch = text.indexOf('== "unknown"');
       expect(unknownBranch).toBeGreaterThan(emptyCheck);
       const branch = text.slice(emptyCheck, unknownBranch);
@@ -403,6 +402,19 @@ describe('DevOps: дым по маршрутам на выкате', () => {
       const endpointsList = text.indexOf('endpoints=(');
       expect(endpointsList).toBeGreaterThan(mismatch);
       expect(text.slice(mismatch, endpointsList)).toContain('exit 1');
+    });
+
+    // `T223`: `unknown` - контейнер не сообщил версию, значит этот образ не доказан. Раньше
+    // ветка писала «skipping» и пускала выкат дальше.
+    it('версия unknown краснеет, а не пропускается', () => {
+      const text = stepText();
+      const start = text.indexOf('== "unknown"');
+      const end = text.indexOf('!= "${{ needs.build.outputs.version }}"');
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const branch = text.slice(start, end);
+      expect(branch).toContain('exit 1');
+      expect(branch).not.toContain('skipping');
     });
 
     it('шаг не ослаблен continue-on-error и не глушит свой код возврата', () => {

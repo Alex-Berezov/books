@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  lstatSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -321,6 +329,96 @@ describe('LEGACY-241: окно выката объявляется, закрыв
     it('отмена прогона закрывает окно', () => {
       expect(stepCondition(step('notify', CANCELLED))).toBe('${{ cancelled() }}');
       expect(stepCondition(step('notify', FAILED))).toContain('!cancelled()');
+    });
+
+    // `T223` (`LEGACY-474`): уведомление об упавшем выкате называет исход отката, и берёт его
+    // из выходов job `rollback`: пропуск отката пробой оставляет job `success`. Тело шага
+    // исполняется bash до вызова отправителя - проверка по тексту пропускала бы перестановку веток.
+    describe('уведомление знает исход отката', () => {
+      const stageFor = (env: Record<string, string>): string => {
+        const run = runBody(step('notify', FAILED));
+        const cut = run.indexOf('bash scripts/notify_telegram.sh');
+        expect(cut).toBeGreaterThan(0);
+        const res = bash(`${run.slice(0, cut)}\nprintf '%s' "$STAGE"`, {
+          CI_GATE_RESULT: 'success',
+          CI_GATE_REASON: '',
+          AUDIT_RESULT: 'success',
+          BUILD_RESULT: 'success',
+          DEPLOY_RESULT: 'failure',
+          ROLLBACK_RESULT: 'success',
+          DEPLOYED_LIVE: 'no',
+          ROLLBACK_STEP: 'success',
+          SERVER_STAGE_REACHED: 'true',
+          VERSION: 'v1.0.0',
+          RUN_URL: 'https://example.test/run',
+          ...env,
+        });
+        expect(res.code).toBe(0);
+        return res.out.split('\n').pop() ?? '';
+      };
+
+      it('rollback в needs, выходы job rollback прокинуты через env', () => {
+        expect(jobBody('notify').find((l) => /^ {4}needs:/.test(l))).toMatch(/\brollback\b/);
+        const body = step('notify', FAILED).lines.join('\n');
+        expect(body).toMatch(/ROLLBACK_RESULT:\s*\$\{\{\s*needs\.rollback\.result\s*\}\}/);
+        expect(body).toMatch(
+          /DEPLOYED_LIVE:\s*\$\{\{\s*needs\.rollback\.outputs\.deployed_live\s*\}\}/,
+        );
+        expect(body).toMatch(
+          /ROLLBACK_STEP:\s*\$\{\{\s*needs\.rollback\.outputs\.rollback_step\s*\}\}/,
+        );
+        const rollback = jobBody('rollback').join('\n');
+        expect(rollback).toMatch(/deployed_live: \$\{\{ steps\.live\.outputs\.deployed_live \}\}/);
+        expect(rollback).toMatch(/rollback_step: \$\{\{ steps\.rollback_step\.outcome \}\}/);
+        expect(step('rollback', '⏪ Rollback Deployment').lines.join('\n')).toMatch(
+          /^\s+id: rollback_step$/m,
+        );
+      });
+
+      it.each([
+        ['откат выполнен', {}, 'откат выполнен, прод на прошлой версии'],
+        ['проба пропустила откат, job success', { DEPLOYED_LIVE: 'yes' }, 'откат пропущен'],
+        ['шаг отката упал', { ROLLBACK_RESULT: 'failure', ROLLBACK_STEP: 'failure' }, 'ОТКАТ УПАЛ'],
+        ['откат прерван', { ROLLBACK_RESULT: 'cancelled', ROLLBACK_STEP: '' }, 'откат прерван'],
+        ['откат не запускался', { ROLLBACK_RESULT: 'skipped', ROLLBACK_STEP: '' }, 'не запускался'],
+      ])('%s', (_name, env, expected) => {
+        const stage = stageFor(env);
+        expect(stage).toMatch(/^выкат \(failure\); /);
+        expect(stage).toContain(expected);
+      });
+
+      it('откат пропущен job-условием - ровно «не запускался», без предупреждения', () => {
+        expect(stageFor({ ROLLBACK_RESULT: 'skipped', ROLLBACK_STEP: '' })).toBe(
+          'выкат (failure); откат не запускался: выкат до сервера не дошёл, прод не тронут',
+        );
+      });
+
+      it('выкат прерван на сервере - предупреждение о миграциях', () => {
+        expect(
+          stageFor({ DEPLOY_RESULT: 'cancelled', ROLLBACK_RESULT: 'skipped', ROLLBACK_STEP: '' }),
+        ).toContain('выкат (cancelled); откат не запускался, выкат прерван - прод мог остаться');
+      });
+
+      it('выкат прерван до сервера - прод не тронут, без тревоги о миграциях', () => {
+        expect(
+          stageFor({
+            DEPLOY_RESULT: 'cancelled',
+            ROLLBACK_RESULT: 'skipped',
+            ROLLBACK_STEP: '',
+            SERVER_STAGE_REACHED: '',
+          }),
+        ).toBe('выкат (cancelled); откат не запускался: выкат прерван до сервера, прод не тронут');
+      });
+
+      it('выкат не стартовал - об откате ни слова', () => {
+        expect(
+          stageFor({
+            BUILD_RESULT: 'failure',
+            DEPLOY_RESULT: 'skipped',
+            ROLLBACK_RESULT: 'skipped',
+          }),
+        ).toBe('сборка (failure)');
+      });
     });
 
     /**
@@ -1206,17 +1304,23 @@ describe('LEGACY-248: состав образа описывается на об
   const SBOM = '📋 Generate SBOM';
   const SCAN = '🔍 Security Scan';
   const USES: Array<[string, string]> = [
-    [SBOM, 'anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610'],
-    [SCAN, 'anchore/scan-action@3343887d815d7b07465f6fdcd395bd66508d486a'],
+    [SBOM, 'anchore/sbom-action'],
+    [SCAN, 'anchore/scan-action'],
   ];
+  // `T223` (решение арбитра `T223 | LEGACY-458`): имя action литералом, SHA - равенством двух
+  // путей и формой 40 hex. Литеральный SHA краснил бы каждый PR dependabot; закрепление
+  // и один SHA на action во всех воркфлоу держат отдельные тесты ниже.
+  const pinnedOn = (action: string): RegExp =>
+    new RegExp(`^${action.replace(/[/.-]/g, '\\$&')}@[0-9a-f]{40}$`);
 
   // 🔴 Обе стороны сверяются **одной и той же** строкой с версией. Пока теговый путь
   // проверялся регуляркой `/^anchore\//`, апгрейд действия в одном файле проходил
   // зелёным: на слиянии смотрят отчёт одного сканера, релиз описывает другой, и
   // расхождение не читается никем — оба шага стоят с `continue-on-error`.
   it.each(USES)('шаг %s зовёт %s на обоих путях', (name, uses) => {
-    expect(key(ciStep('image', name), 'uses')).toBe(uses);
-    expect(key(step('build', name), 'uses')).toBe(uses);
+    const onCi = key(ciStep('image', name), 'uses');
+    expect(onCi).toMatch(pinnedOn(uses));
+    expect(key(step('build', name), 'uses')).toBe(onCi);
   });
 
   // 🔴 Главное отличие от тегового пути: там образ уже в реестре, здесь его туда не
@@ -1292,9 +1396,8 @@ describe('LEGACY-248: состав образа описывается на об
     (_file, upload, scan) => {
       // Версия равенством, а не `/^actions\/upload-artifact@/`: ровно от такой формы
       // отказались для `anchore/*` — она пропускает апгрейд на одном из путей.
-      expect(key(upload(), 'uses')).toBe(
-        'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02',
-      );
+      expect(key(upload(), 'uses')).toMatch(pinnedOn('actions/upload-artifact'));
+      expect(key(step('build', UPLOAD), 'uses')).toBe(key(ciStep('image', UPLOAD), 'uses'));
       expect(key(upload(), 'path')).toBe('${{ steps.scan.outputs.sarif }}');
       // Шаг ссылается на `steps.scan`, значит идентификатор обязан существовать.
       expect(key(scan(), 'id')).toBe('scan');
@@ -1514,6 +1617,46 @@ describe('тег без зелёного CI до сервера не доход�
 const WORKFLOW_FILES = readdirSync(WORKFLOWS_DIR).filter((name) => name.endsWith('.yml'));
 const workflowCode = (file: string): string =>
   stripComments(readFileSync(join(WORKFLOWS_DIR, file), 'utf8'));
+// `T223`: `runs-on` во всех формах записи. Однострочная `runs-on: x` - только часть: блочная
+// (`runs-on:` и список или `group`/`labels` ниже), потоковая (`[a, b]`) и `${{ matrix.os }}`
+// старой регуляркой не читались, и образ мог уйти с закреплённого незаметно.
+// ⚠️ Копия в `books-front/__tests__/deploy-hardening.test.ts` (общих файлов между
+// репозиториями нет, п.4 `CLAUDE.md`): меняешь разбор - меняй обе.
+const runsOnValues = (text: string): string[] => {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  const clean = (v: string): string =>
+    v
+      .replace(/(^|\s)#.*$/, '')
+      .trim()
+      .replace(/^-\s*/, '')
+      .replace(/^(?:labels|group):\s*/, '')
+      .replace(/^(['"])(.*)\1$/, '$2');
+  lines.forEach((line, i) => {
+    const m = /^(\s*)['"]?runs-on['"]?\s*:\s*(.*)$/.exec(line);
+    if (!m) return;
+    const rest = clean(m[2]);
+    if (rest) {
+      out.push(rest);
+      return;
+    }
+    const indent = m[1].length;
+    const before = out.length;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) continue;
+      const at = lines[j].length - lines[j].trimStart().length;
+      // YAML допускает элемент списка `- x` на отступе самого ключа.
+      if (at < indent || (at === indent && !/^\s*- /.test(lines[j]))) break;
+      const v = clean(lines[j]);
+      if (v) out.push(v);
+    }
+    if (out.length === before) out.push('<empty block>');
+  });
+  return out;
+};
+/** Значения `runs-on`, отличные от закреплённого образа; пусто - всё на образе. */
+const foreignImages = (text: string, image: string): string[] =>
+  runsOnValues(text).filter((v) => v !== image);
 const GITIGNORE = readFileSync(join(ROOT, '.gitignore'), 'utf8');
 
 interface BashRun {
@@ -1683,14 +1826,62 @@ describe('LEGACY-458: конвейер выката усилен', () => {
   describe('ключ хоста', () => {
     const PIN = '🔐 Pin Server Host Key';
 
+    // `T223`: выключенная проверка ключа хоста в любой записи - `=no`, `no` через пробел,
+    // `off`/`false`, любой регистр, кавычки - и `UserKnownHostsFile=/dev/null`.
+    const HOST_KEY_OFF =
+      /StrictHostKeyChecking[\s=]+["']?(?:no|off|false)\b|UserKnownHostsFile[\s=]+["']?\/dev\/null/i;
+
+    it.each([
+      '-o StrictHostKeyChecking=no',
+      '-o StrictHostKeyChecking no',
+      '-o StrictHostKeyChecking="no"',
+      '-o StrictHostKeyChecking=No',
+      '-o StrictHostKeyChecking=off',
+      '-o StrictHostKeyChecking=false',
+      '-o UserKnownHostsFile=/dev/null',
+      '-oStrictHostKeyChecking=no',
+      '-o StrictHostKeyChecking = no',
+      '-o UserKnownHostsFile="/dev/null"',
+    ])('HOST_KEY_OFF ловит %s (T223)', (opt) => {
+      expect(HOST_KEY_OFF.test(`ssh ${opt} deploy@host`)).toBe(true);
+    });
+
+    it.each([
+      '-o StrictHostKeyChecking=accept-new',
+      '-o StrictHostKeyChecking=yes',
+      '-o StrictHostKeyChecking=$HOST_KEY_CHECK',
+      '-o UserKnownHostsFile=~/.ssh/known_hosts',
+    ])('HOST_KEY_OFF пропускает %s (T223)', (opt) => {
+      expect(HOST_KEY_OFF.test(`ssh ${opt} deploy@host`)).toBe(false);
+    });
+
     it('литерала StrictHostKeyChecking=no нет ни в одном воркфлоу', () => {
       for (const file of WORKFLOW_FILES) {
-        expect([file, workflowCode(file).includes('StrictHostKeyChecking=no')]).toEqual([
-          file,
-          false,
-        ]);
+        expect([file, HOST_KEY_OFF.test(workflowCode(file))]).toEqual([file, false]);
       }
       expect(DEPLOY_CODE.match(/StrictHostKeyChecking=\$HOST_KEY_CHECK/g)).toHaveLength(3);
+    });
+
+    // `T223` (`LEGACY-458`): ручные утилиты в `scripts/` ходят на тот же сервер - и у них
+    // проверка ключа не выключается (`accept-new` принимает только первый ключ хоста).
+    it('выключенной проверки ключа хоста нет и в утилитах scripts/', () => {
+      const scriptsDir = join(ROOT, 'scripts');
+      const offenders = (readdirSync(scriptsDir, { recursive: true }) as string[])
+        .filter((name) => lstatSync(join(scriptsDir, name)).isFile())
+        .filter((name) =>
+          HOST_KEY_OFF.test(
+            readFileSync(join(scriptsDir, name), 'utf8')
+              .split(/\r?\n/)
+              .filter((line) => !/^\s*(#|\/\/)/.test(line))
+              .join('\n'),
+          ),
+        );
+      expect(offenders).toEqual([]);
+      expect(
+        readFileSync(join(scriptsDir, 'test_ssh_connection.sh'), 'utf8').match(
+          /StrictHostKeyChecking=accept-new/g,
+        ),
+      ).toHaveLength(4);
     });
 
     // Без шага в job `rollback` `HOST_KEY_CHECK` пуста, `ssh -o StrictHostKeyChecking=`
@@ -2174,12 +2365,53 @@ sleep() { :; }
 // `deploy.yml` обязаны идти в одном окружении (`LEGACY-207`, `LEGACY-209`).
 describe('LEGACY-476: образ раннера закреплён одним значением', () => {
   it('все job всех workflow бэкенда идут на ubuntu-22.04', () => {
-    const images = WORKFLOW_FILES.flatMap((file) =>
-      [...workflowCode(file).matchAll(/^\s+runs-on:\s*(\S+)\s*(?:#.*)?$/gm)].map(
-        (m) => `${file}: ${m[1]}`,
+    expect(
+      WORKFLOW_FILES.flatMap((file) => runsOnValues(workflowCode(file))).length,
+    ).toBeGreaterThan(0);
+    expect(
+      WORKFLOW_FILES.flatMap((file) =>
+        foreignImages(workflowCode(file), 'ubuntu-22.04').map((v) => `${file}: ${v}`),
       ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['блочный список', 'runs-on:\n      - ubuntu-latest\n', ['ubuntu-latest']],
+    [
+      'group и labels',
+      'runs-on:\n      group: big\n      labels: ubuntu-latest\n',
+      ['big', 'ubuntu-latest'],
+    ],
+    ['потоковый список', 'runs-on: [ubuntu-22.04, self-hosted]\n', ['[ubuntu-22.04, self-hosted]']],
+    ['matrix', 'runs-on: ${{ matrix.os }}\n', ['${{ matrix.os }}']],
+    ['ключ в кавычках', '"runs-on": ubuntu-latest\n', ['ubuntu-latest']],
+    ['пробел перед двоеточием', 'runs-on : ubuntu-latest\n', ['ubuntu-latest']],
+    ['пустой блок', 'runs-on:\n  b:\n', ['<empty block>']],
+  ])('сторож видит чужой образ: %s (T223)', (_name, tail, foreign) => {
+    expect(foreignImages(`jobs:\n  a:\n    ${tail}`, 'ubuntu-22.04')).toEqual(foreign);
+  });
+
+  it.each([
+    ['строка с комментарием', 'runs-on: ubuntu-22.04 # образ\n'],
+    ['в кавычках', "runs-on: 'ubuntu-22.04'\n"],
+    ['блочный список', 'runs-on:\n      - ubuntu-22.04\n'],
+    ['список на отступе ключа', 'runs-on:\n    - ubuntu-22.04\n'],
+  ])('закреплённый образ проходит: %s (T223)', (_name, tail) => {
+    expect(runsOnValues(`jobs:\n  a:\n    ${tail}`)).toEqual(['ubuntu-22.04']);
+  });
+});
+
+// `LEGACY-458` (`T223`): actions закреплены по SHA (`T125`), без обновлятеля закреплённые
+// версии стареют. Файл обновлятеля держится здесь: его удаление иначе ничего не краснит.
+describe('LEGACY-458: dependabot обновляет github-actions', () => {
+  it('.github/dependabot.yml ведёт экосистему github-actions', () => {
+    const text = readFileSync(join(ROOT, '.github', 'dependabot.yml'), 'utf8').replace(
+      /\r\n/g,
+      '\n',
     );
-    expect(images.length).toBeGreaterThan(0);
-    expect(images.filter((line) => !line.endsWith(': ubuntu-22.04'))).toEqual([]);
+    expect(text).toMatch(/^version: 2$/m);
+    expect(text).toMatch(/^\s+- package-ecosystem: github-actions$/m);
+    expect(text).toMatch(/^\s+directory: \/$/m);
+    expect(text).toMatch(/^\s+interval: (daily|weekly)$/m);
   });
 });
