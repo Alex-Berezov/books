@@ -61,10 +61,11 @@ export class LlmTruncatedError extends LlmError {
  */
 export class LlmBatchPendingError extends Error {
   constructor(
-    readonly batchId: string,
+    /** `null` - отправка не подтверждена: id батча ещё нет (`submit_unconfirmed`). */
+    readonly batchId: string | null,
     readonly status: string,
   ) {
-    super(`OpenRouter batch ${batchId} is ${status}`);
+    super(`OpenRouter batch ${batchId ?? '(id not confirmed)'} is ${status}`);
     this.name = 'LlmBatchPendingError';
   }
 }

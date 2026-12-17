@@ -7,6 +7,7 @@ import { LlmBatchPendingError } from './llm.errors';
 import {
   batchBaseModel,
   batchFailureNote,
+  batchSkipReason,
   FAILURE_MESSAGE_MAX,
   FAILURE_NOTE_MAX,
 } from './openrouter-batch';
@@ -264,7 +265,10 @@ describe('OpenRouterClient - models `:batch`', () => {
       budget.markBatchSubmitted.mockRejectedValueOnce(new Error('db down'));
 
       await expect(client.chat(request())).rejects.toThrow('db down');
-      await pending();
+      // Id батча ещё нет: ожидание не выдаёт id строки вызова за id батча.
+      const waiting = await client.chat(request()).catch((e: unknown) => e);
+      expect(waiting).toBeInstanceOf(LlmBatchPendingError);
+      expect(waiting).toMatchObject({ batchId: null, status: 'submit_unconfirmed' });
       expect(posts()).toHaveLength(1);
 
       // Чистка зависших закрыла строку без id: дальше - запасная, не второй батч.
@@ -1034,6 +1038,42 @@ describe('OpenRouterClient - models `:batch`', () => {
   it('batchBaseModel drops only the :batch suffix', () => {
     expect(batchBaseModel('openai/gpt-6-luna:batch')).toBe('openai/gpt-6-luna');
     expect(batchBaseModel('google/gemma-4-31b-it:free')).toBe('google/gemma-4-31b-it:free');
+  });
+});
+
+describe('batchSkipReason', () => {
+  const model = (over: Partial<LlmCallModel> = {}): LlmCallModel => ({
+    id: 'a/m:batch',
+    inputPrice: new Prisma.Decimal(1),
+    outputPrice: new Prisma.Decimal(1),
+    structuredOutputs: true,
+    batch: true,
+    ...over,
+  });
+  const req = { taskId: 'task-1' } as LlmChatRequest;
+
+  it('names the first reason in order, null when the model goes by batch', () => {
+    expect(batchSkipReason(req, model(), false)).toBeNull();
+    expect(batchSkipReason(req, model({ batch: undefined }), false)).toBe('batch_unknown');
+    expect(batchSkipReason(req, model({ id: 'a/m' }), false)).toBe('batch_unmarked');
+    expect(batchSkipReason({ ...req, taskId: undefined } as LlmChatRequest, model(), false)).toBe(
+      'batch_needs_task',
+    );
+    expect(batchSkipReason(req, model({ maxPricePerMTok: new Prisma.Decimal(1) }), false)).toBe(
+      'batch_no_fixed_price',
+    );
+    expect(batchSkipReason(req, model(), true)).toBe('batch_after_truncation');
+  });
+
+  it('with several reasons at once the earlier one wins (the server log and LlmCall.errorClass)', () => {
+    const noTask = { ...req, taskId: undefined } as LlmChatRequest;
+    const capped = { maxPricePerMTok: new Prisma.Decimal(1) };
+    expect(batchSkipReason(noTask, model({ batch: undefined, id: 'a/m' }), true)).toBe(
+      'batch_unknown',
+    );
+    expect(batchSkipReason(noTask, model({ id: 'a/m', ...capped }), true)).toBe('batch_unmarked');
+    expect(batchSkipReason(noTask, model(capped), true)).toBe('batch_needs_task');
+    expect(batchSkipReason(req, model(capped), true)).toBe('batch_no_fixed_price');
   });
 });
 

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { BatchCallRow, LlmBudgetService, SettleInput } from './llm-budget.service';
+import { BatchCallRow, LlmBudgetService, MAX_DURATION_MS, SettleInput } from './llm-budget.service';
 import { parsePrice } from './llm-models.service';
 import { LlmConfig } from './llm.config';
 import { LlmBatchPendingError, LlmError, LlmTruncatedError, llmDisabled } from './llm.errors';
@@ -17,6 +17,7 @@ import {
   batchKeyOf,
   BatchResult,
   batchResult,
+  batchSkipReason,
   isExplicitBatch,
   logSafe,
   OpenRouterBatch,
@@ -682,7 +683,7 @@ export class OpenRouterClient {
     if (!row.batchId) {
       // Резерв есть, id батча нет: отправка оборвалась на записи. Чистка зависших закроет строку
       // фактом = резерв, и следующий опрос перейдёт к запасной; до тех пор - ждём.
-      throw new LlmBatchPendingError(row.id, 'submit_unconfirmed');
+      throw new LlmBatchPendingError(null, 'submit_unconfirmed');
     }
     const state = await this.advanceBatch(row, () => Promise.resolve(model), request.signal);
     if (state.kind === 'pending') throw new LlmBatchPendingError(row.batchId, state.status);
@@ -1094,9 +1095,6 @@ function noEndpointsReason(status: number, body: OpenRouterChatBody | null): str
 
 const ZERO = new Prisma.Decimal(0);
 
-/** `LlmCall.durationMs` - `int`: возраст долгого батча в него не влезает. */
-const MAX_DURATION_MS = 2_147_483_647;
-
 /** Таймаут вызова вместе с остановкой шага: что сработает первым. */
 function withStop(timeoutMs: number, stop: AbortSignal | undefined): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -1115,26 +1113,6 @@ interface BatchFound {
   body: Record<string, unknown>;
   key: string;
   row: BatchCallRow | null;
-}
-
-/**
- * Почему модели `:batch` этот вызов не достаётся (дальше запасная), или `null`. Имя `:batch`, а флага
- * каталога нет (модель снята или каталог недоступен) - звать её некуда; выбрана без явного
- * `:batch` (исключение из Р7 - только по отметке); вне задачи исполнителя (ответ ждать некому);
- * без фиксированной цены (`max_price` в батч не уходит); после обрыва прежней модели цепочки -
- * возобновление на батче потеряло бы оплаченный обрыв (`F05 | F05-13d`, круг 2 ревью).
- */
-function batchSkipReason(
-  request: LlmChatRequest,
-  model: LlmCallModel,
-  afterCutOff: boolean,
-): string | null {
-  if (!model.batch) return 'batch_unknown';
-  if (!isExplicitBatch(model)) return 'batch_unmarked';
-  if (!request.taskId) return 'batch_needs_task';
-  if (model.maxPricePerMTok) return 'batch_no_fixed_price';
-  if (afterCutOff) return 'batch_after_truncation';
-  return null;
 }
 
 /** Резерв попытки: вход сверху (`reserveInputTokens`) плюс весь `maxTokens` выхода. */

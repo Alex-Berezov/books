@@ -196,6 +196,28 @@ export function isExplicitBatch(model: LlmCallModel): boolean {
 }
 
 /**
+ * Почему модели `:batch` этот вызов не достаётся (дальше запасная), или `null`. Имя `:batch`, а флага
+ * каталога нет (модель снята или каталог недоступен) - звать её некуда; выбрана без явного
+ * `:batch` (исключение из Р7 - только по отметке); вне задачи исполнителя (ответ ждать некому);
+ * без фиксированной цены (`max_price` в батч не уходит); после обрыва прежней модели цепочки -
+ * возобновление на батче потеряло бы оплаченный обрыв (`F05 | F05-13d`, круг 2 ревью).
+ * Копия на фронте - `batchModelIds` и `batchAlertDescription`
+ * (`books-front/components/admin/llm-settings/LlmSettings/llmSettings.utils.ts`): меняй вместе.
+ */
+export function batchSkipReason(
+  request: LlmChatRequest,
+  model: LlmCallModel,
+  afterCutOff: boolean,
+): string | null {
+  if (!model.batch) return 'batch_unknown';
+  if (!isExplicitBatch(model)) return 'batch_unmarked';
+  if (!request.taskId) return 'batch_needs_task';
+  if (model.maxPricePerMTok) return 'batch_no_fixed_price';
+  if (afterCutOff) return 'batch_after_truncation';
+  return null;
+}
+
+/**
  * Отпечаток запроса батча: этап, модель и тело; ищется в пределах операции. Повтор шага с тем же
  * входом - в той же задаче или в новой после «продолжить» - находит отправленный батч; другой
  * вход - новый батч. В базу уходит только хэш.

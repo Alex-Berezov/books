@@ -82,7 +82,6 @@ describe('Translation run (e2e)', () => {
       JEV,
       Z_CHECKER,
       'google/gemma-4-31b-it:free',
-      'xingchen-agi/xing4.0-29b-a4b:free',
       // Модели этапов раздела (`F06`): оценка с «Write Summary» берёт их цены (`F06-5`).
       'qwen/qwen3.7-plus',
       'openai/gpt-6-luna',

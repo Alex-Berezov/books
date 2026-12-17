@@ -17,7 +17,7 @@ const BUDGET_TX_OPTIONS = { timeout: 10_000, maxWait: 5_000 } as const;
 export const STALE_CALL_GRACE_MS = 60_000;
 
 /** `LlmCall.durationMs` - `int`: возраст давно зависшего вызова в него не влезает. */
-const MAX_DURATION_MS = 2_147_483_647;
+export const MAX_DURATION_MS = 2_147_483_647;
 
 export interface ReserveInput {
   operationId: string;

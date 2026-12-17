@@ -996,12 +996,11 @@ describe('LLM worker (e2e)', () => {
         batchId: 'b-race',
         errorClass: null,
       });
-      // И через сам releaseStaleCalls строку с батчем он не закрывает и не считает.
-      const released = await budget.releaseStaleCalls(1_000);
+      // И через сам releaseStaleCalls строку с батчем он не закрывает.
+      await budget.releaseStaleCalls(1_000);
       expect(
         (await prisma.llmCall.findUniqueOrThrow({ where: { id: callId } })).reserveReleasedAt,
       ).toBeNull();
-      expect(released).toBeGreaterThanOrEqual(0);
     });
 
     it('a batch id is written only into an open row: a row closed by the cleanup stays closed', async () => {
