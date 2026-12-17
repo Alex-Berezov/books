@@ -1,11 +1,12 @@
-import { Prisma } from '@prisma/client';
+import { BookType, Prisma } from '@prisma/client';
 import { ANALYSES_WITH_CORE_COUNT, SUMMARIES_WITH_TEXT_COUNT } from './book-card';
 
 /**
  * Что версия даёт на сайте (`F09-9` п.7b, решение `F09 | F09-9 п.7b` 4а, 8; README `F09` D9): один
  * расчёт на ход «Generate meta from core» и шаблон меты без ядра. Читалка — текстовая версия с главами
- * (как `hasReader` правила ключей ядра), аудио — версия с аудиоглавами, пересказ и анализ — те же
- * счётчики, что у карточек и карты сайта (`SUMMARIES_WITH_TEXT_COUNT`, `ANALYSES_WITH_CORE_COUNT`).
+ * (`hasReaderOf`, его же зовут правила ключей ядра), аудио — версия с аудиоглавами, пересказ
+ * и анализ — те же счётчики, что у карточек и карты сайта (`SUMMARIES_WITH_TEXT_COUNT`,
+ * `ANALYSES_WITH_CORE_COUNT`).
  */
 export const VERSION_TRAITS_COUNT = {
   select: {
@@ -31,9 +32,16 @@ export interface VersionTraits {
 
 type TraitsRow = Prisma.BookVersionGetPayload<{ select: typeof VERSION_TRAITS_SELECT }>;
 
+/**
+ * Единственное правило «есть читалка»: текстовая версия с главами (признаки версии и правила
+ * ключей ядра).
+ */
+export const hasReaderOf = (type: BookType, chapterCount: number): boolean =>
+  type === 'text' && chapterCount > 0;
+
 export function versionTraits(row: TraitsRow): VersionTraits {
   return {
-    hasReader: row.type === 'text' && row._count.chapters > 0,
+    hasReader: hasReaderOf(row.type, row._count.chapters),
     hasAudio: row._count.audioChapters > 0,
     hasSummary: row._count.summaries > 0,
     hasAnalysis: row._count.analyses > 0,

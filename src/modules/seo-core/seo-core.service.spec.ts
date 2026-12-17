@@ -5,8 +5,11 @@ import type { SeoModelVerdict } from './seo-distribute';
 import type { SeoProvidersConfig } from './providers/seo-providers.config';
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
 import { SEO_CORE_TX } from './seo-core.lock';
-import { SeoCoreService } from './seo-core.service';
+import { SeoCoreService, type SeoBuildMeasure } from './seo-core.service';
 import type { SeoUsageService } from './seo-usage.service';
+
+/** Сборка без замеров: оценка модели, ни частоты, ни GSC. */
+const NO_MEASURE: SeoBuildMeasure = { volumes: null, volumeSource: 'estimate', gsc: null };
 
 /**
  * Ветки сервиса, до которых e2e не дотягивается объёмом (F09-1, круги ревью 1-2; F09-3): потолок
@@ -186,6 +189,8 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         model: model[t.normalized] ?? null,
       })),
       new Prisma.Decimal('0.0123'),
+      {},
+      NO_MEASURE,
     );
   }
 
@@ -762,6 +767,8 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       'v1',
       [{ phrase, normalized: phrase, origin: 'llm', tier: null, model: null }],
       new Prisma.Decimal(0),
+      {},
+      NO_MEASURE,
     );
     expect(createdRows(tx)[0]).toMatchObject({
       target: 'world',
@@ -823,6 +830,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       ],
       new Prisma.Decimal(0),
       { onWritten },
+      NO_MEASURE,
     );
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(onWritten).toHaveBeenCalledTimes(1);
@@ -830,9 +838,15 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
 
     const failing = service();
     await expect(
-      failing.svc.writeBuild('v1', [], new Prisma.Decimal(0), {
-        onWritten: () => Promise.reject(new Error('mark failed')),
-      }),
+      failing.svc.writeBuild(
+        'v1',
+        [],
+        new Prisma.Decimal(0),
+        {
+          onWritten: () => Promise.reject(new Error('mark failed')),
+        },
+        NO_MEASURE,
+      ),
     ).rejects.toThrow('mark failed');
   });
 
@@ -845,6 +859,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
       new Prisma.Decimal(0),
       { owns: () => Promise.resolve(false) },
+      NO_MEASURE,
     );
     expect(written).toBeNull();
     expect(tx.seoCore.upsert).not.toHaveBeenCalled();
@@ -893,6 +908,8 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         },
       ],
       new Prisma.Decimal(0),
+      {},
+      NO_MEASURE,
     );
     // одна новая строка; «краткое содержание» на месте, пиратская держит tier mid — не перезаписаны
     expect(written).toBe(1);
@@ -1222,9 +1239,15 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
 
     it('writeBuild: a run that no longer owns the write refreshes nothing', async () => {
       const { svc, usage } = service();
-      const written = await svc.writeBuild('v1', [], new Prisma.Decimal(0), {
-        owns: () => Promise.resolve(false),
-      });
+      const written = await svc.writeBuild(
+        'v1',
+        [],
+        new Prisma.Decimal(0),
+        {
+          owns: () => Promise.resolve(false),
+        },
+        NO_MEASURE,
+      );
       expect(written).toBeNull();
       expect(usage.refreshAllQuietly).toHaveBeenCalledTimes(0);
     });

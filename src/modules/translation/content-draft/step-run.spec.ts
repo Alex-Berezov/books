@@ -4,7 +4,7 @@ import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { discardPrevious } from '../draft-quality/run-regen';
 import { DRAFT_IN_PROGRESS, DRAFT_TX_OPTIONS } from './content-draft.constants';
-import { ownsStepRun, StepRun, type StepRunRow } from './step-run';
+import { ownedStepRunSql, ownsStepRun, StepRun, type StepRunRow } from './step-run';
 
 jest.mock('../draft-quality/run-regen', () => ({
   ...jest.requireActual<object>('../draft-quality/run-regen'),
@@ -221,5 +221,14 @@ describe('StepRun', () => {
     await expect(ownsStepRun(t.tx as unknown as Prisma.TransactionClient, row)).resolves.toBe(
       false,
     );
+    // Условие владения — общий фрагмент `ownedStepRunSql`, тот же у записей данных хода.
+    const [strings, ...values] = t.tx.$queryRaw.mock.calls[0] as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    const flat = Prisma.sql(strings, ...values);
+    expect(flat.sql).toContain(`WHERE "id" = ? AND "status" = 'building' AND "operationId" = ?`);
+    expect(flat.values).toEqual(['d1', 'op-1']);
+    expect(ownedStepRunSql(row).values).toEqual(['d1', 'op-1']);
   });
 });

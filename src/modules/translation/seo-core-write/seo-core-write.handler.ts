@@ -23,7 +23,7 @@ import { SeoProvidersConfig } from '../../seo-core/providers/seo-providers.confi
 import { rankedGscHits } from '../../seo-core/seo-gsc';
 import { normalizeSeoPhrase } from '../../seo-core/seo-normalize';
 import { SeoCoreService, type SeoBuildInput } from '../../seo-core/seo-core.service';
-import { ownsStepRun } from '../content-draft/step-run';
+import { ownedStepRunSql, ownsStepRun } from '../content-draft/step-run';
 import { draftRowOf, runTaskInput } from '../draft-quality/run-regen';
 import { failRun, finishRun, stepGone } from '../draft-quality/run-steps';
 import { callShaped } from '../llm-shaped-call';
@@ -106,7 +106,7 @@ export async function persistSeoRun(
         (COALESCE(("data"->>'providerCostUsd')::numeric, 0) + ${delta.toString()}::numeric)::text
       ),
       "updatedAt" = ${utcTimestamp(new Date())}
-    WHERE "id" = ${row.id} AND "status" = 'building' AND "operationId" = ${row.operationId}`;
+    WHERE ${ownedStepRunSql(row)}`;
   if (count > 0) row.data = seoWriteDataJson(data) as Prisma.JsonValue;
   return count > 0;
 }
@@ -131,7 +131,7 @@ export async function addSeoRunProviderCost(
         to_jsonb((COALESCE(("data"->>'providerCostUsd')::numeric, 0) + ${costUsd.toString()}::numeric)::text)
       ),
       "updatedAt" = ${utcTimestamp(new Date())}
-    WHERE "id" = ${row.id} AND "status" = 'building' AND "operationId" = ${row.operationId}`;
+    WHERE ${ownedStepRunSql(row)}`;
 }
 
 /**

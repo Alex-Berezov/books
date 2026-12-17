@@ -30,6 +30,13 @@ import {
 } from './seo-core-write.data';
 import { SeoCoreWriteHandler } from './seo-core-write.handler';
 
+/** Вызов сырого запроса со вложенным `Prisma.sql` — одним текстом с `?` и плоскими значениями. */
+function flatSql(call: readonly unknown[]): { sql: string; values: unknown[] } {
+  const [strings, ...values] = call as [TemplateStringsArray, ...unknown[]];
+  const { sql, values: flat } = Prisma.sql(strings, ...values);
+  return { sql, values: flat };
+}
+
 /**
  * Шаги хода «Build SEO core» (`F09-3`, `tech.md` §4): одна задача — один шаг; затравка → расширение
  * моделью → чистка → частота (пропуск) → разметка пакетами → запись ядра; ответ не по форме — отказ
@@ -417,11 +424,12 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     ).owns;
     const tx = { $queryRaw: jest.fn().mockResolvedValue([]) };
     await expect(owns(tx)).resolves.toBe(false);
-    const sql = (tx.$queryRaw.mock.calls[0] as unknown as [TemplateStringsArray])[0].join('?');
+    const flat = flatSql(tx.$queryRaw.mock.calls[0] as unknown[]);
+    const sql = flat.sql;
     expect(sql).toContain('FOR UPDATE');
     expect(sql).toContain(`"status" = 'building'`);
     // параметры: строка хода и его операция — чужая операция ядро не пишет
-    expect((tx.$queryRaw.mock.calls[0] as unknown[]).slice(1)).toEqual(['d1', 'op-1']);
+    expect(flat.values).toEqual(['d1', 'op-1']);
     expect(sql).toContain('"operationId" =');
     tx.$queryRaw.mockResolvedValueOnce([{ id: 'd1' }]);
     await expect(owns(tx)).resolves.toBe(true);
@@ -467,8 +475,8 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
     );
     expect(await handler.handler.run(TASK, ctx)).toEqual({ kind: 'done' });
     expect(writeTx.$executeRaw).toHaveBeenCalledTimes(1);
-    const [sql, json, delta, , id, operationId] = writeTx.$executeRaw.mock.calls[0] as unknown as [
-      TemplateStringsArray,
+    const flat = flatSql(writeTx.$executeRaw.mock.calls[0] as unknown as [TemplateStringsArray]);
+    const [json, delta, , id, operationId] = flat.values as [
       string,
       string,
       unknown,
@@ -476,7 +484,8 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
       string,
     ];
     // та же запись, что `persist`: траты прибавкой разницы, под условием «ход этой операции»
-    expect(sql.join('?')).toContain('jsonb_build_object');
+    expect(flat.sql).toContain('jsonb_build_object');
+    expect(flat.sql).toContain(`"status" = 'building' AND "operationId" = ?`);
     expect([delta, id, operationId]).toEqual(['0', 'd1', 'op-1']);
     const marked = readSeoWriteData(JSON.parse(json));
     expect(marked.step).toBe(7);
@@ -860,15 +869,10 @@ describe('SeoCoreWriteHandler (F09-3)', () => {
         c[0].join('?').includes('jsonb_set('),
       );
       expect(adds).toHaveLength(1);
-      const [sql, cost, , id, operationId] = adds[0] as unknown as [
-        TemplateStringsArray,
-        string,
-        unknown,
-        string,
-        string,
-      ];
-      expect(sql.join('?')).toContain('jsonb_set(');
-      expect(sql.join('?')).toContain(`"status" = 'building' AND "operationId" = ?`);
+      const flat = flatSql(adds[0] as unknown as [TemplateStringsArray]);
+      const [cost, , id, operationId] = flat.values as [string, unknown, string, string];
+      expect(flat.sql).toContain('jsonb_set(');
+      expect(flat.sql).toContain(`"status" = 'building' AND "operationId" = ?`);
       expect([cost, id, operationId]).toEqual(['0.075', 'd1', 'op-1']);
     });
 

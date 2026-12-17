@@ -230,9 +230,27 @@ describe('SeoService (unit)', () => {
       expect(prisma.bookVersion.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.bookVersion.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          include: { book: { select: { slug: true } }, _count: VERSION_TRAITS_COUNT },
+          select: {
+            id: true,
+            bookId: true,
+            authorId: true,
+            primaryCategoryId: true,
+            seoId: true,
+            language: true,
+            slug: true,
+            status: true,
+            type: true,
+            title: true,
+            author: true,
+            description: true,
+            coverImageUrl: true,
+            book: { select: { slug: true } },
+            _count: VERSION_TRAITS_COUNT,
+          },
         }),
       );
+      const args = prisma.bookVersion.findMany.mock.calls[0][0];
+      expect(args.include).toBeUndefined();
     });
 
     // `F09-9` п.7b: признаки шаблона берутся у выбранной версии языка, а не у первой в списке.

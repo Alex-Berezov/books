@@ -17,6 +17,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { parseJsonStringArray } from '../../shared/prisma/json-string-array.util';
 import { utcTimestamp } from '../../shared/prisma/utc-timestamp';
 import { bookCardSlug } from '../book/book-card';
+import { hasReaderOf } from '../book/version-traits';
 import type { AddSeoKeywordDto } from './dto/add-seo-keyword.dto';
 import type { BulkSeoKeywordsDto } from './dto/bulk-seo-keywords.dto';
 import type { UpdateSeoKeywordDto } from './dto/update-seo-keyword.dto';
@@ -141,12 +142,6 @@ export interface SeoBuildMeasure {
   gscAt?: Date;
   hasFailedRegion?: boolean;
 }
-
-const SEO_NO_MEASURE: SeoBuildMeasure = {
-  volumes: null,
-  volumeSource: 'estimate',
-  gsc: null,
-};
 
 /** Группы измеренных строк по их месту во входе: только строки с числом (`measuredTiers`). */
 function rankedTiers(volumes: readonly (number | null)[]): Map<number, SeoVolumeTier> {
@@ -276,8 +271,8 @@ export class SeoCoreService {
     versionId: string,
     rows: readonly SeoBuildRow[],
     costUsd: Prisma.Decimal,
-    run: SeoBuildRunHooks = {},
-    measure: SeoBuildMeasure = SEO_NO_MEASURE,
+    run: SeoBuildRunHooks,
+    measure: SeoBuildMeasure,
   ): Promise<number | null> {
     const { ctx } = await this.context(versionId);
     const built = new Map(rows.map((row) => [row.normalized, row] as const));
@@ -639,7 +634,7 @@ export class SeoCoreService {
     const ctx: SeoDistributeContext = {
       // Один разбор названий с покрытием (`seoRuleNames`, решение `F09 | F09-5 круг 6`).
       ...seoRuleNames(version),
-      hasReader: version.type === 'text' && version.chapters.length > 0,
+      hasReader: hasReaderOf(version.type, version.chapters.length),
       entities: visible.map(({ id, forms }) => ({ id, forms })),
       // Скрытая сущность — страницы нет: правило 2 к ней не привязывает (Q5).
       hiddenEntities: entities.filter((e) => !e.visible).map(({ id, forms }) => ({ id, forms })),

@@ -10,6 +10,15 @@ import { startConflict } from './start-conflict';
 export type StepRunRow = ContentDraft & { operation: LlmOperation };
 
 /**
+ * Условие «ход строится этой операцией» в сыром SQL — одно на проверку владения (`ownsStepRun`)
+ * и сырые записи данных хода (`persistSeoRun`, `addSeoRunProviderCost`). `finishRun`
+ * и `persistStepData` (`draft-quality/run-steps.ts`) держат его формой `where` (равносильно:
+ * `ContentDraft.operationId` обязателен).
+ */
+export const ownedStepRunSql = (row: Pick<ContentDraft, 'id' | 'operationId'>): Prisma.Sql =>
+  Prisma.sql`"id" = ${row.id} AND "status" = 'building' AND "operationId" = ${row.operationId}`;
+
+/**
  * Ход ещё строится этой операцией — строка хода под замком транзакции записи хода (`SELECT … FOR
  * UPDATE`): отмена ждёт конца записи или опережает её, и тогда ход ничего не пишет. Одна проверка
  * на шаговые ходы, которые пишут сами (`seo_core_write`, `faq_write`).
@@ -20,7 +29,7 @@ export async function ownsStepRun(
 ): Promise<boolean> {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "ContentDraft"
-    WHERE "id" = ${row.id} AND "status" = 'building' AND "operationId" = ${row.operationId}
+    WHERE ${ownedStepRunSql(row)}
     FOR UPDATE`;
   return rows.length > 0;
 }

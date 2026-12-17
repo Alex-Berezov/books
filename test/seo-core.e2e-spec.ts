@@ -136,6 +136,8 @@ describe('SEO core e2e (F09-1)', () => {
       versionId,
       input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
       new Prisma.Decimal(0),
+      {},
+      { volumes: null, volumeSource: 'estimate', gsc: null },
     );
     return (await auth(http().get(base(versionId))).expect(200)).body as Core;
   };

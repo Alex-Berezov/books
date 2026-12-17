@@ -658,7 +658,23 @@ export class SeoService {
       where: { bookId, status: 'published' },
       // `LEGACY-484`: ниже запасной `versions[0]` — без порядка он менялся бы между запросами.
       orderBy: { language: 'asc' },
-      include: { book: { select: { slug: true } }, _count: VERSION_TRAITS_COUNT },
+      select: {
+        id: true,
+        bookId: true,
+        authorId: true,
+        primaryCategoryId: true,
+        seoId: true,
+        language: true,
+        slug: true,
+        status: true,
+        type: true,
+        title: true,
+        author: true,
+        description: true,
+        coverImageUrl: true,
+        book: { select: { slug: true } },
+        _count: VERSION_TRAITS_COUNT,
+      },
     });
 
     const available = versions.map((v) => v.language);

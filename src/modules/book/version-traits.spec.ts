@@ -1,4 +1,4 @@
-import { isFreeOnSite, versionTraits } from './version-traits';
+import { hasReaderOf, isFreeOnSite, versionTraits } from './version-traits';
 
 /**
  * Признаки версии (`F09-9` п.7b, решение `F09 | F09-9 п.7b` 4а, 8): читалка — только у текстовой версии
@@ -14,6 +14,13 @@ describe('versionTraits (F09-9 7b)', () => {
       hasSummary: false,
       hasAnalysis: false,
     });
+  });
+
+  it('hasReaderOf is the one reader rule: text type and at least one chapter', () => {
+    expect(hasReaderOf('text', 1)).toBe(true);
+    expect(hasReaderOf('text', 0)).toBe(false);
+    expect(hasReaderOf('referral', 5)).toBe(false);
+    expect(hasReaderOf('audio', 5)).toBe(false);
   });
 
   it('a referral or audio version with chapters has no reader', () => {
