@@ -276,7 +276,7 @@ jobs:
       # ⚠️ Образ берётся локальный (`books-app:ci-<sha>`), в реестр за ним не ходят:
       # путь слияния ничего не публикует, и `LEGACY-241` это закрепляет отдельным кейсом.
       - name: 📋 Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         continue-on-error: true
         with:
           image: books-app:ci-${{ github.sha }}
