@@ -1,6 +1,7 @@
 import { LlmStageDefinition, LlmStageRegistry } from '../../llm/llm-stages.registry';
 import { CHECK_CALL_TIMEOUT_MS, CHECK_REASONING_ANSWER_RESERVE } from '../check/check.constants';
 import { GPT_TERRA_MODEL } from '../translate/translate.constants';
+import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 
 /**
  * Этапы хода анализа «Write Analysis» (`F07-1a`; `features/F07-analysis-autofill/tech.md` §2):
@@ -176,3 +177,9 @@ export const ACCEPT_ALL_SKIP_CODES = [
   ANALYSIS_PROPOSAL_CHANGED,
 ] as const;
 export type AcceptAllSkipCode = (typeof ACCEPT_ALL_SKIP_CODES)[number];
+
+/**
+ * Ошибка отказа «список источников полон» (`ANALYSIS_WRITE_REFUSED`): одна строка у отказа
+ * и у «Accept all», который такой отказ не повторяет - чужая запись его не снимет (`T237`).
+ */
+export const SOURCES_FULL_ERROR = `sources: at most ${BOOK_ANALYSIS_LIMITS.sources} sources`;

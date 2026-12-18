@@ -33,6 +33,7 @@ import {
   ANALYSIS_REGEN_IN_PROGRESS,
   CORE_STEP,
   ANALYSIS_WRITE_REFUSED,
+  SOURCES_FULL_ERROR,
 } from './analysis-write.constants';
 import {
   ANALYSIS_TARGETS,
@@ -53,6 +54,7 @@ import {
   ThemeLinks,
   withItem,
   mergedLinks,
+  removedKeys,
   withRegenTaken,
   withSources,
   withStepFixes,
@@ -143,7 +145,7 @@ function sourcesFull() {
     error: 'Conflict',
     code: ANALYSIS_WRITE_REFUSED,
     message: `The list of sources is full (at most ${BOOK_ANALYSIS_LIMITS.sources}): free some room or regenerate the block`,
-    errors: [`sources: at most ${BOOK_ANALYSIS_LIMITS.sources} sources`],
+    errors: [SOURCES_FULL_ERROR],
   });
 }
 
@@ -219,10 +221,17 @@ export function writable(
   );
 }
 
+/** Пустое множество ключей тем: снимать нечего. */
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+/** Пустые связи тем: снять ключи (`drop`) можно и там, где связей хода нет. */
+const NO_LINKS: ThemeLinks = { characters: {}, keyQuotes: {} };
+
 /**
  * `themeKeys` шага 3 поверх сохранённого блока (`characters` по ключу, `keyQuotes` по отпечатку
  * текста): только ключи записанных тем, без повторов, в предел импорта - лишнее отрезано
- * (`LIMIT_OUT`). Ничего не изменилось - `null`.
+ * (`LIMIT_OUT`). Ключи `drop` (темы, которые убирает ждущее предложение тем) снимаются и с самого
+ * элемента (решение арбитра `T237 | LEGACY-514`). Ничего не изменилось - `null`.
  */
 function linkThemes<T extends { themeKeys?: string[] | null }>(
   base: readonly T[],
@@ -231,14 +240,16 @@ function linkThemes<T extends { themeKeys?: string[] | null }>(
   themeKeys: ReadonlySet<string>,
   block: string,
   cut: StepFix[],
+  drop: ReadonlySet<string>,
 ): T[] | null {
   const max = BOOK_ANALYSIS_LIMITS.themeKeys;
   let changed = false;
   const out = base.map((element) => {
     const id = idOf(element);
-    const keys = (links[id] ?? []).filter((key) => themeKeys.has(key));
-    if (keys.length === 0) return element;
-    const merged = [...new Set([...(element.themeKeys ?? []), ...keys])];
+    const keys = (links[id] ?? []).filter((key) => themeKeys.has(key) && !drop.has(key));
+    const own = (element.themeKeys ?? []).filter((key) => !drop.has(key));
+    if (keys.length === 0 && own.length === (element.themeKeys ?? []).length) return element;
+    const merged = [...new Set([...own, ...keys])];
     if (merged.length > max) {
       cut.push({
         code: 'LIMIT_OUT',
@@ -271,6 +282,7 @@ function linkBlock(
   links: ThemeLinks,
   themeKeys: ReadonlySet<string>,
   cut: StepFix[],
+  drop: ReadonlySet<string>,
 ): unknown[] | null {
   return block === 'characters'
     ? linkThemes(
@@ -280,6 +292,7 @@ function linkBlock(
         themeKeys,
         block,
         cut,
+        drop,
       )
     : linkThemes(
         list as Array<{ text: string; themeKeys?: string[] | null }>,
@@ -288,6 +301,7 @@ function linkBlock(
         themeKeys,
         block,
         cut,
+        drop,
       );
 }
 
@@ -298,7 +312,8 @@ const relinked = (
   links: ThemeLinks,
   themeKeys: ReadonlySet<string>,
   cut: StepFix[],
-): unknown[] | null => linkBlock(block, stored[block] ?? [], links, themeKeys, cut);
+  drop: ReadonlySet<string> = NO_KEYS,
+): unknown[] | null => linkBlock(block, stored[block] ?? [], links, themeKeys, cut, drop);
 
 /**
  * Герои или цитаты шагов 1-2 с `themeKeys` из связей тем шага 3 хода по ключу героя и отпечатку
@@ -311,9 +326,10 @@ export function withThemeLinks(
   links: ThemeLinks | null,
   themeKeys: ReadonlySet<string>,
   cut: StepFix[],
+  drop: ReadonlySet<string> = NO_KEYS,
 ): unknown {
-  if (!links || !Array.isArray(value) || !isLinkBlock(target)) return value;
-  return linkBlock(target, value, links, themeKeys, cut) ?? value;
+  if ((!links && drop.size === 0) || !Array.isArray(value) || !isLinkBlock(target)) return value;
+  return linkBlock(target, value, links ?? NO_LINKS, themeKeys, cut, drop) ?? value;
 }
 
 /** Связи тем, которые уже лежат в анализе, - по ключу героя и отпечатку цитаты (`T196`). */
@@ -334,19 +350,65 @@ const themeKeysOf = (themes: unknown): Set<string> =>
  */
 function keptThemeKeys(data: AnalysisWriteData, stored: StoredBookAnalysis): Set<string> {
   const saved = themeKeysOf(stored.themes);
-  const next = data.items.find(
-    (item) =>
-      item.target === 'themes' &&
-      !item.links &&
-      // Устаревшее предложение (редактор правил темы, его «Accept» - 409) не решает, какие связи
-      // остаются: у `proposed` отпечаток обязан быть равен отпечатку сохранённых тем (`T219`).
-      ((item.outcome === 'proposed' && item.hash === blockPrint(stored.themes)) ||
-        item.outcome === 'waiting') &&
-      Array.isArray(item.value),
-  );
+  const next = pendingThemes(data, stored, true);
   if (!next) return saved;
   const coming = themeKeysOf(next.value);
   return new Set([...saved].filter((key) => coming.has(key)));
+}
+
+/**
+ * Ждущее решения предложение тем хода - один отбор у `keptThemeKeys` и `removedThemeKeys`.
+ * Устаревшее предложение (редактор правил темы, его «Accept» - 409) не решает ничего: у `proposed`
+ * отпечаток обязан быть равен отпечатку сохранённых тем (`T219`). `waiting` - итог перегенерации до
+ * решения: связи сайта он уже решает (`keptThemeKeys`), снятие ключей - нет (`removedThemeKeys`;
+ * флаг `isWaitingIncluded`).
+ */
+function pendingThemes(
+  data: AnalysisWriteData,
+  stored: StoredBookAnalysis,
+  isWaitingIncluded: boolean,
+): AnalysisItem | undefined {
+  return data.items.find(
+    (item) =>
+      item.target === 'themes' &&
+      !item.links &&
+      ((item.outcome === 'proposed' && item.hash === blockPrint(stored.themes)) ||
+        (isWaitingIncluded && item.outcome === 'waiting')) &&
+      Array.isArray(item.value),
+  );
+}
+
+/**
+ * Ключи сохранённых тем, которые убирает ждущее неустаревшее предложение тем: из `themeKeys` героев
+ * и цитат хода они снимаются - иначе «Accept» тем отбивался бы висячей ссылкой (решение арбитра
+ * `T237 | LEGACY-514`, A1).
+ */
+function removedThemeKeys(data: AnalysisWriteData, stored: StoredBookAnalysis): Set<string> {
+  // Только предложение тем: итог перегенерации до решения (`waiting`) ещё не версия тем - его
+  // отмена вернула бы тему, а связь уже снята (/qa T237, code-review).
+  const next = pendingThemes(data, stored, false);
+  return next ? removedKeys(themeKeysOf(stored.themes), themeKeysOf(next.value)) : new Set();
+}
+
+/**
+ * Ключи тем в `themeKeys` значения героев или цитат, которых нет среди `themes`: записанные, они
+ * отбили бы запись висячей ссылкой - например, значение предложения героев с ключом темы, которую
+ * уже убрало принятое предложение тем (/qa T237, code-review: темы приняты раньше героев).
+ */
+function strayThemeKeys(value: unknown, themes: ReadonlySet<string>): Set<string> {
+  if (!Array.isArray(value)) return new Set();
+  const keys = (value as Array<{ themeKeys?: string[] | null }>).flatMap((v) => v.themeKeys ?? []);
+  return new Set(keys.filter((key) => !themes.has(key)));
+}
+
+/** Ключи, снимаемые с героев и цитат значения: убираемые предложением тем и висячие. */
+function droppedThemeKeys(
+  data: AnalysisWriteData,
+  stored: StoredBookAnalysis,
+  value: unknown,
+  themes: ReadonlySet<string>,
+): Set<string> {
+  return new Set([...removedThemeKeys(data, stored), ...strayThemeKeys(value, themes)]);
 }
 
 /**
@@ -412,7 +474,8 @@ export function planStep(
     const cut: StepFix[] = only !== undefined ? [] : plan.cut;
     // Перегенерация героев или цитат (`F07-1b`): связи тем шага 3 вливаются заново по ключам.
     if (only !== undefined && !item.links) {
-      value = withThemeLinks(item.target, value, data.themeLinks, themeKeys, cut);
+      const drop = droppedThemeKeys(data, state.stored, value, themeKeys);
+      value = withThemeLinks(item.target, value, data.themeLinks, themeKeys, cut, drop);
     }
     if (item.links) {
       value = relinked(item.target as LinkBlock, state.stored, links, themeKeys, plan.cut);
@@ -545,6 +608,9 @@ function acceptPlan(
         state.published ? storedLinks(state.stored) : data.themeLinks,
         state.published ? keptThemeKeys(data, state.stored) : themeKeysOf(state.stored.themes),
         cut,
+        // Ключ темы, которую убирает ждущее предложение тем или которой в анализе уже нет, из
+        // значения не пишется (A1).
+        droppedThemeKeys(data, state.stored, item.value, themeKeysOf(state.stored.themes)),
       );
   const dto = importBodyOf(item.target, value, state.stored, language) as unknown as Record<
     string,
@@ -555,9 +621,21 @@ function acceptPlan(
   if (own.adds) dto.sources = own.merged;
   let linked: LinkBlock[] = [];
   // Темы из перегенерации несут свои связи (`pendingLinks`); темы шага - связи хода.
-  const themeLinks = linksOfItem(data, item);
+  // Предложение тем с `IMPORT_INVALID` (перегенерация убрала связанную тему) ключи у своих блоков
+  // не снимает - его «Accept» 409 (решение арбитра `F07 | F07-2b`; `T237 | LEGACY-514`, P). Иначе
+  // связей нет - свои блоки всё равно теряют ключи убранных тем (/qa T237, code-review).
+  const flagged = item.remarks.some((remark) => remark.code === 'IMPORT_INVALID');
+  const themeLinks = linksOfItem(data, item) ?? (flagged ? null : NO_LINKS);
   if (item.target === 'themes' && !item.links && Array.isArray(value) && themeLinks) {
-    const own = themeLinkWrites(data, themeLinks, value as Array<{ key: string }>, state, cut);
+    const own = themeLinkWrites(
+      data,
+      themeLinks,
+      value as Array<{ key: string }>,
+      state,
+      cut,
+      undefined,
+      !flagged,
+    );
     Object.assign(dto, own.bodies);
     linked = own.linked;
   }
@@ -589,13 +667,16 @@ function themeLinkWrites(
   state: BlockState,
   cut: StepFix[],
   refused: (block: LinkBlock) => boolean = () => false,
+  isDropAllowed = true,
 ): { bodies: Partial<Record<LinkBlock, unknown[]>>; linked: LinkBlock[] } {
   const keys = new Set(themes.map((theme) => theme.key));
+  // Блоки, которыми ход владеет, теряют ключи убранных тем той же записью (`T237`, Границы п.4).
+  const drop = isDropAllowed ? removedKeys(themeKeysOf(state.stored.themes), keys) : NO_KEYS;
   const bodies: Partial<Record<LinkBlock, unknown[]>> = {};
   const linked: LinkBlock[] = [];
   for (const block of LINK_BLOCKS) {
     if (!writable(data, block, state) || refused(block)) continue;
-    const next = relinked(block, state.stored, links, keys, cut);
+    const next = relinked(block, state.stored, links, keys, cut, drop);
     if (next !== null) {
       bodies[block] = next;
       linked.push(block);
@@ -623,6 +704,19 @@ function afterThemesWrite(
       : syncLinks(next, block, saved, links, keys, skip, true);
   }
   return next;
+}
+
+/**
+ * Свои блоки героев и цитат, записанные вместе с темами (ключи убранных тем сняты), - как после
+ * своей записи: предложения на них сверяются с записанным (`afterOwnWrite`).
+ */
+function afterLinkedWrite(
+  data: AnalysisWriteData,
+  linked: readonly LinkBlock[],
+  saved: StoredBookAnalysis,
+  skip: number,
+): AnalysisWriteData {
+  return linked.reduce((next, block) => afterOwnWrite(next, block, saved, skip), data);
 }
 
 /**
@@ -726,7 +820,8 @@ function applyAccept(
   if (item.links) next = afterLinksAccept(next, item, saved);
   // Принятые темы перегенерации уже вошли в связи хода (`withRegenTaken`).
   const links = next.themeLinks;
-  if (!links) return next;
+  // Связей нет - свои блоки, потерявшие ключи убранных тем, всё равно записаны (/qa T237).
+  if (!links) return afterLinkedWrite(next, plan.linked, saved, index);
   if (item.target === 'themes' && !item.links) {
     return afterThemesWrite(next, links, saved, plan.linked, index);
   }

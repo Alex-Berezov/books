@@ -893,15 +893,23 @@ function keptLinks(
 ): ThemeLinks | null {
   if (!links || item.target !== 'themes' || item.links) return links;
   if (!Array.isArray(written) || !Array.isArray(before)) return links;
-  const keys = new Set((written as Array<{ key: string }>).map((theme) => theme.key));
-  const removed = new Set(
-    (before as Array<{ key: string }>).map((theme) => theme.key).filter((key) => !keys.has(key)),
+  const removed = removedKeys(
+    (before as Array<{ key: string }>).map((theme) => theme.key),
+    new Set((written as Array<{ key: string }>).map((theme) => theme.key)),
   );
   const keep = (byId: Record<string, string[]>) =>
     Object.fromEntries(
       Object.entries(byId).map(([id, list]) => [id, list.filter((key) => !removed.has(key))]),
     );
   return { characters: keep(links.characters), keyQuotes: keep(links.keyQuotes) };
+}
+
+/**
+ * Ключи тем, которые были (`before`) и которых после не будет (`after`): одно правило «тема убрана»
+ * у связей хода (`keptLinks`) и у снятия ключей с героев и цитат (`T237`, `LEGACY-514`).
+ */
+export function removedKeys(before: Iterable<string>, after: ReadonlySet<string>): Set<string> {
+  return new Set([...before].filter((key) => !after.has(key)));
 }
 
 /** Связи тем `added` поверх `base`: ключи тем героя или цитаты объединяются, порядок - прежние, затем новые. */

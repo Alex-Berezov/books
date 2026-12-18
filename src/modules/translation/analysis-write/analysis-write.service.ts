@@ -59,12 +59,15 @@ import {
 import { contextUpperChars } from '../translate/translate-estimate';
 import {
   ACCEPT_ALL_SKIP_CODES,
+  type AcceptAllSkipCode,
   ANALYSIS_ITEM_NOT_PROPOSED,
   ANALYSIS_ITEM_NOT_REGENERABLE,
   ANALYSIS_ITEM_UNKNOWN,
   ANALYSIS_REGEN_IN_PROGRESS,
   ANALYSIS_WRITE_NOT_READY,
+  ANALYSIS_WRITE_REFUSED,
   NOT_REGENERABLE,
+  SOURCES_FULL_ERROR,
   REGENERABLE_STEPS,
 } from './analysis-write.constants';
 import {
@@ -103,6 +106,31 @@ const DISCARD_ATTEMPTS = 3;
 function acceptRank(item: AnalysisItem): number {
   if (item.links) return Number.MAX_SAFE_INTEGER;
   return item.step === THEMES_STEP ? 0 : item.step;
+}
+
+/**
+ * Отказ записи только из-за полного списка источников (`SOURCES_FULL_ERROR`): чужая запись его не
+ * снимет, повторять незачем (/qa T237).
+ */
+function sourcesOnly(error: ConflictException): boolean {
+  const body = error.getResponse() as { errors?: unknown };
+  const errors = Array.isArray(body.errors) ? body.errors : [];
+  return errors.length > 0 && errors.every((e) => e === SOURCES_FULL_ERROR);
+}
+
+/**
+ * Причина пропуска пункта: `code` - новая причина на месте прежней (порядок `skipped` - порядок
+ * первых попыток), без `code` - причина снимается (`T237`).
+ */
+function setReason(
+  reasons: AnalysisAcceptAllSkippedDto[],
+  index: number,
+  code?: AcceptAllSkipCode,
+): void {
+  const place = reasons.findIndex((reason) => reason.index === index);
+  if (code && place !== -1) reasons[place] = { index, code };
+  else if (code) reasons.push({ index, code });
+  else if (place !== -1) reasons.splice(place, 1);
 }
 
 /**
@@ -376,6 +404,10 @@ export class AnalysisWriteService {
    * обрывает его только 409 хода (ход больше не `ready`) и прочие отказы - с тем, что уже записано
    * (`acceptedIndexes`). Пропущенные пункты с кодом своего 409 уходят в ответ (`skipped`, решение
    * арбитра `F07 | F07-3`, п.7): иначе вкладка не знает, почему пункт остался предложением.
+   * Пункт с `ANALYSIS_WRITE_REFUSED` (любой, кроме «список источников полон») проход пробует
+   * снова, если после его отказа записан хоть один пункт: так темы, пока герой держит ключ
+   * убираемой темы, принимаются после героев (`T237`, `LEGACY-514`). Принят со второй попытки -
+   * из `skipped` уходит; отбит снова - на месте первой попытки с кодом последнего отказа.
    * `confirm.items` (`T196`): принимаются только показанные предложения - связи, рождённые в этом
    * проходе, редактор не видел, они остаются. 409 о подтверждении и отметке «прочитано» - про
    * версию, а не про пункт: проход обрывается.
@@ -407,6 +439,11 @@ export class AnalysisWriteService {
     onWrite: () => void,
   ): Promise<void> {
     const shown = shownProposals(confirm);
+    // Пункт, отбитый записью (`ANALYSIS_WRITE_REFUSED`: темы, пока герои держат ключ убранной
+    // темы), - снова в проход, если после отказа что-то записано (`T237`, `LEGACY-514`): число
+    // записанных на момент отказа. Записей конечное число - повторы тоже.
+    const refusedAt = new Map<number, number>();
+    let taken = 0;
     await acceptInTurn(
       async (accepted) => {
         const next = readAnalysisData((await this.row(id)).data)
@@ -417,7 +454,7 @@ export class AnalysisWriteService {
               !item.regen &&
               shown.has(index) &&
               !accepted.includes(index) &&
-              !skipped.has(index),
+              (!skipped.has(index) || (refusedAt.get(index) ?? taken) < taken),
           )
           .sort((a, b) => acceptRank(a.item) - acceptRank(b.item) || a.index - b.index)[0];
         return next?.index ?? null;
@@ -425,6 +462,8 @@ export class AnalysisWriteService {
       async (index) => {
         try {
           await this.fields.accept(row, index, shown.of(index), { noteSeo: false });
+          taken += 1;
+          setReason(reasons, index);
           onWrite();
           return true;
         } catch (error) {
@@ -441,12 +480,13 @@ export class AnalysisWriteService {
             throw llmTaskConflict(code, error.message, { skipped: reasons });
           }
           skipped.add(index);
+          if (code === ANALYSIS_WRITE_REFUSED && !sourcesOnly(error)) refusedAt.set(index, taken);
+          else refusedAt.delete(index);
           const known = ACCEPT_ALL_SKIP_CODES.find((c) => c === code);
           // Пункт уже не предложение (его принял другой запрос) - причины показывать нечего;
           // иной 409 пункта - не из закрытого списка причин: в журнал, чтобы не потерять молча.
-          if (known) {
-            reasons.push({ index, code: known });
-          } else if (code !== ANALYSIS_ITEM_NOT_PROPOSED) {
+          setReason(reasons, index, known);
+          if (!known && code !== ANALYSIS_ITEM_NOT_PROPOSED) {
             this.logger.warn(`Accept all of run ${id}: item ${index} skipped with ${code}`);
           }
           return false;

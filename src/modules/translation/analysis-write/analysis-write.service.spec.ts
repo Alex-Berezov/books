@@ -20,6 +20,7 @@ import {
   analysisDataJson,
   emptyAnalysisData,
 } from './analysis-write.data';
+import { SOURCES_FULL_ERROR } from './analysis-write.constants';
 import { analysisReadyGate, type AnalysisWriteFields } from './analysis-write.fields';
 import type { AnalysisWriteHandler } from './analysis-write.handler';
 import { AnalysisWriteService } from './analysis-write.service';
@@ -469,12 +470,7 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     },
   );
 
-  it.each([
-    'ANALYSIS_WRITE_REFUSED',
-    'ANALYSIS_BLOCK_CHANGED',
-    'ANALYSIS_REGEN_IN_PROGRESS',
-    'ANALYSIS_PROPOSAL_CHANGED',
-  ])(
+  it.each(['ANALYSIS_BLOCK_CHANGED', 'ANALYSIS_REGEN_IN_PROGRESS', 'ANALYSIS_PROPOSAL_CHANGED'])(
     'a 409 %s of the proposal itself skips it, the rest of the pass goes on; the answer names it in skipped (/fix 2 blocker 5, /fix 3 blocker 2; F07-3a)',
     async (code) => {
       const s = setup(rowOf([item('themes'), item('characters'), item('keyQuotes')]));
@@ -490,6 +486,111 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     },
   );
 
+  it('a 409 ANALYSIS_WRITE_REFUSED is tried once more after a later write and stays in skipped once if refused again (T237, LEGACY-514)', async () => {
+    const s = setup(rowOf([item('themes'), item('characters'), item('keyQuotes')]));
+    s.fields.accept.mockImplementation((_row: unknown, index: number) =>
+      index === 1
+        ? Promise.reject(llmTaskConflict('ANALYSIS_WRITE_REFUSED', 'refused'))
+        : Promise.resolve(),
+    );
+    const answer = await s.service.acceptAll('d1');
+    expect(answer.skipped).toEqual([{ index: 1, code: 'ANALYSIS_WRITE_REFUSED' }]);
+    // Повтор - только после записи позже отказа: 2 записан после 1, второй отказ 1 - конец.
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1, 2, 1,
+    ]);
+  });
+
+  it('a 409 ANALYSIS_WRITE_REFUSED for a full list of sources is not tried again: another write does not free it (T237, /qa)', async () => {
+    const s = setup(rowOf([item('themes'), item('characters')]));
+    s.fields.accept.mockImplementation((_row: unknown, index: number) =>
+      index === 0
+        ? Promise.reject(
+            llmTaskConflict('ANALYSIS_WRITE_REFUSED', 'full', { errors: [SOURCES_FULL_ERROR] }),
+          )
+        : Promise.resolve(),
+    );
+    const answer = await s.service.acceptAll('d1');
+    expect(answer.skipped).toEqual([{ index: 0, code: 'ANALYSIS_WRITE_REFUSED' }]);
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1,
+    ]);
+  });
+
+  it('a refusal for full sources together with a dangling link is tried again (T237, /qa)', async () => {
+    const s = setup(rowOf([item('themes'), item('characters')]));
+    s.fields.accept.mockImplementation((_row: unknown, index: number) =>
+      index === 0
+        ? Promise.reject(
+            llmTaskConflict('ANALYSIS_WRITE_REFUSED', 'refused', {
+              errors: [SOURCES_FULL_ERROR, 'characters.0.themeKeys.0: unknown theme'],
+            }),
+          )
+        : Promise.resolve(),
+    );
+    await s.service.acceptAll('d1');
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1, 0,
+    ]);
+  });
+
+  it.each([
+    [
+      'another known code: the reason is replaced in place',
+      'ANALYSIS_BLOCK_CHANGED',
+      [{ index: 0, code: 'ANALYSIS_BLOCK_CHANGED' }],
+    ],
+    ['no longer a proposal: the reason is taken away', 'ANALYSIS_ITEM_NOT_PROPOSED', []],
+  ])('a refused proposal retried with %s (T237)', async (_name, second, skipped) => {
+    const s = setup(rowOf([item('themes'), item('characters')]));
+    let tries = 0;
+    s.fields.accept.mockImplementation((_row: unknown, index: number) => {
+      if (index !== 0) return Promise.resolve();
+      tries += 1;
+      return Promise.reject(
+        llmTaskConflict(tries === 1 ? 'ANALYSIS_WRITE_REFUSED' : second, 'refused'),
+      );
+    });
+    const answer = await s.service.acceptAll('d1');
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1, 0,
+    ]);
+    expect(answer.skipped).toEqual(skipped);
+  });
+
+  it('a proposal refused again keeps its place in skipped - the order of the first tries (T237, F07-3a)', async () => {
+    const s = setup(
+      rowOf([item('themes'), item('characters'), item('keyQuotes'), item('style', { step: 2 })]),
+    );
+    s.fields.accept.mockImplementation((_row: unknown, index: number) =>
+      index === 0
+        ? Promise.reject(llmTaskConflict('ANALYSIS_WRITE_REFUSED', 'refused'))
+        : index === 1
+          ? Promise.reject(llmTaskConflict('ANALYSIS_BLOCK_CHANGED', 'changed'))
+          : Promise.resolve(),
+    );
+    const answer = await s.service.acceptAll('d1');
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1, 2, 0, 3, 0,
+    ]);
+    expect(answer.skipped).toEqual([
+      { index: 0, code: 'ANALYSIS_WRITE_REFUSED' },
+      { index: 1, code: 'ANALYSIS_BLOCK_CHANGED' },
+    ]);
+  });
+
+  it('a refused proposal accepted on its second try leaves skipped (T237, LEGACY-514)', async () => {
+    const s = setup(rowOf([item('themes'), item('characters')]));
+    s.fields.accept
+      .mockRejectedValueOnce(llmTaskConflict('ANALYSIS_WRITE_REFUSED', 'refused'))
+      .mockResolvedValue(undefined);
+    const answer = await s.service.acceptAll('d1');
+    expect(answer.skipped).toEqual([]);
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1, 0,
+    ]);
+  });
+
   it('several refused proposals are all named in skipped in the order of the tries; the accepted ones are not (F07-3a)', async () => {
     const s = setup(
       rowOf([item('themes'), item('characters'), item('keyQuotes'), item('style', { step: 2 })]),
@@ -502,7 +603,10 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
           : Promise.resolve(),
     );
     const answer = await s.service.acceptAll('d1');
-    expect(s.fields.accept).toHaveBeenCalledTimes(4);
+    // 2 отбит записью и снова пробуется после записи 3 (`T237`); 0 изменил редактор - без повтора.
+    expect((s.fields.accept.mock.calls as Array<[unknown, number]>).map(([, i]) => i)).toEqual([
+      0, 1, 2, 3, 2,
+    ]);
     expect(answer.skipped).toEqual([
       { index: 0, code: 'ANALYSIS_BLOCK_CHANGED' },
       { index: 2, code: 'ANALYSIS_WRITE_REFUSED' },
