@@ -254,7 +254,7 @@ jobs:
 
       - name: 🔍 Security Scan
         id: scan
-        uses: anchore/scan-action@3343887d815d7b07465f6fdcd395bd66508d486a # v3
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         continue-on-error: true # Don't block deployment on scan errors
         with:
           image: ${{ env.REGISTRY }}/${{ env.REPO_LOWER }}:${{ steps.version.outputs.version }}
