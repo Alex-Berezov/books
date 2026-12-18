@@ -769,6 +769,111 @@ describe('SEO core e2e (F09-1)', () => {
     });
   });
 
+  // T238: первая сборка с замером — новые строки получают частоту, дату и группу по id из ответа
+  // вставки (`createManyAndReturn`), GSC — во вставке (`Decimal`, решение арбитра `T238`, A);
+  // строка, которую вставка пропустила как дубль (параллельный писатель), замеров сборки не получает.
+  it('a first build with a measure writes volume, tier and GSC to new rows; a skipped duplicate gets none', async () => {
+    const versionId = await version();
+    const svc = app.get(SeoCoreService);
+    const input = await svc.buildInput(versionId);
+    const others = input.templates
+      .map((t) => t.normalized)
+      .filter((n) => n !== 'oblomov themes' && n !== 'oblomov quotes');
+    expect(others.length).toBeGreaterThanOrEqual(3);
+    const [unasked, askedEmpty, duplicate] = others;
+    const volumes = new Map<string, number | null>([
+      ['oblomov themes', 9000],
+      ['oblomov quotes', 0],
+      [askedEmpty, null],
+      [duplicate, 50],
+    ]);
+    // Параллельный писатель вставляет `duplicate` в той же транзакции прямо перед вставкой сборки.
+    let isDuplicateInserted = false;
+    const realTransaction = db.$transaction.bind(db) as (
+      fn: (tx: Prisma.TransactionClient) => Promise<unknown>,
+      opts?: object,
+    ) => Promise<unknown>;
+    const spy = jest.spyOn(db, '$transaction').mockImplementationOnce(((
+      fn: (tx: Prisma.TransactionClient) => Promise<unknown>,
+      opts?: object,
+    ) =>
+      realTransaction((tx) => {
+        const keywords = new Proxy(tx.seoKeyword, {
+          get(target, key, receiver) {
+            if (key !== 'createManyAndReturn') return Reflect.get(target, key, receiver) as unknown;
+            return async (args: { data: Array<{ normalized: string }> }) => {
+              const row = args.data.find((d) => d.normalized === duplicate);
+              await tx.seoKeyword.create({ data: row as Prisma.SeoKeywordUncheckedCreateInput });
+              isDuplicateInserted = true;
+              return tx.seoKeyword.createManyAndReturn(
+                args as Prisma.SeoKeywordCreateManyAndReturnArgs,
+              );
+            };
+          },
+        });
+        return fn(
+          new Proxy(tx, {
+            get: (target, key, receiver) =>
+              key === 'seoKeyword' ? keywords : (Reflect.get(target, key, receiver) as unknown),
+          }),
+        );
+      }, opts)) as never);
+    const written = await svc.writeBuild(
+      versionId,
+      input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
+      new Prisma.Decimal(0),
+      {},
+      {
+        volumes,
+        gsc: [
+          {
+            phrase: 'Oblomov quotes',
+            normalized: 'oblomov quotes',
+            impressions: 12,
+            clicks: 3,
+            position: 1.005,
+            hint: null,
+          },
+        ],
+        volumeSource: 'dataforseo',
+      },
+    );
+    spy.mockRestore();
+    expect(isDuplicateInserted).toBe(true);
+    // записано сборкой — все шаблоны, кроме пропущенного дубля
+    expect(written).toBe(input.templates.length - 1);
+    const rows = await db.seoKeyword.findMany({
+      where: { core: { bookVersionId: versionId } },
+      select: {
+        normalized: true,
+        volume: true,
+        tier: true,
+        volumeCheckedAt: true,
+        gscImpressions: true,
+        gscClicks: true,
+        gscPosition: true,
+      },
+    });
+    expect(rows).toHaveLength(input.templates.length);
+    const by = new Map(rows.map((r) => [r.normalized, r]));
+    expect(by.get('oblomov themes')).toMatchObject({ volume: 9000, tier: 'high' });
+    expect(by.get('oblomov themes')?.volumeCheckedAt).toBeInstanceOf(Date);
+    expect(by.get('oblomov quotes')).toMatchObject({
+      volume: 0,
+      tier: 'low',
+      gscImpressions: 12,
+      gscClicks: 3,
+    });
+    // позицию округляет база по `Decimal` вставки: 1.005 → 1.01 (`toFixed` дал бы 1.00)
+    expect(by.get('oblomov quotes')?.gscPosition?.toString()).toBe('1.01');
+    expect(by.get(unasked)).toMatchObject({ volume: null, tier: null, volumeCheckedAt: null });
+    // спрошена, числа нет (Q4): дата замера есть, числа и группы нет
+    expect(by.get(askedEmpty)).toMatchObject({ volume: null, tier: null });
+    expect(by.get(askedEmpty)?.volumeCheckedAt).toBeInstanceOf(Date);
+    // дубль — строка параллельного писателя: частоты и даты этой сборки у неё нет
+    expect(by.get(duplicate)).toMatchObject({ volume: null, volumeCheckedAt: null });
+  });
+
   // W1 (решение `F09 | F09-4 круг 3`, ревью круг 4): оплаченное прерванного шага — атомарной прибавкой
   // в базе: остальные данные хода не трогаются, чужая операция и закрытый ход не задеваются.
   it('the paid cost of an interrupted step is added atomically, only to its own building run', async () => {

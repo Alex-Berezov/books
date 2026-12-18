@@ -121,8 +121,17 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         findUnique: jest.fn(() => read(opts.current === undefined ? opts.keyword : opts.current)),
         update: jest.fn().mockResolvedValue({ ...KEYWORD_ROW }),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        createMany: jest.fn((args: { data: unknown[] }) =>
-          Promise.resolve({ count: args.data.length }),
+        // записанные строки приходят с id и без частоты: частоту, дату и группу пишет `writeMeasures`,
+        // GSC новой строки — во вставке (решение арбитра `T238`, A)
+        createManyAndReturn: jest.fn((args: { data: Array<{ normalized: string }> }) =>
+          Promise.resolve(
+            args.data.map((d) => ({
+              id: `new-${d.normalized}`,
+              normalized: d.normalized,
+              volume: null,
+              editorLocked: false,
+            })),
+          ),
         ),
       },
     };
@@ -219,7 +228,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
 
   const createdRows = (tx: ReturnType<typeof service>['tx']) =>
     (
-      tx.seoKeyword.createMany.mock.calls[0][0] as {
+      tx.seoKeyword.createManyAndReturn.mock.calls[0][0] as {
         data: Array<{ normalized: string; target: string } & Record<string, unknown>>;
       }
     ).data;
@@ -318,16 +327,18 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     const volumeCall = tx.$executeRaw.mock.calls[0] as unknown[];
     // R1 (решение `F09 | F09-4 круг 1`): группа измеренной строки пишется и закреплённой — по рангу
     // во всём ядре (500 из [0, 500, 100] — high, 0 — low)
+    // новая строка идёт тем же путём, по id записанной строки (T238): 100 из [0, 500, 100] — high по рангу
     expect(volumeCall.slice(2)).toEqual([
-      ['a', 'b'],
-      [0, 500],
-      ['low', 'high'],
-      [true, true],
-      [false, false],
+      ['a', 'b', 'new-обломов экранизация'],
+      [0, 500, 100],
+      ['low', 'high', 'high'],
+      [true, true, true],
+      [false, false, false],
     ]);
     const volumeSql = (volumeCall[0] as TemplateStringsArray).join('?');
     expect(volumeSql).toContain('ELSE COALESCE(v.tier::"SeoVolumeTier", k."tier") END');
     const gscCall = tx.$executeRaw.mock.calls[1] as unknown[];
+    // GSC — только прежним строкам; новой строке — во вставке (решение арбитра `T238`, A)
     expect(gscCall.slice(1)).toEqual([
       ['a', 'b'],
       [null, null],
@@ -346,15 +357,18 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
       expect.objectContaining({
         normalized: 'обломов экранизация',
         origin: 'gsc',
-        volume: 100,
-        volumeCheckedAt: expect.any(Date) as unknown,
-        tier: 'high',
+        tier: 'low',
         target: 'summary',
         gscImpressions: 7,
         gscClicks: 1,
         gscPosition: new Prisma.Decimal('4.25'),
       }),
     ]);
+    // частота новой строки в её запись не входит: её пишет `writeMeasures` (выше — `high` по рангу
+    // поверх оценки модели `low` во вставке)
+    for (const key of ['volume', 'volumeCheckedAt']) {
+      expect(createdRows(tx)[0]).not.toHaveProperty(key);
+    }
     expect(tx.seoCore.update).toHaveBeenCalledTimes(1);
     expect(tx.seoCore.update).toHaveBeenCalledWith({
       where: { id: 'core-1' },
@@ -398,12 +412,13 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
     const call = tx.$executeRaw.mock.calls[0] as unknown[];
     // прежнее число 300 в ранге, спрошена только «цитаты»
+    // новая строка не спрошена: числа и даты не получает, группа — оценка модели (COALESCE)
     expect(call.slice(2)).toEqual([
-      ['a', 'b'],
-      [300, 500],
-      ['high', 'high'],
-      [false, true],
-      [false, false],
+      ['a', 'b', 'new-обломов экранизация'],
+      [300, 500, null],
+      ['high', 'high', null],
+      [false, true, false],
+      [false, false, false],
     ]);
     expect((call[0] as TemplateStringsArray).join('?')).toContain(
       '"volumeCheckedAt" = CASE WHEN v.asked THEN ? ELSE k."volumeCheckedAt" END',
@@ -488,7 +503,10 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     const [created] = createdRows(tx);
     // Новая фраза входит и с устаревшим ответом, подсказка раздела остаётся.
     expect(created).toMatchObject({ normalized: 'обломов сон', target: 'summary' });
+    // GSC новой строки — во вставке, `writeGscColumns` только по прежним (решение арбитра `T238`, A)
     expect('gscImpressions' in (created as object)).toBe(isWritten);
+    const gscCall = tx.$executeRaw.mock.calls[0] as unknown[] | undefined;
+    expect(gscCall?.slice(1, 2)).toEqual(isWritten ? [['a']] : undefined);
     const { data } = (tx.seoCore.update.mock.calls[0] as unknown as [{ data: object }])[0];
     expect((data as { gscSyncedAt?: Date }).gscSyncedAt).toEqual(isWritten ? gscAt : undefined);
   });
@@ -526,8 +544,12 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
   // Решение `F09 | F09-8` R5: и новая строка с суммой без одной из стран - без даты замера.
   it.each([
     [true, null],
-    [false, expect.any(Date) as unknown],
+    [false, '2026-12-18T10:00:00.000Z'],
   ])('build: a new row measured with a failed region (%s)', async (hasFailedRegion, checkedAt) => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-18T10:00:00Z'),
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'],
+    });
     const { svc, tx } = service();
     const phrase = 'обломов экранизация';
     await svc.writeBuild(
@@ -542,7 +564,93 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
         hasFailedRegion,
       },
     );
-    expect(createdRows(tx)[0]).toMatchObject({ volume: 40, volumeCheckedAt: checkedAt });
+    jest.useRealTimers();
+    expect(createdRows(tx)[0]).not.toHaveProperty('volume');
+    const call = tx.$executeRaw.mock.calls[0] as unknown[];
+    expect(call.slice(2)).toEqual([['new-обломов экранизация'], [40], ['high'], [true], [false]]);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const { values } = call[1] as { values: unknown[] };
+    // дата замера - момент сборки в UTC; без одной из стран её нет (R5)
+    expect(values).toEqual(checkedAt === null ? [] : [checkedAt]);
+  });
+
+  // T238: дубль, пропущенный `skipDuplicates`, в ответ записи не попадает: замеров не получает
+  // и в число записанных не входит.
+  it('build: a duplicate skipped by the insert gets no measure and is not counted', async () => {
+    const { svc, tx } = service();
+    tx.seoKeyword.createManyAndReturn.mockImplementationOnce(
+      (args: { data: Array<{ normalized: string }> }) =>
+        Promise.resolve(
+          args.data
+            .filter((d) => d.normalized === 'обломов сон')
+            .map((d) => ({
+              id: 'new-1',
+              normalized: d.normalized,
+              volume: null,
+              editorLocked: false,
+            })),
+        ),
+    );
+    const rows = ['обломов сон', 'обломов дом'].map((phrase) => ({
+      phrase,
+      normalized: phrase,
+      origin: 'llm' as const,
+      tier: null,
+      model: null,
+    }));
+    const written = await svc.writeBuild(
+      'v1',
+      rows,
+      new Prisma.Decimal(0),
+      {},
+      {
+        volumes: new Map([
+          ['обломов сон', 10],
+          ['обломов дом', 20],
+        ]),
+        volumeSource: 'dataforseo',
+        gsc: null,
+      },
+    );
+    expect(written).toBe(1);
+    // вставка пропускает дубль и отдаёт поля, по которым пишет `writeMeasures`
+    expect(tx.seoKeyword.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(tx.seoKeyword.createManyAndReturn.mock.calls[0][0]).toMatchObject({
+      skipDuplicates: true,
+      select: { id: true, normalized: true, volume: true, editorLocked: true },
+    });
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const call = tx.$executeRaw.mock.calls[0] as unknown[];
+    expect(call.slice(2, 4)).toEqual([['new-1'], [10]]);
+  });
+
+  // Решение арбитра `T238` (A): позицию GSC новой строки округляет база по `Decimal` во вставке,
+  // а не `toFixed` у `writeGscColumns` (1.005 там дало бы '1.00').
+  it('build: the GSC position of a new row goes into its insert as a Decimal', async () => {
+    const { svc, tx } = service();
+    const phrase = 'обломов сон';
+    const hit = {
+      phrase,
+      normalized: phrase,
+      impressions: 3,
+      clicks: 0,
+      position: 1.005,
+      hint: null,
+    };
+    await svc.writeBuild(
+      'v1',
+      [{ phrase, normalized: phrase, origin: 'gsc', tier: null, model: null }],
+      new Prisma.Decimal(0),
+      {},
+      { volumes: null, volumeSource: null, gsc: [hit] },
+    );
+    expect(createdRows(tx)[0]).toMatchObject({
+      gscImpressions: 3,
+      gscClicks: 0,
+      gscPosition: new Prisma.Decimal(1.005),
+    });
+    // прежних строк нет — GSC-записи нет вовсе, новую строку она не перезаписывает
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('isVolumeRecent of a run counts from its creation, not from now', async () => {
@@ -863,7 +971,7 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     );
     expect(written).toBeNull();
     expect(tx.seoCore.upsert).not.toHaveBeenCalled();
-    expect(tx.seoKeyword.createMany).not.toHaveBeenCalled();
+    expect(tx.seoKeyword.createManyAndReturn).not.toHaveBeenCalled();
     expect(tx.seoKeyword.updateMany).not.toHaveBeenCalled();
     expect(tx.seoCore.update).not.toHaveBeenCalled();
   });

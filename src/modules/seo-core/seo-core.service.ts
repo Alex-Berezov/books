@@ -151,53 +151,47 @@ function rankedTiers(volumes: readonly (number | null)[]): Map<number, SeoVolume
 }
 
 /**
- * Частота и GSC строк ядра одной записью на колонку (L-020), а не записью на строку: значения
- * у строк разные — `UPDATE … FROM unnest(...)`. Закреплённые строки входят (`product.md` §3).
- * Число и дату проверки получают только спрошенные строки (`asked`, V1); группа — у каждой строки
- * с числом, прежним или новым (ранг по всему ядру, R1). Строка без запроса GSC при шаге GSC
- * получает пустые колонки: прошлые показы устарели.
+ * Частота строк ядра — прежних и только что записанных сборкой (`T238`) — одной записью на колонку
+ * (L-020), а не записью на строку: значения у строк разные — `UPDATE … FROM unnest(...)`.
+ * Закреплённые строки входят (`product.md` §3). Число и дату проверки получают только спрошенные
+ * строки (`asked`, V1); группа — у каждой строки с числом, прежним или новым (ранг по всему ядру,
+ * R1). `volumes` и `tierOf` — по месту строки в `rows`. GSC здесь не пишется (решение арбитра `T238`).
  */
 async function writeMeasures(
   tx: Prisma.TransactionClient,
-  existing: ReadonlyArray<{
+  rows: ReadonlyArray<{
     id: string;
     normalized: string;
     volume: number | null;
     editorLocked: boolean;
   }>,
   volumes: ReadonlyArray<number | null>,
-  gscBy: ReadonlyMap<string, SeoGscHit>,
-  measure: SeoBuildMeasure,
-  isGscFresh: boolean,
+  asked: ReadonlyMap<string, number | null> | null,
   checkedAt: Date | null,
   tierOf: (index: number) => SeoVolumeTier | null,
 ): Promise<void> {
-  if (existing.length === 0) return;
+  if (rows.length === 0 || asked === null) return;
   const checked = checkedAt === null ? Prisma.sql`NULL::timestamp` : utcTimestamp(checkedAt);
-  const ids = existing.map((row) => row.id);
-  const asked = measure.volumes;
-  if (asked !== null) {
-    const values = existing.map((_, i) => volumes[i]);
-    const isAsked = existing.map((row) => asked.has(row.normalized));
-    // Группа измеренной строки — производная её числа, и закреплённой тоже (решение
-    // `F09 | F09-4 круг 1` R1); строка без числа держит свою группу. Закреплённая строка, которую
-    // спросили и числа больше нет, теряет группу прежнего числа: число и группа не расходятся
-    // (ревью круг 4; незакреплённой группу ставит раскладка — оценка модели).
-    const tiers = existing.map((_, i) => tierOf(i));
-    const clearTier = existing.map(
-      (row, i) => row.editorLocked && isAsked[i] && volumes[i] === null && row.volume !== null,
-    );
-    await tx.$executeRaw`
-      UPDATE "SeoKeyword" AS k
-      SET "volume" = CASE WHEN v.asked THEN v.volume ELSE k."volume" END,
-        "volumeCheckedAt" = CASE WHEN v.asked THEN ${checked} ELSE k."volumeCheckedAt" END,
-        "tier" = CASE WHEN v.clear THEN NULL ELSE COALESCE(v.tier::"SeoVolumeTier", k."tier") END
-      FROM unnest(
-        ${ids}::text[], ${values}::int[], ${tiers}::text[], ${isAsked}::boolean[], ${clearTier}::boolean[]
-      ) AS v(id, volume, tier, asked, clear)
-      WHERE k."id" = v.id`;
-  }
-  if (isGscFresh) await writeGscColumns(tx, existing, gscBy);
+  const ids = rows.map((row) => row.id);
+  const values = rows.map((_, i) => volumes[i]);
+  const isAsked = rows.map((row) => asked.has(row.normalized));
+  // Группа измеренной строки — производная её числа, и закреплённой тоже (решение
+  // `F09 | F09-4 круг 1` R1); строка без числа держит свою группу. Закреплённая строка, которую
+  // спросили и числа больше нет, теряет группу прежнего числа: число и группа не расходятся
+  // (ревью круг 4; незакреплённой группу ставит раскладка — оценка модели).
+  const tiers = rows.map((_, i) => tierOf(i));
+  const clearTier = rows.map(
+    (row, i) => row.editorLocked && isAsked[i] && volumes[i] === null && row.volume !== null,
+  );
+  await tx.$executeRaw`
+    UPDATE "SeoKeyword" AS k
+    SET "volume" = CASE WHEN v.asked THEN v.volume ELSE k."volume" END,
+      "volumeCheckedAt" = CASE WHEN v.asked THEN ${checked} ELSE k."volumeCheckedAt" END,
+      "tier" = CASE WHEN v.clear THEN NULL ELSE COALESCE(v.tier::"SeoVolumeTier", k."tier") END
+    FROM unnest(
+      ${ids}::text[], ${values}::int[], ${tiers}::text[], ${isAsked}::boolean[], ${clearTier}::boolean[]
+    ) AS v(id, volume, tier, asked, clear)
+    WHERE k."id" = v.id`;
 }
 
 /**
@@ -393,12 +387,19 @@ export class SeoCoreService {
         await tx.seoKeyword.updateMany({ where: { id: { in: ids }, editorLocked: false }, data });
       }
       const checkedAt = measure.hasFailedRegion ? null : now;
-      await writeMeasures(tx, existing, volumes, gscBy, measure, isGscFresh, checkedAt, (i) =>
-        volumes[i] === null ? null : (ranked?.get(i) ?? null),
-      );
+      // Новые строки — без частоты: она идёт тем же путём, что у прежних (`writeMeasures`), по id
+      // записанных строк (`T238`). Пропущенный дубль (`skipDuplicates`) в ответ не попадает и частоты
+      // не получает. GSC новой строки — во вставке: позицию округляет база по `Decimal`, а не
+      // `toFixed` у `writeGscColumns` (решение арбитра `T238`, A).
       let created = 0;
+      let createdRows: Array<{
+        id: string;
+        normalized: string;
+        volume: number | null;
+        editorLocked: boolean;
+      }> = [];
       if (fresh.length > 0) {
-        ({ count: created } = await tx.seoKeyword.createMany({
+        createdRows = await tx.seoKeyword.createManyAndReturn({
           data: fresh.map((row, i) => {
             const gsc = gscBy.get(row.normalized);
             return {
@@ -406,17 +407,36 @@ export class SeoCoreService {
               phrase: row.phrase,
               normalized: row.normalized,
               origin: row.origin,
-              tier: freshInput[i].tier,
-              ...(asked !== null && asked.has(row.normalized)
-                ? { volume: freshInput[i].volume, volumeCheckedAt: checkedAt }
-                : {}),
+              tier: row.tier,
               ...(gsc && isGscFresh ? gscColumns(gsc) : {}),
               ...live[unlocked.length + i],
             };
           }),
           skipDuplicates: true,
-        }));
+          select: { id: true, normalized: true, volume: true, editorLocked: true },
+        });
+        created = createdRows.length;
       }
+      const freshIndex = new Map(
+        fresh.map((row, i) => [row.normalized, existing.length + i] as const),
+      );
+      const measured = [
+        ...existing.map((row, index) => ({ row, index })),
+        ...createdRows.flatMap((row) => {
+          const index = freshIndex.get(row.normalized);
+          return index === undefined ? [] : [{ row, index }];
+        }),
+      ];
+      await writeMeasures(
+        tx,
+        measured.map((entry) => entry.row),
+        measured.map((entry) => volumes[entry.index]),
+        asked,
+        checkedAt,
+        (i) =>
+          volumes[measured[i].index] === null ? null : (ranked?.get(measured[i].index) ?? null),
+      );
+      if (isGscFresh) await writeGscColumns(tx, existing, gscBy);
       const providerCostUsd = (await run.providerCostUsd?.(tx)) ?? new Prisma.Decimal(0);
       await tx.seoCore.update({
         where: { id: core.id },
