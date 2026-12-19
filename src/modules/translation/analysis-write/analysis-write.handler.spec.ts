@@ -21,7 +21,7 @@ import {
 import { analysisRegenGate } from './analysis-write.fields';
 import type { AnalysisWriteFields } from './analysis-write.fields';
 import { AnalysisWriteHandler, analysisWriteTaskInput, StepRecord } from './analysis-write.handler';
-import { fitStepInput } from './analysis-write.steps';
+import { fitStepInput, stepLoopSpec } from './analysis-write.steps';
 
 jest.mock('../draft-quality/quality-loop', () => ({
   ...jest.requireActual<object>('../draft-quality/quality-loop'),
@@ -116,6 +116,9 @@ const LOOP_OK = {
   review: { kind: 'answered', model: 'openai/gpt-6-luna' },
 };
 
+/** Модели проверки перегенерации - синхронные (`T247`): что вернул `interactiveStageModels`. */
+const INTERACTIVE_REVIEW = { model: 'openai/gpt-6-luna', fallbacks: ['deepseek/deepseek-v4-pro'] };
+
 function setup(row: ContentDraft | null = rowOf()) {
   const tx = {
     $queryRaw: jest.fn().mockResolvedValue([]),
@@ -144,9 +147,13 @@ function setup(row: ContentDraft | null = rowOf()) {
     mutate: jest.fn(),
     markCore: jest.fn().mockResolvedValue(true),
   };
+  const llm = {
+    stageFit: jest.fn(),
+    interactiveStageModels: jest.fn().mockResolvedValue(INTERACTIVE_REVIEW),
+  };
   const handler = new AnalysisWriteHandler(
     prisma as unknown as PrismaService,
-    { stageFit: jest.fn() } as unknown as LlmService,
+    llm as unknown as LlmService,
     tasks as unknown as LlmTaskService,
     {} as DossierDemandService,
     { languageOf: jest.fn() } as unknown as ContentDraftService,
@@ -156,7 +163,7 @@ function setup(row: ContentDraft | null = rowOf()) {
   jest
     .spyOn(handler, 'contextOf')
     .mockResolvedValue({ chapters: [], stored: EMPTY_BOOK_ANALYSIS } as never);
-  return { handler, prisma, tx, tasks, fields };
+  return { handler, prisma, tx, tasks, fields, llm };
 }
 
 /** Запись `mutate`: правка данных ходом `make()`, как под замком настоящей записи. */
@@ -445,6 +452,54 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
     await s.handler.handler.run(regenTask, ctx);
     expect(s.fields.read).not.toHaveBeenCalled();
     expect(s.tasks.completeOperation).toHaveBeenCalledTimes(1);
+  });
+
+  // Перегенерацию одного блока ждёт редактор: проверка - синхронной моделью, не батчем (`T247`,
+  // решение арбитра `T247 | поправка (б)`); ход целиком - моделями снимка как прежде.
+  it('the review of a regeneration takes the synchronous models of the stage, its author keeps the snapshot; a step of the run keeps the snapshot (T247)', async () => {
+    const AUTHOR = { model: 'z-ai/glm-5.3:batch', fallbacks: ['qwen/qwen3.7-plus:batch'] };
+    const s = setup(ready);
+    s.prisma.llmOperation.findUnique.mockResolvedValue({
+      settingsSnapshot: {
+        stages: [
+          { stage: 'analysis_review', model: 'openai/gpt-6-luna:batch', fallbacks: ['x/y'] },
+          { stage: 'analysis_cast_write', ...AUTHOR },
+        ],
+      },
+    });
+    s.fields.read.mockResolvedValue(dataOf({ items: [item({ regen })] }));
+    s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [item({ regen })] })));
+    await s.handler.handler.run(regenTask, ctx);
+    expect(s.llm.interactiveStageModels).toHaveBeenCalledTimes(1);
+    expect(mocked(stepLoopSpec)).toHaveBeenCalledTimes(1);
+    expect(s.llm.interactiveStageModels).toHaveBeenCalledWith('analysis_review', {
+      model: 'openai/gpt-6-luna:batch',
+      fallbacks: ['x/y'],
+    });
+    // Автор перегенерации - на моделях снимка (решение арбитра `T247 | code-review-круг-2`).
+    expect(mocked(stepLoopSpec).mock.calls[0][1]).toEqual({
+      author: AUTHOR,
+      review: INTERACTIVE_REVIEW,
+    });
+
+    const run = setup();
+    run.prisma.llmOperation.findUnique.mockResolvedValue({
+      settingsSnapshot: {
+        stages: [
+          { stage: 'analysis_review', model: 'openai/gpt-6-luna:batch', fallbacks: [] },
+          { stage: 'analysis_cast_write', ...AUTHOR },
+        ],
+      },
+    });
+    mocked(stepLoopSpec).mockClear();
+    run.fields.read.mockResolvedValue(dataOf());
+    run.fields.mutate.mockImplementation(savedBy(() => dataOf()));
+    await run.handler.handler.run(task(), ctx);
+    expect(run.llm.interactiveStageModels).not.toHaveBeenCalled();
+    expect(mocked(stepLoopSpec).mock.calls[0][1]).toEqual({
+      author: AUTHOR,
+      review: { model: 'openai/gpt-6-luna:batch', fallbacks: [] },
+    });
   });
 
   it('the model is called under the operation of the regeneration (its budget, its snapshot of models), not under the operation of the run', async () => {

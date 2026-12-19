@@ -1,4 +1,6 @@
 import { Language } from '@prisma/client';
+import { reversedKeys } from '../../../common/testing/reversed-keys';
+import { batchKeyOf } from '../../llm/openrouter-batch';
 import type { WorldRunObjectType } from './world-write.data';
 import { objectWriteRequest, selectWriteRequest, worldReviewRequest } from './world-write.prompts';
 
@@ -120,5 +122,53 @@ describe('правила событий: выбор и страница (F08-13b
     expect(links('event')).toContain('WORLD_CHARACTERS');
     expect(links('event')).not.toContain('THEMES');
     expect(links('term')).not.toContain('WORLD_CHARACTERS');
+  });
+});
+
+// Повтор шага после ожидания батча берёт черновик из jsonb с другим порядком ключей: запрос
+// проверки и переделки обязан совпасть байт в байт, иначе второй оплаченный батч (`T247`).
+describe('черновик в запросе проверки и переделки не зависит от порядка ключей (T247)', () => {
+  const answer = {
+    name: 'Name',
+    short: 'Short.',
+    scenes: [{ chapter: 1, text: 'Scene.', quote: { text: 'Q.', chapter: 1 } }],
+  };
+  const permuted = reversedKeys(answer);
+  const keyOf = (body: Record<string, unknown>) =>
+    batchKeyOf('world_review', 'openai/gpt-6-luna', body);
+  const reviewOf = (a: unknown) =>
+    worldReviewRequest({
+      kind: 'object',
+      language: Language.en,
+      book: 'text',
+      analysis: '',
+      answer: a,
+      regenBlock: null,
+    });
+  const redoOf = (previous: unknown) =>
+    objectWriteRequest({
+      ...pageInput('object'),
+      redo: {
+        previous,
+        remarks: [{ code: 'GENERIC', where: 'short', note: 'More.', by: 'model' }],
+      },
+    });
+
+  it('у теста порядок ключей действительно другой', () => {
+    expect(JSON.stringify(permuted)).not.toBe(JSON.stringify(answer));
+  });
+
+  it('запрос проверки и его отпечаток батча те же', () => {
+    const a = reviewOf(answer);
+    const b = reviewOf(permuted);
+    expect(b.messages).toEqual(a.messages);
+    expect(keyOf({ messages: b.messages })).toBe(keyOf({ messages: a.messages }));
+  });
+
+  it('запрос переделки и его отпечаток батча те же', () => {
+    const a = redoOf(answer);
+    const b = redoOf(permuted);
+    expect(b.messages).toEqual(a.messages);
+    expect(keyOf({ messages: b.messages })).toBe(keyOf({ messages: a.messages }));
   });
 });

@@ -83,16 +83,10 @@ import {
   withItem,
   LIST_VALUE_TARGETS,
 } from './analysis-write.data';
-import { analysisEstimators } from './analysis-estimate';
+import { analysisEstimators, regenEstimators } from './analysis-estimate';
 import { analysisReadyGate, AnalysisWriteFields } from './analysis-write.fields';
 import { AnalysisWriteHandler, analysisWriteTaskInput } from './analysis-write.handler';
-import {
-  analysisPipelineUsd,
-  stepAuthors,
-  stepInput,
-  stepUsd,
-  versionBook,
-} from './analysis-write.steps';
+import { analysisPipelineUsd, stepInput, stepUsd, versionBook } from './analysis-write.steps';
 
 const KIND = 'analysis_write' as const;
 
@@ -530,14 +524,14 @@ export class AnalysisWriteService {
       ? await this.prisma.bookDossier.findUnique({ where: { id: row.dossierId } })
       : null;
     if (!dossier) throw llmTaskConflict(DRAFT_DOSSIER_MISSING, 'The run dossier is gone');
-    const calls = await analysisEstimators(this.llm);
+    const { author, review } = await regenEstimators(this.llm, item.step);
     const context = await this.handler.contextOf(row, dossier.data, data);
     const input = stepInput(item.step, context, versionBook(context), new Map(), {
       target: item.target,
       current: regenBase(item, context.stored),
       remark,
     });
-    return stepUsd(stepAuthors(calls)[item.step], calls.review, input, 0);
+    return stepUsd(author, review, input, 0);
   }
 
   /**

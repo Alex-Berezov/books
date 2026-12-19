@@ -1074,6 +1074,42 @@ describe('LLM worker (e2e)', () => {
       ).toBe('validating');
     });
 
+    // Причина отказа батча - в строке вызова, а не только в журнале сервера, который пропадает
+    // при выкате (`T247`, `LEGACY-509`); закрытие без неё оставляет столбец пустым.
+    it('the settle of a failed batch keeps the provider reason in the call row (T247)', async () => {
+      const op = await operation();
+      const reserve = (batchKey: string) =>
+        budget.reserve({
+          operationId: op.id,
+          stage: 'e2e_worker_stage',
+          requestedModel: 'a/priced:batch',
+          attempt: 1,
+          estimateUsd: new Prisma.Decimal('0.01'),
+          batchKey,
+        });
+      const failed = await reserve('k-failed');
+      const answered = await reserve('k-answered');
+      await budget.settle(failed.callId, {
+        costUsd: new Prisma.Decimal(0),
+        costEstimated: false,
+        durationMs: 1,
+        errorClass: 'batch_failed',
+        batchStatus: 'failed',
+        batchFailure: 'code=token_limit_exceeded; message="Enqueued token limit reached"',
+      });
+      await budget.settle(answered.callId, {
+        costUsd: new Prisma.Decimal('0.001'),
+        costEstimated: false,
+        durationMs: 1,
+        batchStatus: 'completed',
+      });
+      const row = (id: string) => prisma.llmCall.findUniqueOrThrow({ where: { id } });
+      expect((await row(failed.callId)).batchFailure).toBe(
+        'code=token_limit_exceeded; message="Enqueued token limit reached"',
+      );
+      expect((await row(answered.callId)).batchFailure).toBeNull();
+    });
+
     it('an open batch call is never stale, while a sync call of the same age in the same pass is', async () => {
       const op = await operation();
       const reserve = (requestedModel: string, batchKey?: string) =>

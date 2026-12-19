@@ -439,6 +439,101 @@ describe('LlmService', () => {
     });
   });
 
+  // Перегенерацию одного блока ждёт редактор (`T247`, решение арбитра `T247 | поправка (б)`):
+  // синхронная `X` той же модели - перед своей `X:batch`, если она в каталоге с ценой; `X:batch`
+  // без синхронной замены - в конец (`T247 | code-review-круг-1`).
+  describe('interactiveStageModels (T247)', () => {
+    const batchOf = (id: string, price = true): LlmModelInfo => ({
+      id,
+      name: id,
+      contextLength: null,
+      price: price
+        ? { input: D('0.000001'), output: D('0.000002') }
+        : { input: null, output: null },
+      structuredOutputs: false,
+      batchOnly: id.endsWith(':batch'),
+    });
+    beforeEach(() => {
+      models.list.mockResolvedValue([
+        ...MODELS,
+        batchOf('x/luna:batch'),
+        batchOf('x/luna'),
+        batchOf('y/glm:batch'),
+        batchOf('n/noprice', false),
+        batchOf('n/noprice:batch'),
+        { ...batchOf('o/onlybatch'), batchOnly: true },
+        batchOf('o/onlybatch:batch'),
+      ]);
+      prisma.llmStageSetting.findUnique.mockResolvedValue(row({}));
+    });
+
+    it('puts the synchronous X right before its X:batch and keeps the rest in order (prod: luna, luna:batch, deepseek)', async () => {
+      await expect(
+        service.interactiveStageModels('jev', {
+          model: 'x/luna:batch',
+          fallbacks: ['b/second'],
+        }),
+      ).resolves.toEqual({ model: 'x/luna', fallbacks: ['x/luna:batch', 'b/second'] });
+    });
+
+    // Батч без синхронной замены не уходит в хвост: первой стала бы запасная без вердикта
+    // (deepseek, LEGACY-480) - решение арбитра `T247 | code-review-круг-3`.
+    it('keeps X:batch without a synchronous X in its place: X not in the catalog, without a price, or served by a batch only', async () => {
+      await expect(
+        service.interactiveStageModels('jev', {
+          model: 'y/glm:batch',
+          fallbacks: ['n/noprice:batch', 'o/onlybatch:batch', 'b/second'],
+        }),
+      ).resolves.toEqual({
+        model: 'y/glm:batch',
+        fallbacks: ['n/noprice:batch', 'o/onlybatch:batch', 'b/second'],
+      });
+    });
+
+    it('a stage of glm:batch and a fallback keeps glm:batch first', async () => {
+      await expect(
+        service.interactiveStageModels('jev', { model: 'y/glm:batch', fallbacks: ['b/second'] }),
+      ).resolves.toEqual({ model: 'y/glm:batch', fallbacks: ['b/second'] });
+    });
+
+    it('names every model once when the chain already has the synchronous X', async () => {
+      await expect(
+        service.interactiveStageModels('jev', { model: 'x/luna:batch', fallbacks: ['x/luna'] }),
+      ).resolves.toEqual({ model: 'x/luna', fallbacks: ['x/luna:batch'] });
+    });
+
+    it('X:batch goes right after its X standing earlier, before another fallback', async () => {
+      await expect(
+        service.interactiveStageModels('jev', {
+          model: 'x/luna',
+          fallbacks: ['b/second', 'x/luna:batch'],
+        }),
+      ).resolves.toEqual({ model: 'x/luna', fallbacks: ['x/luna:batch', 'b/second'] });
+    });
+
+    it('a chain of batch models without synchronous ones stays as it was', async () => {
+      await expect(
+        service.interactiveStageModels('jev', { model: 'y/glm:batch', fallbacks: [] }),
+      ).resolves.toEqual({ model: 'y/glm:batch', fallbacks: [] });
+    });
+
+    it('a chain without batch models is not changed', async () => {
+      await expect(
+        service.interactiveStageModels('jev', { model: 'a/priced', fallbacks: ['b/second'] }),
+      ).resolves.toEqual({ model: 'a/priced', fallbacks: ['b/second'] });
+    });
+
+    it('without a snapshot model reads the live stage setting', async () => {
+      prisma.llmStageSetting.findUnique.mockResolvedValue(
+        row({ model: 'x/luna:batch', fallbacks: ['y/glm:batch'] }),
+      );
+      await expect(service.interactiveStageModels('jev')).resolves.toEqual({
+        model: 'x/luna',
+        fallbacks: ['x/luna:batch', 'y/glm:batch'],
+      });
+    });
+  });
+
   describe('updateStageSetting', () => {
     it('a zero price cap is 400: it would reserve nothing', async () => {
       await expect(

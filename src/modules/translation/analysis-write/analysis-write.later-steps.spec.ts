@@ -342,7 +342,8 @@ describe('step 5: the external blocks and the refs of the statements', () => {
       } as never).messages,
     );
     expect(text).toContain('"genreRefs":[0]');
-    expect(text).toContain('{"text":"B.","refs":[1]}');
+    // Прошлый ответ - ключи по алфавиту (`stableJson`, `T247`): повтор шага читает его из jsonb.
+    expect(text).toContain('{"refs":[1],"text":"B."}');
   });
 
   it('a prompt of another step keeps the rules about quotations', () => {

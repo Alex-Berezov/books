@@ -24,6 +24,8 @@ import { SOURCES_FULL_ERROR } from './analysis-write.constants';
 import { analysisReadyGate, type AnalysisWriteFields } from './analysis-write.fields';
 import type { AnalysisWriteHandler } from './analysis-write.handler';
 import { AnalysisWriteService } from './analysis-write.service';
+import * as estimateModule from './analysis-estimate';
+import * as stepsModule from './analysis-write.steps';
 
 /**
  * Ход анализа на подменённых базе и коллабораторах (`F07-1a`, `F07-1b`): отказы старта до записи,
@@ -715,6 +717,53 @@ describe('AnalysisWriteService.regenerate (F07-1b)', () => {
       expect([dossierId, codeOf(error)]).toEqual([dossierId, 'DRAFT_DOSSIER_MISSING']);
       expect(bookDossier.findUnique).toHaveBeenCalledTimes(dossierId === null ? 0 : 1);
       expect(run.tx.llmOperation.create).not.toHaveBeenCalled();
+    }
+  });
+
+  // Проверка перегенерации идёт синхронной моделью (`T247`): лимит операции - по её цене, а не
+  // по цене батча основной модели этапа (находка /code-review, круг 1).
+  it('the estimate of a regeneration prices the review by the interactive estimator (T247)', async () => {
+    const run = setup({ ...rowOf([item('characters')]), dossierId: 'dos1' } as ReturnType<
+      typeof rowOf
+    >);
+    Object.assign(run.prisma, {
+      bookDossier: { findUnique: jest.fn().mockResolvedValue({ id: 'dos1', data: {} }) },
+    });
+    Object.assign(run.handler, {
+      contextOf: jest.fn().mockResolvedValue({ stored: {}, chapters: [] }),
+    });
+    const author = { name: 'author' } as never;
+    const syncReview = { name: 'sync review' } as never;
+    const stepInputValue = { name: 'step input' } as never;
+    const pipeline = jest.spyOn(estimateModule, 'analysisEstimators');
+    const regen = jest
+      .spyOn(estimateModule, 'regenEstimators')
+      .mockResolvedValue({ author, review: syncReview });
+    jest.spyOn(stepsModule, 'stepInput').mockReturnValue(stepInputValue);
+    const usd = jest.spyOn(stepsModule, 'stepUsd').mockReturnValue(new Prisma.Decimal('0.3'));
+    try {
+      const data = { items: [item('characters')] } as never;
+      const regenUsd = (
+        run.service as unknown as {
+          regenUsd: (r: unknown, d: unknown, i: unknown, m: null) => Promise<Prisma.Decimal>;
+        }
+      ).regenUsd.bind(run.service);
+      await expect(
+        regenUsd(
+          { ...rowOf([item('characters')]), dossierId: 'dos1' },
+          data,
+          item('characters'),
+          null,
+        ),
+      ).resolves.toEqual(new Prisma.Decimal('0.3'));
+      expect(regen).toHaveBeenCalledTimes(1);
+      expect(regen).toHaveBeenCalledWith(run.llm, 1);
+      // Батч-оценщики хода не строятся: их отказ не закрывает перегенерацию (`T247 | code-review-круг-2`).
+      expect(pipeline).not.toHaveBeenCalled();
+      expect(usd).toHaveBeenCalledTimes(1);
+      expect(usd).toHaveBeenCalledWith(author, syncReview, stepInputValue, 0);
+    } finally {
+      jest.restoreAllMocks();
     }
   });
 

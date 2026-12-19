@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import { LlmService } from '../../llm/llm.service';
 import { stageEstimatorFor } from '../llm-model-checks';
-import { analysisUpperUsd } from './analysis-estimate';
+import { analysisUpperUsd, regenEstimators, regenReviewEstimator } from './analysis-estimate';
 import { analysisPipelineUsd } from './analysis-write.steps';
 
 jest.mock('../llm-model-checks', () => ({ stageEstimatorFor: jest.fn() }));
@@ -70,5 +70,52 @@ describe('analysisUpperUsd', () => {
       expect.objectContaining({ chapters: [] }),
       4000,
     );
+  });
+});
+
+// Проверка перегенерации идёт синхронной моделью (`T247`): её оценка - по цене этой модели,
+// а не батча основной модели этапа, иначе синхронный резерв не влезает в лимит операции.
+describe('regenReviewEstimator (T247)', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  it('prices the review by the first model of the interactive chain', async () => {
+    const estimator = { maxTokens: 1 } as never;
+    jest.mocked(stageEstimatorFor).mockResolvedValue(estimator);
+    const interactiveStageModels = jest
+      .fn()
+      .mockResolvedValue({ model: 'openai/gpt-6-luna', fallbacks: ['openai/gpt-6-luna:batch'] });
+    const llm = { interactiveStageModels } as unknown as LlmService;
+
+    await expect(regenReviewEstimator(llm)).resolves.toBe(estimator);
+    expect(interactiveStageModels).toHaveBeenCalledTimes(1);
+    expect(interactiveStageModels).toHaveBeenCalledWith('analysis_review');
+    expect(stageEstimatorFor).toHaveBeenCalledTimes(1);
+    expect(stageEstimatorFor).toHaveBeenCalledWith(llm, 'analysis_review', 'openai/gpt-6-luna');
+  });
+});
+
+// Оценка перегенерации - автор этапа шага и синхронная проверка, без батч-оценщика проверки хода:
+// его отказ (`LLM_NO_PRICE`) не закрывает перегенерацию (решение арбитра `T247 | code-review-круг-2`).
+describe('regenEstimators (T247)', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  it('builds the author of the step stage and the review of the interactive chain, nothing else', async () => {
+    const author = { name: 'author' } as never;
+    const review = { name: 'review' } as never;
+    jest
+      .mocked(stageEstimatorFor)
+      .mockImplementation((_llm, stage) =>
+        Promise.resolve(stage === 'analysis_review' ? review : author),
+      );
+    const interactiveStageModels = jest
+      .fn()
+      .mockResolvedValue({ model: 'openai/gpt-6-luna', fallbacks: ['openai/gpt-6-luna:batch'] });
+    const llm = { interactiveStageModels } as unknown as LlmService;
+
+    await expect(regenEstimators(llm, 2)).resolves.toEqual({ author, review });
+    expect(stageEstimatorFor).toHaveBeenCalledTimes(2);
+    expect(stageEstimatorFor).toHaveBeenCalledWith(llm, 'analysis_quotes_write');
+    expect(stageEstimatorFor).toHaveBeenCalledWith(llm, 'analysis_review', 'openai/gpt-6-luna');
+    expect(interactiveStageModels).toHaveBeenCalledTimes(1);
   });
 });

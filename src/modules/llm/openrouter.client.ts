@@ -864,6 +864,7 @@ export class OpenRouterClient {
         ? factCost(null, tokens.input, tokens.output, model, row.reservedUsd)
         : { cost: row.reservedUsd, estimated: true };
     }
+    const note = result.kind === 'failed' ? batchFailureNote(batch, row.id) : '';
     const won = await this.settleBatch(row, {
       costUsd: fact.cost,
       costEstimated: fact.estimated,
@@ -876,13 +877,15 @@ export class OpenRouterClient {
       outputTokens: tokens.output,
       errorClass: result.kind === 'failed' ? result.errorClass : null,
       batchStatus: batch.status ?? 'unknown',
+      // Причина - и в строку вызова: журнал сервера пропадает при выкате (`T247`, `LEGACY-509`).
+      batchFailure: note || null,
     });
     // Строку первым закрыл другой (чистка или параллельный опрос): цена - та, что записана.
     if (!won) return (await this.budget.callCost(row.id)) ?? fact.cost;
     // Причина отказа - одной строкой от того, кто закрыл строку: чистка и опрос шага её не дублируют.
     if (result.kind === 'failed') {
       this.logger.warn(
-        `LLM batch failed: call=${row.id} batch=${row.batchId ?? 'none'} status=${logSafe(batch.status ?? 'unknown', 40)} class=${logSafe(result.errorClass, 60)} reason=${batchFailureNote(batch, row.id) || 'none'}`,
+        `LLM batch failed: call=${row.id} batch=${row.batchId ?? 'none'} status=${logSafe(batch.status ?? 'unknown', 40)} class=${logSafe(result.errorClass, 60)} reason=${note || 'none'}`,
       );
     }
     return fact.cost;

@@ -3,6 +3,8 @@ import { createHash } from 'crypto';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import type { StageCallEstimator } from '../../llm/llm.service';
 import { LlmChatMessage } from '../../llm/openrouter.client';
+import { batchKeyOf } from '../../llm/openrouter-batch';
+import { reversedKeys } from '../../../common/testing/reversed-keys';
 import {
   asSecondary,
   keywordBlock,
@@ -11,6 +13,7 @@ import {
 } from '../../seo-core/prompt-keywords';
 import { FENCE_RULE } from '../fenced-data';
 import { ANALYSIS_TARGETS, EMPTY_DRAFT, StepDraft } from './analysis-write.data';
+import { ANALYSIS_REVIEW_STAGE } from './analysis-write.constants';
 import { ANALYSIS_KEY_PLACES, StepRedo, StepRegen } from './analysis-write.prompts';
 import {
   AnalysisEstimators,
@@ -130,7 +133,8 @@ const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'redo of step 5',
     () => authorHash(5, context(), null, redoOf({ context: 'An epoch.' })),
-    '8a9e6610e8881975c63044046d15a05e2cd7f959aa0291dd44a705a644e91956',
+    // Пересъёмка `T247`: PREVIOUS_ANSWER шага 5 - ключи по алфавиту (`stableJson`), прочее прежнее.
+    '2bb0eae4e7c74c92d18a1688d68f74145920566cc0961c9771825d5747f9324b',
   ],
   [
     'redo of a regen, step 3',
@@ -391,5 +395,47 @@ describe('analysis prompts: the delivery rules of the owner (F09-9 7a)', () => {
       'The myth of a misreading may state a detail the text does not have - that is the ' +
         'misreading, not a fact about an adaptation; only its explanation must rest on the text.',
     );
+  });
+});
+
+// Повтор шага после ожидания батча берёт черновик из jsonb с другим порядком ключей: запрос
+// проверки и переделки обязан совпасть байт в байт, иначе другой отпечаток и второй оплаченный
+// батч (`T247`, пары проверок 18.12.2026; решение арбитра `T247 | поправка (б)`).
+describe('the draft in the review and redo requests does not depend on key order (T247)', () => {
+  const blocks: StepDraft['blocks'] = {
+    characters: [
+      {
+        key: 'ann',
+        name: 'Ann',
+        role: 'main',
+        description: 'Ann wants to go.',
+        relations: [{ to: 'bob', label: 'sister' }],
+      },
+    ],
+    keyQuotes: [{ text: 'Line 2.', chapter: 2, interpretation: 'The return.', speakerKey: 'ann' }],
+  };
+  const permuted = reversedKeys(blocks) as StepDraft['blocks'];
+  const keyOf = (messages: LlmChatMessage[]) =>
+    batchKeyOf(ANALYSIS_REVIEW_STAGE, 'openai/gpt-6-luna', { messages });
+
+  it('the test draft really has another key order', () => {
+    expect(JSON.stringify(permuted)).not.toBe(JSON.stringify(blocks));
+  });
+
+  it.each([1, 2] as const)('step %i: the review request and its batch key are the same', (step) => {
+    const ctx = context();
+    const input = stepInput(step, ctx, bookFor(step, ctx), new Map(), null);
+    const a = input.review({ ...EMPTY_DRAFT, blocks }).messages;
+    const b = input.review({ ...EMPTY_DRAFT, blocks: permuted }).messages;
+    expect(b).toEqual(a);
+    expect(keyOf(b)).toBe(keyOf(a));
+  });
+
+  it.each([1, 2] as const)('step %i: the redo request and its batch key are the same', (step) => {
+    const ctx = context();
+    const a = author(step, ctx, null, redoOf(blocks));
+    const b = author(step, ctx, null, redoOf(permuted));
+    expect(b).toEqual(a);
+    expect(keyOf(b)).toBe(keyOf(a));
   });
 });

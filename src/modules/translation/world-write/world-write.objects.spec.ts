@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { stableJson } from '../../../shared/json/stable-json';
 import { indexChapters } from '../draft-quality/quote-check';
 import { readObjectAnswer } from './world-write.checks';
 import {
@@ -671,9 +672,10 @@ describe('the choice step carries the objects and the terms (F08-13b, Q9)', () =
       terms: [{ key: 'pledge', name: 'pledge' }],
     });
     const sent = (request: unknown): string => JSON.stringify(request);
+    // Ответ в запросе проверки - ключи по алфавиту (`stableJson`, `T247`).
     expect(sent(withObjects.review(draft))).toContain(
       JSON.stringify(
-        JSON.stringify({
+        stableJson({
           characters: draft.characters,
           objects: draft.objects,
           terms: draft.terms,
@@ -681,7 +683,7 @@ describe('the choice step carries the objects and the terms (F08-13b, Q9)', () =
       ).slice(1, -1),
     );
     expect(sent(selectInput(ctx, heroes, new Map(), book).review(draft))).toContain(
-      JSON.stringify(JSON.stringify(draft.characters)).slice(1, -1),
+      JSON.stringify(stableJson(draft.characters)).slice(1, -1),
     );
   });
 });

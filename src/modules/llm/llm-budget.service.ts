@@ -65,6 +65,8 @@ export interface SettleInput {
   errorClass?: string | null;
   /** Статус батча - тем же `UPDATE`, что и факт: две записи подряд разошлись бы при сбое. */
   batchStatus?: string;
+  /** Причина отказа батча от поставщика (`batchFailureNote`, `T247`): `null` или нет - пусто. */
+  batchFailure?: string | null;
   /**
    * Закрыть, только если у строки нет id батча - условием в самом `UPDATE` (L-019): чистка зависших
    * не закрывает строку, которой отправка успела записать батч между её выборкой и записью
@@ -183,6 +185,7 @@ export class LlmBudgetService {
             "durationMs" = ${Math.max(0, Math.round(outcome.durationMs))}::int,
             "errorClass" = ${outcome.errorClass ?? null},
             "batchStatus" = COALESCE(${outcome.batchStatus ?? null}, "batchStatus"),
+            "batchFailure" = ${outcome.batchFailure ?? null},
             "reserveReleasedAt" = NOW()
         WHERE "id" = ${callId} AND "reserveReleasedAt" IS NULL
           AND (${outcome.onlyWithoutBatch !== true} OR "batchId" IS NULL)

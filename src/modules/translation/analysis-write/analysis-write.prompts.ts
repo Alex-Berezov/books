@@ -1,6 +1,7 @@
 import { Language } from '@prisma/client';
 import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import { LlmChatMessage } from '../../llm/openrouter.client';
+import { stableJson } from '../../../shared/json/stable-json';
 import {
   asSecondary,
   keywordBlock,
@@ -436,7 +437,9 @@ function messages(
   const all = redo
     ? [
         ...items,
-        ['PREVIOUS_ANSWER', JSON.stringify(previousOf(redo.previous))] as const,
+        // Черновик - `stableJson`: повтор шага после ожидания батча берёт его из jsonb с другим порядком
+        // ключей, а тело запроса и отпечаток батча должны совпасть - иначе второй оплаченный батч (`T247`).
+        ['PREVIOUS_ANSWER', stableJson(previousOf(redo.previous))] as const,
         ['REMARKS', remarksText(redo.remarks)] as const,
       ]
     : items;
@@ -772,7 +775,9 @@ export function stepReviewRequest(input: StepReviewInput): ShapedRequest {
         ['BOOK', input.book],
         ['GLOSSARY', input.glossary],
         ['PREVIOUS_STEPS', input.previous],
-        ['ANSWER', JSON.stringify(input.answer.blocks)],
+        // Черновик - `stableJson`: повтор шага после ожидания батча берёт его из jsonb с другим порядком
+        // ключей, а тело запроса и отпечаток батча должны совпасть - иначе второй оплаченный батч (`T247`).
+        ['ANSWER', stableJson(input.answer.blocks)],
       ],
       (n) =>
         `The book is in ${n[0]}, the glossary in ${n[1]}, the previous steps in ${n[2]} and the ` +

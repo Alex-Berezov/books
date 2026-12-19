@@ -469,12 +469,20 @@ export class AnalysisWriteHandler {
       });
       if (saved === null) throw new RunGone();
     };
+    // Перегенерацию одного блока ждёт редактор: проверка идёт сначала той же моделью синхронно; при
+    // её отказе (нет провайдера, 429, 5xx и таймаут после повторов) - батчем той же модели, и тогда
+    // ждёт часами, как до `T247` (`T247 | code-review-круг-1`, `-круг-3`). Автор перегенерации и ход
+    // целиком - на моделях снимка (`T247 | code-review-круг-2`).
+    const snapshotReview = runStageModels(snapshot, null, ANALYSIS_REVIEW_STAGE);
+    const review = regen
+      ? await this.llm.interactiveStageModels(ANALYSIS_REVIEW_STAGE, snapshotReview)
+      : snapshotReview;
     let result: QualityLoopResult<StepDraft>;
     try {
       result = await runQualityLoop(this.llm, owner, ctx, {
         ...stepLoopSpec(fit.input, {
           author: runStageModels(snapshot, null, STEP_STAGES[step]),
-          review: runStageModels(snapshot, null, ANALYSIS_REVIEW_STAGE),
+          review,
         }),
         onAuthored: (a) => keep({ draft: a.draft, attempt: a.attempt, authorModel: a.authorModel }),
         onBeforeRedo: (first) =>

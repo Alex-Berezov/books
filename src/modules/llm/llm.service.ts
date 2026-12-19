@@ -27,6 +27,7 @@ import { LlmModelInfo, LlmModelsService } from './llm-models.service';
 import { LlmStageDefinition, LlmStageRegistry } from './llm-stages.registry';
 import { LlmConfig } from './llm.config';
 import { LlmError, llmDisabled } from './llm.errors';
+import { batchBaseModel } from './openrouter-batch';
 import {
   INPUT_CHARS_PER_TOKEN,
   estimateInputTokens,
@@ -401,6 +402,41 @@ export class LlmService implements OnModuleInit {
     const setting = await this.getStageSetting(stage);
     const { primaryId, fallbacks } = this.callModels(stage, setting, options, await this.known());
     return [primaryId, ...fallbacks.map((m) => m.id)];
+  }
+
+  /**
+   * Модели этапа для вызова, которого ждёт редактор (перегенерация одного блока, `T247`, решения
+   * арбитра `T247 | поправка (б)` и `T247 | code-review-круг-1`): перед `X:batch` встаёт синхронная
+   * `X` той же модели, если `X` есть в каталоге с ценой, а сама `X:batch` остаётся сразу за ней -
+   * синхронная `X` откажет, если ни один провайдер не примет `data_collection: deny` (Р7), и
+   * проверка уйдёт батчем, а не к запасной без вердикта. `X:batch` без синхронной замены остаётся
+   * на своём месте: в конце первой стала бы запасная без вердикта (`T247 | code-review-круг-3`);
+   * каждая модель - одним вхождением. Клиент уходит к `X:batch` при любом переходе к следующей
+   * модели (нет провайдера, 429 при запасной, 408/5xx и таймаут после повторов) - тогда проверка
+   * снова ждёт батч, как до `T247`. Цепочка - как у вызова этапа (`stageCallModels`): `model`
+   * с `fallbacks` или живая настройка.
+   */
+  async interactiveStageModels(
+    stage: string,
+    options: { model?: string; fallbacks?: readonly string[] } = {},
+  ): Promise<{ model: string; fallbacks: string[] }> {
+    const chain = await this.stageCallModels(stage, options);
+    const known = await this.known();
+    const ids: string[] = [];
+    const add = (id: string) => {
+      if (!ids.includes(id)) ids.push(id);
+    };
+    for (const id of chain) {
+      const base = batchBaseModel(id);
+      const info = base !== id ? known.get(base) : undefined;
+      if (info && hasPrice(info) && !info.batchOnly) {
+        add(base);
+        // `X` уже стоит раньше чужой запасной - `X:batch` встаёт сразу за ней, а не на своё место.
+        if (!ids.includes(id)) ids.splice(ids.indexOf(base) + 1, 0, id);
+      } else add(id);
+    }
+    const [model, ...fallbacks] = ids;
+    return { model, fallbacks };
   }
 
   private async known(): Promise<Map<string, LlmModelInfo>> {

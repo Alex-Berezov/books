@@ -2,6 +2,7 @@ import { Language } from '@prisma/client';
 import { BOOK_WORLD_LIMITS } from '../../book-world/dto/book-world-blocks.dto';
 import { worldTypeHasBlock } from '../../book-world/book-world-data';
 import { LlmChatMessage } from '../../llm/openrouter.client';
+import { stableJson } from '../../../shared/json/stable-json';
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
@@ -502,7 +503,9 @@ function messages(
   const all = redo
     ? [
         ...own,
-        ['PREVIOUS_ANSWER', JSON.stringify(redo.previous)] as const,
+        // Черновик - `stableJson`: повтор шага после ожидания батча берёт его из jsonb с другим порядком
+        // ключей, а тело запроса и отпечаток батча должны совпасть - иначе второй оплаченный батч (`T247`).
+        ['PREVIOUS_ANSWER', stableJson(redo.previous)] as const,
         ['REMARKS', remarksText(redo.remarks)] as const,
       ]
     : own;
@@ -1234,7 +1237,9 @@ export function worldReviewRequest(input: WorldReviewInput): ShapedRequest {
   const items: Array<readonly [string, string]> = [
     ['ANALYSIS', input.analysis],
     ['TEXT', input.book],
-    ['ANSWER', JSON.stringify(input.answer)],
+    // Черновик - `stableJson`: повтор шага после ожидания батча берёт его из jsonb с другим порядком
+    // ключей, а тело запроса и отпечаток батча должны совпасть - иначе второй оплаченный батч (`T247`).
+    ['ANSWER', stableJson(input.answer)],
   ];
   const fences = fenceAll(items, []);
   const [analysis, text, answer] = fences;

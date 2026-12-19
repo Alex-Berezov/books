@@ -376,6 +376,37 @@ describe('OpenRouterClient - models `:batch`', () => {
       expect(settled[0]).toMatchObject({ errorClass: 'local', costEstimated: false });
     });
 
+    // Цепочка проверки перегенерации (`T247 | code-review-круг-1`): синхронная `X`, за ней `X:batch`.
+    // Ни один провайдер не принял `data_collection: deny` - проверка уходит батчем той же модели,
+    // а не кончается `LLM_NO_COMPLIANT_PROVIDER` (блок без проверки).
+    it('a synchronous X refused by the data policy hands the call to its X:batch (T247)', async () => {
+      fetchSpy
+        .mockResolvedValueOnce(
+          json(404, {
+            error: { code: 404, message: 'No endpoints found matching your data policy' },
+          }),
+        )
+        .mockResolvedValueOnce(created('batch-1'));
+
+      await pending({
+        models: [syncModel('openai/gpt-6-luna'), batchModel('openai/gpt-6-luna:batch')],
+      });
+      expect(calls()[0].url).toMatch(/\/chat\/completions$/);
+      // Отказ - именно по политике данных: синхронный запрос шёл с `data_collection: deny` (Р7).
+      expect(calls()[0].body?.provider).toMatchObject({ data_collection: 'deny' });
+      expect(posts()).toHaveLength(1);
+      expect(posts()[0].body?.model).toBe('openai/gpt-6-luna');
+      // Синхронная строка закрыта отказом, батчевая - открыта и ждёт свой батч, не закрыта no_provider.
+      expect(settled).toHaveLength(1);
+      expect(settled[0]).toMatchObject({ errorClass: 'http_404' });
+      expect(
+        [...rows.values()].map((r) => [r.requestedModel, r.batchId, r.reserveReleasedAt]),
+      ).toEqual([
+        ['openai/gpt-6-luna', null, expect.any(Date)],
+        ['openai/gpt-6-luna:batch', 'batch-1', null],
+      ]);
+    });
+
     it('"no endpoints" on submit goes straight to the fallback', async () => {
       fetchSpy
         .mockResolvedValueOnce(
@@ -620,6 +651,9 @@ describe('OpenRouterClient - models `:batch`', () => {
         expect(lines[0]).toContain('class=batch_failed');
         expect(lines[0]).toContain('code=token_limit_exceeded');
         expect(lines[0]).not.toContain('SECRET');
+        // Та же причина - и в строку вызова: журнал сервера пропадает при выкате (`T247`).
+        expect(settled[0].batchFailure).toContain('code=token_limit_exceeded');
+        expect(settled[0].batchFailure).not.toContain('SECRET');
       } finally {
         warn.mockRestore();
       }
@@ -651,6 +685,7 @@ describe('OpenRouterClient - models `:batch`', () => {
         await pending(only);
         await client.chat(request(only));
         expect(warn.mock.calls.some((c) => String(c[0]).includes('LLM batch failed'))).toBe(false);
+        expect(settled[0].batchFailure).toBeNull();
       } finally {
         warn.mockRestore();
       }
