@@ -362,6 +362,13 @@ export interface LinkTargets {
   quoteIds: ReadonlySet<string>;
   /** Ключи тем сохранённого анализа: на них ссылаться тоже можно. */
   storedThemeKeys: ReadonlySet<string>;
+  /**
+   * Не ссылка шага 3, а вход `fixDraft` любого шага: герои, которыми запишется анализ, если блока
+   * героев в ответе нет, - итог прошлых шагов, иначе сохранённые (блок заменяется целиком), тот же
+   * состав, что видит `importRemarks`. По ним снимается неизвестный `speakerKey` (`T246`). Не
+   * `castOf`: тот - вход промпта, объединение с сохранёнными (хвост `T247`).
+   */
+  writtenCast: readonly { key: string }[];
 }
 
 /**
@@ -438,7 +445,7 @@ export function readStepAnswer(
   } else {
     raw = STEP_READERS[step](value);
   }
-  const fixed = fixDraft(raw, chapters);
+  const fixed = fixDraft(raw, chapters, targets.writtenCast);
   fixed.fixes.unshift(...readFixes);
   const themeLinks =
     step === 3 ? readLinks(value, fixed.blocks.themes ?? [], targets, fixed.fixes) : null;
@@ -929,6 +936,7 @@ export function stepInput(
     characterKeys: new Set(castOf(context).map((c) => c.key)),
     quoteIds: new Set(quotesOf(context).map((q) => q.id)),
     storedThemeKeys: new Set((context.stored.themes ?? []).map((th) => th.key)),
+    writtenCast: context.merged.characters ?? context.stored.characters ?? [],
   };
   return {
     step,

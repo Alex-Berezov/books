@@ -19,9 +19,7 @@ export function checkAnalysisRefs(blocks: StoredBookAnalysis): BookAnalysisRefEr
 
   const themeKeys = uniqueKeys(themes, 'themes', errors);
   const characterKeys = uniqueKeys(characters, 'characters', errors);
-  const relationTargets = new Set(
-    characters.filter((c) => c.role === 'main' || c.role === 'secondary').map((c) => c.key),
-  );
+  const relationTargets = relationTargetKeys(characters);
 
   characters.forEach((c, i) => {
     (c.themeKeys ?? []).forEach((key, j) => {
@@ -33,27 +31,14 @@ export function checkAnalysisRefs(blocks: StoredBookAnalysis): BookAnalysisRefEr
       }
     });
     (c.relations ?? []).forEach((r, j) => {
-      const path = `characters.${i}.relations.${j}.to`;
-      if (r.to === c.key) {
-        errors.push({ path, message: 'a character cannot relate to itself' });
-      } else if (!characterKeys.has(r.to)) {
-        errors.push({ path, message: `unknown character key "${r.to}"` });
-      } else if (!relationTargets.has(r.to)) {
-        errors.push({
-          path,
-          message: `"${r.to}" is a minor character; relations go to main or secondary only`,
-        });
-      }
+      const message = relationError(c.key, r.to, characterKeys, relationTargets);
+      if (message) errors.push({ path: `characters.${i}.relations.${j}.to`, message });
     });
   });
 
   (blocks.keyQuotes ?? []).forEach((q, i) => {
-    if (q.speakerKey && !characterKeys.has(q.speakerKey)) {
-      errors.push({
-        path: `keyQuotes.${i}.speakerKey`,
-        message: `unknown character key "${q.speakerKey}"`,
-      });
-    }
+    const speaker = speakerError(q.speakerKey, characterKeys);
+    if (speaker) errors.push({ path: `keyQuotes.${i}.speakerKey`, message: speaker });
     (q.themeKeys ?? []).forEach((key, j) => {
       if (!themeKeys.has(key)) {
         errors.push({
@@ -65,6 +50,41 @@ export function checkAnalysisRefs(blocks: StoredBookAnalysis): BookAnalysisRefEr
   });
 
   return errors;
+}
+
+/** Герои, на которых вправе вести связь другой герой: роль `main` или `secondary`. */
+export function relationTargetKeys(
+  characters: { key: string; role?: string | null }[],
+): Set<string> {
+  return new Set(
+    characters.filter((c) => c.role === 'main' || c.role === 'secondary').map((c) => c.key),
+  );
+}
+
+/**
+ * Почему связь героя `from` на `to` не годится; `null` - годится. Одно правило на импорт
+ * (`checkAnalysisRefs`) и на правку кода хода анализа (`fixDraft` в `analysis-write/analysis-checks.ts`):
+ * разойдутся - правка пропустит связь, которую импорт отобьёт вместе со всем блоком.
+ */
+export function relationError(
+  from: string,
+  to: string,
+  keys: ReadonlySet<string>,
+  targets: ReadonlySet<string>,
+): string | null {
+  if (to === from) return 'a character cannot relate to itself';
+  if (!keys.has(to)) return `unknown character key "${to}"`;
+  if (!targets.has(to))
+    return `"${to}" is a minor character; relations go to main or secondary only`;
+  return null;
+}
+
+/** Почему `speakerKey` цитаты не годится; `null` - годится (нет говорящего или он среди героев). */
+export function speakerError(
+  speakerKey: string | null | undefined,
+  keys: ReadonlySet<string>,
+): string | null {
+  return speakerKey && !keys.has(speakerKey) ? `unknown character key "${speakerKey}"` : null;
 }
 
 function uniqueKeys(

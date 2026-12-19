@@ -39,6 +39,7 @@ const targets = {
   characterKeys: new Set<string>(),
   quoteIds: new Set<string>(),
   storedThemeKeys: new Set<string>(),
+  writtenCast: [],
 };
 const chapters = indexChapters(new Map([[1, 'Line 1.']]));
 const textOf = (messages: Array<{ content: string }>) => messages.map((m) => m.content).join('\n');

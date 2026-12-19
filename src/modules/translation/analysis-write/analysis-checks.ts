@@ -2,6 +2,11 @@ import { Language } from '@prisma/client';
 import { StoredBookAnalysis } from '../../book-analysis/book-analysis-data';
 import { computeAnalysisCore } from '../../book-analysis/book-analysis-core';
 import {
+  relationError,
+  relationTargetKeys,
+  speakerError,
+} from '../../book-analysis/book-analysis-refs';
+import {
   BOOK_ANALYSIS_LIMITS,
   BookAnalysisQuoteDto,
 } from '../../book-analysis/dto/book-analysis-blocks.dto';
@@ -41,7 +46,9 @@ import { EXTERNAL_STEP, READER_STEP } from './analysis-write.constants';
  *
  * - **правки без переделки** (`fixDraft`): цитата не дословно в своей главе - выброшена, хранится
  *   фрагмент главы (`QUOTE_NOT_VERBATIM`, Р20 `F05-11`); номер главы не из версии - снят
- *   (`CHAPTER_UNKNOWN`); элементов больше предела импорта - хвост отрезан (`LIMIT_OUT`);
+ *   (`CHAPTER_UNKNOWN`); элементов больше предела импорта - хвост отрезан (`LIMIT_OUT`); связь героя
+ *   на эпизодического, неизвестного или на себя и неизвестный `speakerKey` цитаты сняты по одной
+ *   (`IMPORT_INVALID`, `T246`) - иначе импорт снял бы весь блок;
  * - **замечания, которые зовут переделку** (`stepRemarks`): ответ не проходит DTO импорта или
  *   ссылки на слитом объекте (`IMPORT_INVALID`, путь поля), язык, имена и мусор - функции `F06-1`.
  *
@@ -107,11 +114,14 @@ function knownChapters(
 /**
  * Правки кода до проверок (В3): цитаты всех мест анализа - через `quoteCheck`, главы - по главам
  * версии, пределы - по `BOOK_ANALYSIS_LIMITS`. Сначала сверка цитат, потом предел (Р19 `F05-11`):
- * выброшенная цитата места в пределе не занимает. Пустой после правок список - блока нет (Л4).
+ * выброшенная цитата места в пределе не занимает. Ссылки на героев - после предела того, на кого
+ * ссылаются, и до предела связей (`T246`). Пустой после правок список - блока нет (Л4). `cast` -
+ * герои, которыми запишется анализ, если блока героев в ответе нет (`LinkTargets.writtenCast`).
  */
 export function fixDraft(
   blocks: StepBlocks,
   chapters: ChapterIndex,
+  cast: readonly { key: string }[],
 ): Pick<StepDraft, 'blocks' | 'droppedQuotes' | 'fixes'> {
   const droppedQuotes: StepDraft['droppedQuotes'] = [];
   const fixes: StepFix[] = [];
@@ -119,7 +129,18 @@ export function fixDraft(
   const out: StepBlocks = { ...blocks };
 
   if (blocks.characters) {
-    const characters = blocks.characters.map((c) => {
+    // Сначала предел героев, потом ссылки на них, потом предел связей (решение арбитра
+    // `T246 | qa-круг-4`): связь на отрезанного героя выброшена, хорошие связи не режет предел.
+    const kept = limited(blocks.characters, LIMITS.characters, 'characters', fixes);
+    const keys = new Set(kept.map((c) => c.key));
+    const cut = new Set(
+      blocks.characters
+        .slice(LIMITS.characters)
+        .map((c) => c.key)
+        .filter((key) => !keys.has(key)),
+    );
+    const targets = relationTargetKeys(kept);
+    const characters = kept.map((c) => {
       const next = { ...c };
       if (c.quote) {
         const quote = verifyQuote(`characters.${c.key}.quote`, c.quote, chapters, droppedQuotes);
@@ -127,12 +148,27 @@ export function fixDraft(
         else delete next.quote;
       }
       if (c.relations) {
-        next.relations = limited(
-          c.relations,
-          LIMITS.relations,
-          `characters.${c.key}.relations`,
-          fixes,
-        );
+        const relations = c.relations.filter((r, j) => {
+          const why = cut.has(r.to)
+            ? `"${r.to}" is cut by the import limit of characters`
+            : relationError(c.key, r.to, keys, targets);
+          if (why) {
+            fixes.push({
+              code: 'IMPORT_INVALID',
+              path: `characters.${c.key}.relations.${j}.to`,
+              note: `${why}: the relation is dropped`,
+            });
+          }
+          return why === null;
+        });
+        if (relations.length > 0) {
+          next.relations = limited(
+            relations,
+            LIMITS.relations,
+            `characters.${c.key}.relations`,
+            fixes,
+          );
+        } else delete next.relations;
       }
       if (c.themeKeys) {
         next.themeKeys = limited(
@@ -144,15 +180,33 @@ export function fixDraft(
       }
       return next;
     });
-    out.characters = limited(characters, LIMITS.characters, 'characters', fixes);
+    out.characters = characters;
   }
 
   if (blocks.keyQuotes) {
-    const keyQuotes = blocks.keyQuotes.flatMap((q, i) => {
+    // Говорящие - герои, которыми запишется анализ: непустой блок героев ответа после предела, иначе
+    // `cast` - тот же состав, с которым сверяет `importRemarks`: пустой блок героев снимает Л4 ниже,
+    // и импорт берёт героев прошлых шагов (решения арбитра `T246 | qa-круг-4`, `qa-круг-6`).
+    // Неизвестный говорящий снят, цитата остаётся: иначе `IMPORT_INVALID` снимал весь блок цитат.
+    const speakers = new Set((out.characters?.length ? out.characters : cast).map((c) => c.key));
+    const verified = blocks.keyQuotes.flatMap((q, i) => {
       const quote = verifyQuote(`keyQuotes.${i}`, q, chapters, droppedQuotes);
-      return quote ? [{ ...q, ...quote }] : [];
+      return quote ? [{ i, quote: { ...q, ...quote } }] : [];
     });
-    out.keyQuotes = limited(keyQuotes, LIMITS.keyQuotes, 'keyQuotes', fixes);
+    // Говорящий сверяется после предела цитат: правка не говорит о цитате, которую срежет предел.
+    const kept = limited(verified, LIMITS.keyQuotes, 'keyQuotes', fixes);
+    out.keyQuotes = kept.map(({ i, quote }) => {
+      const why = speakerError(quote.speakerKey, speakers);
+      if (!why) return quote;
+      fixes.push({
+        code: 'IMPORT_INVALID',
+        path: `keyQuotes.${i}.speakerKey`,
+        note: `${why}: the speaker is dropped, the quote is kept`,
+      });
+      const next = { ...quote };
+      delete next.speakerKey;
+      return next;
+    });
   }
 
   if (blocks.style) {

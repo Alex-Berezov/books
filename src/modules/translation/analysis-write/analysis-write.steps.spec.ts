@@ -174,9 +174,138 @@ describe('readStepAnswer', () => {
       characterKeys: new Set(),
       quoteIds: new Set(),
       storedThemeKeys: new Set(),
+      writtenCast: [],
     });
     expect(draft.blocks.keyQuotes).toEqual([{ text: 'Line 1.', chapter: 1, interpretation: 'i' }]);
     expect(draft.droppedQuotes).toEqual([]);
+  });
+});
+
+describe('character references of a step answer (Dorian Gray ru, 14.12.2026)', () => {
+  const cast = [
+    { key: 'dorian', name: 'Dorian', role: 'main' as const },
+    { key: 'henry', name: 'Henry', role: 'secondary' as const },
+  ];
+
+  it('step 1: a relation to a minor character is dropped, the characters are kept and pass the code check', () => {
+    const input = stepInput(1, context(), { text: 'x', isSummaries: false }, quotes);
+    const draft = input.read({
+      characters: [
+        {
+          key: 'dorian',
+          name: 'Dorian',
+          role: 'main',
+          relations: [
+            { to: 'henry', label: 'friend' },
+            { to: 'mrs-vane', label: 'mother-in-law' },
+          ],
+        },
+        { key: 'henry', name: 'Henry', role: 'secondary' },
+        { key: 'mrs-vane', name: 'Mrs Vane', role: 'minor' },
+      ],
+    });
+    expect(draft.blocks.characters?.[0].relations).toEqual([{ to: 'henry', label: 'friend' }]);
+    expect(draft.fixes.map((f) => f.path)).toContain('characters.dorian.relations.1.to');
+    expect(input.codeCheck(draft).filter((r) => r.code === 'IMPORT_INVALID')).toEqual([]);
+  });
+
+  it('step 2: a speaker of the step 1 characters is kept, an unknown one is dropped with the quotation kept', () => {
+    const chapters = indexChapters(new Map([[1, 'Line one.\n\nLine two.']]));
+    const input = stepInput(
+      2,
+      context({ characters: cast }),
+      { text: 'x', isSummaries: false },
+      chapters,
+    );
+    const draft = input.read({
+      keyQuotes: [
+        { text: 'Line one.', chapter: 1, speakerKey: 'henry', interpretation: 'i' },
+        { text: 'Line two.', chapter: 1, speakerKey: 'lord-henry', interpretation: 'i' },
+      ],
+    });
+    expect(draft.blocks.keyQuotes?.[0].speakerKey).toBe('henry');
+    expect(draft.blocks.keyQuotes?.[1]).not.toHaveProperty('speakerKey');
+    expect(input.codeCheck(draft).filter((r) => r.code === 'IMPORT_INVALID')).toEqual([]);
+  });
+});
+
+describe('character references are fixed before the import limits (decision T246 | qa-круг-3)', () => {
+  it('8 relations, the first 3 invalid: the 5 valid ones are kept, none is cut by the limit', () => {
+    const others = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key, name: key, role: 'secondary' }));
+    const input = stepInput(1, context(), { text: 'x', isSummaries: false }, quotes);
+    const draft = input.read({
+      characters: [
+        {
+          key: 'dorian',
+          name: 'Dorian',
+          role: 'main',
+          relations: [
+            { to: 'mrs-vane', label: 'x' },
+            { to: 'nobody', label: 'x' },
+            { to: 'dorian', label: 'x' },
+            ...others.map((o) => ({ to: o.key, label: 'friend' })),
+          ],
+        },
+        ...others,
+        { key: 'mrs-vane', name: 'Mrs Vane', role: 'minor' },
+      ],
+    });
+    expect(draft.blocks.characters?.[0].relations?.map((r) => r.to)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+      'e',
+    ]);
+    expect(draft.fixes.filter((f) => f.code === 'LIMIT_OUT')).toEqual([]);
+  });
+});
+
+describe('the speakers of a step: the cast the import checks (decision T246 | qa-круг-4)', () => {
+  const stored = {
+    ...EMPTY_BOOK_ANALYSIS,
+    characters: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }],
+  };
+  const own = [{ key: 'dorian', name: 'Dorian', role: 'main' as const }];
+  const chapters = indexChapters(new Map([[1, 'Line one.']]));
+  const quote = (speakerKey: string) => ({
+    keyQuotes: [{ text: 'Line one.', chapter: 1, speakerKey, interpretation: 'i' }],
+  });
+  const invalid = (input: ReturnType<typeof stepInput>, draft: ReturnType<typeof input.read>) =>
+    input.codeCheck(draft).filter((r) => r.code === 'IMPORT_INVALID');
+
+  it('no characters in the run: the saved ones are the cast, their speaker is kept', () => {
+    const ctx = { ...context(), stored };
+    const input = stepInput(2, ctx, { text: 'x', isSummaries: false }, chapters);
+    const draft = input.read(quote('sibyl'));
+    expect(draft.blocks.keyQuotes?.[0].speakerKey).toBe('sibyl');
+    expect(invalid(input, draft)).toEqual([]);
+  });
+
+  for (const regen of [null, { target: 'keyQuotes' as const, current: [], remark: null }]) {
+    it(`${regen ? 'a regen' : 'a run'}: the code fix and the code check give one verdict on a speaker`, () => {
+      const ctx = { ...context({ characters: own }), stored };
+      const input = stepInput(2, ctx, { text: 'x', isSummaries: false }, chapters, regen);
+      const kept = input.read(quote('dorian'));
+      expect(kept.blocks.keyQuotes?.[0].speakerKey).toBe('dorian');
+      expect(invalid(input, kept)).toEqual([]);
+      const dropped = input.read(quote('sibyl'));
+      expect(dropped.blocks.keyQuotes?.[0]).not.toHaveProperty('speakerKey');
+      expect(invalid(input, dropped)).toEqual([]);
+    });
+  }
+
+  // Поведение main (ключи шага 3 - объединение `castOf`), а не итог: раздвоение героев хода
+  // и сохранённых - хвост `T247` (г); тест держит, что `T246` его не сузил.
+  it('step 3: a theme link to a saved character survives when the run has its own characters', () => {
+    const ctx = { ...context({ characters: own }), stored };
+    const input = stepInput(3, ctx, { text: 'x', isSummaries: false }, chapters);
+    expect(textOf(input.author(null))).toContain('"key":"sibyl"');
+    const draft = input.read({
+      themes: [{ key: 'beauty', title: 'Beauty', interpretation: 'i' }],
+      themeLinks: { characters: [{ key: 'sibyl', themeKeys: ['beauty'] }] },
+    });
+    expect(draft.fixes.map((f) => f.path)).not.toContain('themeLinks.characters.sibyl');
   });
 });
 

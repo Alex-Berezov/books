@@ -1,3 +1,4 @@
+import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import { indexChapters } from '../draft-quality/quote-check';
 import { ANALYSIS_REMARK_CODES, SUMMARY_REMARK_CODES } from '../draft-quality/text-checks';
@@ -9,7 +10,7 @@ import {
   stepRemarks,
   textRemarks,
 } from './analysis-checks';
-import { STEP_FIX_CODES } from './analysis-write.data';
+import { STEP_FIX_CODES, StepFix } from './analysis-write.data';
 import { externalChecks } from './analysis-write.external';
 import { ANALYSIS_REVIEW_CODES } from './analysis-write.prompts';
 
@@ -18,6 +19,8 @@ import { ANALYSIS_REVIEW_CODES } from './analysis-write.prompts';
  * `F07 | F07-1`, В3): каждая краснеет на своём входе. Правки без переделки - выброс, снятие,
  * обрезка с причиной; замечания с переделкой - `IMPORT_INVALID` с путём поля, язык, имена, мусор.
  */
+
+const CHAPTERS_WITH_LINE = indexChapters(new Map([[1, 'Line']]));
 
 const CHAPTERS = indexChapters(
   new Map([
@@ -37,6 +40,7 @@ describe('fixDraft', () => {
         ],
       },
       CHAPTERS,
+      [],
     );
     expect(blocks.keyQuotes).toEqual([
       { text: '“I will never come back,” said Anna.', chapter: 1, interpretation: 'x' },
@@ -67,6 +71,7 @@ describe('fixDraft', () => {
         style: [{ device: 'Repetition', explanation: 'e', example: { text: 'bell rang' } }],
       },
       CHAPTERS,
+      [],
     );
     expect(blocks.characters).toEqual([{ key: 'anna', name: 'Anna', role: 'main' }]);
     expect(blocks.themes).toEqual([{ key: 'loss', title: 'Loss' }]);
@@ -87,6 +92,7 @@ describe('fixDraft', () => {
         symbols: [{ title: 'Bell', interpretation: 'i', chapters: [9] }],
       },
       CHAPTERS,
+      [],
     );
     expect(blocks.themes).toEqual([{ key: 'loss', title: 'Loss', chapters: [1, 2] }]);
     expect(blocks.symbols).toEqual([{ title: 'Bell', interpretation: 'i' }]);
@@ -98,7 +104,7 @@ describe('fixDraft', () => {
 
   it('LIMIT_OUT: the tail over the import limit is cut with the reason; fewer is not a flag', () => {
     const themes = Array.from({ length: 10 }, (_, i) => ({ key: `t${i}`, title: `T${i}` }));
-    const { blocks, fixes } = fixDraft({ themes }, CHAPTERS);
+    const { blocks, fixes } = fixDraft({ themes }, CHAPTERS, []);
     expect(blocks.themes?.map((t) => t.key)).toEqual([
       't0',
       't1',
@@ -112,15 +118,153 @@ describe('fixDraft', () => {
     expect(fixes).toEqual([
       { code: 'LIMIT_OUT', path: 'themes', note: '2 of 10 cut: the import takes at most 8' },
     ]);
-    expect(fixDraft({ themes: themes.slice(0, 1) }, CHAPTERS).fixes).toEqual([]);
+    expect(fixDraft({ themes: themes.slice(0, 1) }, CHAPTERS, []).fixes).toEqual([]);
   });
 
   it('a list left empty after the fixes is not sent: [] would clear the block (Л4)', () => {
     const { blocks } = fixDraft(
       { keyQuotes: [{ text: 'Invented line here.', chapter: 1 }] },
       CHAPTERS,
+      [],
     );
     expect('keyQuotes' in blocks).toBe(false);
+  });
+});
+
+describe('fixDraft: references to characters (T246)', () => {
+  const cast = [
+    { key: 'dorian', name: 'Dorian', role: 'main' as const },
+    { key: 'henry', name: 'Henry', role: 'secondary' as const },
+    { key: 'mrs-vane', name: 'Mrs Vane', role: 'minor' as const },
+  ];
+  const ch = CHAPTERS_WITH_LINE;
+  const q = (speakerKey?: string) => ({
+    text: 'Line',
+    chapter: 1,
+    ...(speakerKey ? { speakerKey } : {}),
+  });
+  const paths = (fixes: StepFix[]) =>
+    fixes.filter((f) => f.code === 'IMPORT_INVALID').map((f) => f.path);
+
+  it('a relation to a minor, unknown or the same character is dropped alone: the block stays and passes the import', () => {
+    const characters = [
+      {
+        ...cast[0],
+        relations: [
+          { to: 'henry', label: 'friend' },
+          { to: 'mrs-vane', label: 'mother-in-law' },
+          { to: 'nobody', label: 'stranger' },
+          { to: 'dorian', label: 'himself' },
+        ],
+      },
+      { ...cast[1], relations: [{ to: 'mrs-vane', label: 'acquaintance' }] },
+      cast[2],
+    ];
+    const { blocks, fixes } = fixDraft({ characters }, ch, []);
+    expect(blocks.characters?.map((c) => c.relations)).toEqual([
+      [{ to: 'henry', label: 'friend' }],
+      undefined,
+      undefined,
+    ]);
+    expect(blocks.characters?.[1]).not.toHaveProperty('relations');
+    expect(blocks.characters?.map((c) => c.key)).toEqual(['dorian', 'henry', 'mrs-vane']);
+    expect(paths(fixes)).toEqual([
+      'characters.dorian.relations.1.to',
+      'characters.dorian.relations.2.to',
+      'characters.dorian.relations.3.to',
+      'characters.henry.relations.0.to',
+    ]);
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, {}, blocks)).toEqual([]);
+  });
+
+  it('an unknown speaker is dropped from the quotation, the quotation is kept: the block passes the import', () => {
+    const { blocks, fixes } = fixDraft({ keyQuotes: [q('henry'), q('lord-henry'), q()] }, ch, cast);
+    expect(blocks.keyQuotes?.[0].speakerKey).toBe('henry');
+    expect(blocks.keyQuotes?.[1]).not.toHaveProperty('speakerKey');
+    expect(blocks.keyQuotes?.[2]).not.toHaveProperty('speakerKey');
+    expect(blocks.keyQuotes).toHaveLength(3);
+    expect(paths(fixes)).toEqual(['keyQuotes.1.speakerKey']);
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, { characters: cast }, blocks)).toEqual([]);
+  });
+
+  it('characters and quotations in one answer: the speakers are checked against the answer, not the cast', () => {
+    const { blocks } = fixDraft(
+      { characters: [cast[0]], keyQuotes: [q('dorian'), q('henry')] },
+      ch,
+      cast,
+    );
+    expect(blocks.keyQuotes?.[0].speakerKey).toBe('dorian');
+    expect(blocks.keyQuotes?.[1]).not.toHaveProperty('speakerKey');
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, { characters: cast }, blocks)).toEqual([]);
+  });
+
+  it('more characters than the import limit: refs to a character past the limit are dropped, the block passes the import', () => {
+    const many = Array.from({ length: BOOK_ANALYSIS_LIMITS.characters + 1 }, (_, i) => ({
+      key: `c${i}`,
+      name: `C${i}`,
+      role: 'secondary' as const,
+    }));
+    const last = many[many.length - 1].key;
+    const first = {
+      ...many[0],
+      relations: [
+        { to: last, label: 'x' },
+        { to: 'c1', label: 'y' },
+      ],
+    };
+    const { blocks, fixes } = fixDraft(
+      { characters: [first, ...many.slice(1)], keyQuotes: [q(last)] },
+      ch,
+      [],
+    );
+    expect(blocks.characters).toHaveLength(BOOK_ANALYSIS_LIMITS.characters);
+    expect(blocks.characters?.[0].relations).toEqual([{ to: 'c1', label: 'y' }]);
+    expect(blocks.keyQuotes?.[0]).not.toHaveProperty('speakerKey');
+    expect(paths(fixes)).toEqual(['characters.c0.relations.0.to', 'keyQuotes.0.speakerKey']);
+    expect(fixes.find((f) => f.path === 'characters.c0.relations.0.to')?.note).toContain(
+      'cut by the import limit',
+    );
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, {}, blocks)).toEqual([]);
+  });
+
+  it('an empty characters list in the answer: the block is dropped (Л4), the speakers are checked against the cast like the import (T246 | qa-круг-6)', () => {
+    const { blocks, fixes } = fixDraft(
+      { characters: [], keyQuotes: [q('henry'), q('nobody')] },
+      ch,
+      cast,
+    );
+    expect(blocks).not.toHaveProperty('characters');
+    expect(blocks.keyQuotes?.[0].speakerKey).toBe('henry');
+    expect(blocks.keyQuotes?.[1]).not.toHaveProperty('speakerKey');
+    expect(paths(fixes)).toEqual(['keyQuotes.1.speakerKey']);
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, { characters: cast }, blocks)).toEqual([]);
+  });
+
+  it('a key repeated inside and past the limit of characters: a relation to it is kept', () => {
+    const many = Array.from({ length: BOOK_ANALYSIS_LIMITS.characters }, (_, i) => ({
+      key: `c${i}`,
+      name: `C${i}`,
+      role: 'secondary' as const,
+    }));
+    const first = { ...many[0], relations: [{ to: 'c1', label: 'y' }] };
+    const { blocks, fixes } = fixDraft({ characters: [first, ...many.slice(1), many[1]] }, ch, []);
+    expect(blocks.characters?.[0].relations).toEqual([{ to: 'c1', label: 'y' }]);
+    expect(paths(fixes)).toEqual([]);
+  });
+
+  it('a quotation cut by the limit of quotations gets no speaker fix', () => {
+    const quotes = Array.from({ length: BOOK_ANALYSIS_LIMITS.keyQuotes + 1 }, () => q('henry'));
+    quotes[BOOK_ANALYSIS_LIMITS.keyQuotes] = q('nobody');
+    const { blocks, fixes } = fixDraft({ keyQuotes: quotes }, ch, cast);
+    expect(blocks.keyQuotes).toHaveLength(BOOK_ANALYSIS_LIMITS.keyQuotes);
+    expect(paths(fixes)).toEqual([]);
+  });
+
+  it('no cast at all (step 1 wrote no characters): every speaker is dropped, no quotation is lost', () => {
+    const { blocks, fixes } = fixDraft({ keyQuotes: [q('henry')] }, ch, []);
+    expect(blocks.keyQuotes).toEqual([{ text: 'Line', chapter: 1 }]);
+    expect(paths(fixes)).toEqual(['keyQuotes.0.speakerKey']);
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, {}, blocks)).toEqual([]);
   });
 });
 
