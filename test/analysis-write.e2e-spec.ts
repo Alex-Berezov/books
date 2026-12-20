@@ -1686,12 +1686,8 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
     });
   });
 
-  it('Regenerate drops a character the saved quotations still point at: the result is a proposal flagged IMPORT_INVALID with the path, the saved characters stay, the keys of the rest are kept', async () => {
-    const versionId = await sourceWithDossier();
-    await start(versionId).expect(202);
-    await drain();
-    const run = await runOf(versionId);
-    const before = await analysisOf(versionId);
+  /** Перегенерация героев, в ответе которой остался один герой: «boris» - говорящий цитаты. */
+  const regenerateWithoutBoris = async (versionId: string, run: Run) => {
     answer = (name, body) =>
       name === 'analysis_cast_write' && textOf(body).includes('CURRENT_BLOCK')
         ? { ...CAST, characters: [{ ...CAST.characters[0], relations: [] }] }
@@ -1700,7 +1696,56 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
       .send({})
       .expect(202);
     await drain();
-    const after = await runOf(versionId);
+    return runOf(versionId);
+  };
+  const speakersOf = async (versionId: string) =>
+    ((await analysisOf(versionId))?.keyQuotes as Array<{ speakerKey?: string }>).map(
+      (q) => q.speakerKey,
+    );
+
+  // Решение арбитра `T251 | qa-круг-1`: говорящих цитат хода снимает сама запись новых героев.
+  it('Regenerate drops a character the quotations of the run point at: «Accept» writes the characters and removes the speaker, the quotation stays', async () => {
+    const versionId = await sourceWithDossier();
+    await start(versionId).expect(202);
+    await drain();
+    expect(await speakersOf(versionId)).toEqual(['anna', 'boris', 'anna']);
+    const before = await analysisOf(versionId);
+    const after = await regenerateWithoutBoris(versionId, await runOf(versionId));
+    const characters = itemOf(after, 'characters');
+    expect(characters).toMatchObject({ outcome: 'proposed', verdict: 'ok', remarks: [] });
+    expect((await analysisOf(versionId))?.characters).toEqual(before?.characters);
+    expect((await analysisOf(versionId))?.keyQuotes).toEqual(before?.keyQuotes);
+    await decide(after, 'characters', 'accept').expect(200);
+    const saved = await analysisOf(versionId);
+    expect((saved?.characters as Array<{ key: string }>).map((c) => c.key)).toEqual(['anna']);
+    expect(await speakersOf(versionId)).toEqual(['anna', undefined, 'anna']);
+    // Снят только говорящий: число и содержимое цитат прежние.
+    const quotesBefore = before?.keyQuotes as Array<Record<string, unknown>>;
+    const { speakerKey: _speaker, ...orphan } = quotesBefore[1];
+    void _speaker;
+    expect(saved?.keyQuotes).toEqual([quotesBefore[0], orphan, quotesBefore[2]]);
+    const fixes = (await runOf(versionId)).steps.flatMap((st) => st.dropped);
+    expect(fixes).toContainEqual(
+      expect.objectContaining({ code: 'IMPORT_INVALID', path: 'keyQuotes.1.speakerKey' }),
+    );
+  });
+
+  it('Regenerate drops a character the quotations edited by the editor still point at: the result is a proposal flagged IMPORT_INVALID with the path, the saved characters stay, the keys of the rest are kept', async () => {
+    const versionId = await sourceWithDossier();
+    await start(versionId).expect(202);
+    await drain();
+    const run = await runOf(versionId);
+    // Цитаты правил редактор: ход ими не владеет и говорящего не снимает.
+    const written = await analysisOf(versionId);
+    const edited = (written?.keyQuotes as Array<Record<string, unknown>>).map((q, i) =>
+      i === 0 ? { ...q, interpretation: 'Edited by the editor.' } : q,
+    );
+    await prisma.bookAnalysis.update({
+      where: { bookVersionId: versionId },
+      data: { keyQuotes: edited as Prisma.InputJsonValue },
+    });
+    const before = await analysisOf(versionId);
+    const after = await regenerateWithoutBoris(versionId, run);
     const characters = itemOf(after, 'characters');
     expect(characters).toMatchObject({ outcome: 'proposed', verdict: 'flags' });
     expect(characters.remarks.map((r) => r.code)).toContain('IMPORT_INVALID');
@@ -1713,6 +1758,7 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
     const refused = await decide(after, 'characters', 'accept').expect(409);
     expect(refused.body.code).toBe('ANALYSIS_WRITE_REFUSED');
     expect((await analysisOf(versionId))?.characters).toEqual(before?.characters);
+    expect((await analysisOf(versionId))?.keyQuotes).toEqual(before?.keyQuotes);
   });
 
   it('Regenerate: cancel from the operations page clears the mark and the run stays ready; Continue of a paused regeneration finishes it', async () => {
