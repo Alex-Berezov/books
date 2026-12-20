@@ -48,9 +48,10 @@ import { EXTERNAL_STEP, READER_STEP } from './analysis-write.constants';
  *   фрагмент главы (`QUOTE_NOT_VERBATIM`, Р20 `F05-11`); номер главы не из версии - снят
  *   (`CHAPTER_UNKNOWN`); элементов больше предела импорта - хвост отрезан (`LIMIT_OUT`); связь героя
  *   на эпизодического, неизвестного или на себя и неизвестный `speakerKey` цитаты сняты по одной
- *   (`IMPORT_INVALID`, `T246`) - иначе импорт снял бы весь блок;
+ *   (`IMPORT_INVALID`, `T246`) - иначе импорт снял бы весь блок; повтор ключа героя снят (`T251`);
  * - **замечания, которые зовут переделку** (`stepRemarks`): ответ не проходит DTO импорта или
- *   ссылки на слитом объекте (`IMPORT_INVALID`, путь поля), язык, имена и мусор - функции `F06-1`.
+ *   ссылки на слитом объекте (`IMPORT_INVALID`, путь поля), язык, имена и мусор - функции `F06-1`;
+ *   два разных героя под одним ключом (`CONTRADICTION`).
  *
  * `CORE_MISSING` - флаг шага 3 без переделки (`coreRemark`): анализ всё равно пишется.
  */
@@ -111,6 +112,84 @@ function knownChapters(
   return unique.length > 0 ? unique : undefined;
 }
 
+/** Путь правки «один ключ у двух разных героев» - по нему `sharedKeyRemarks` зовёт переделку. */
+const SHARED_KEY_PATH = /^characters\.\d+\.key$/;
+
+/**
+ * Герои без повторов ключа: остаётся первый (`IMPORT_INVALID` правкой кода, `T251`). Повтор того же
+ * героя - путь элемента; другой человек под тем же ключом - путь ключа (`SHARED_KEY_PATH`). Ключа
+ * или имени в ответе может не быть (`readCast` убирает пустые поля): героев без ключа судит импорт.
+ */
+function uniqueCharacters<T extends { key?: string; name?: string }>(
+  characters: readonly T[],
+  fixes: StepFix[],
+): T[] {
+  const first = new Map<string, T>();
+  return characters.filter((c, i) => {
+    if (!c.key) return true;
+    const kept = first.get(c.key);
+    if (!kept) {
+      first.set(c.key, c);
+      return true;
+    }
+    const isRepeat = foldTitle(kept.name ?? '') === foldTitle(c.name ?? '');
+    fixes.push({
+      code: 'IMPORT_INVALID',
+      path: isRepeat ? `characters.${i}` : `characters.${i}.key`,
+      note: `duplicate key "${c.key}": "${kept.name ?? ''}" is kept, "${c.name ?? ''}" is dropped`,
+    });
+    return false;
+  });
+}
+
+/**
+ * Два разных героя под одним ключом: второго снял `fixDraft`, вернёт его только переделка (решение
+ * арбитра `T251 | qa-круг-1`). Код не `IMPORT_INVALID`: тот снял бы весь блок героев, останься
+ * повтор и после переделки.
+ */
+const sharedKeyRemarks = (fixes: readonly StepFix[]): DraftRemark[] =>
+  fixes
+    .filter((fix) => SHARED_KEY_PATH.test(fix.path))
+    .map((fix) =>
+      codeRemark(
+        'CONTRADICTION',
+        fix.path,
+        `Two different characters share one key: ${fix.note}. Give both, each with a key of its own.`,
+      ),
+    );
+
+/** Цитата без говорящего, которого нет среди героев (`IMPORT_INVALID` правкой кода): сама остаётся. */
+function withKnownSpeaker<T extends { speakerKey?: string | null }>(
+  quote: T,
+  index: number,
+  speakers: ReadonlySet<string>,
+  fixes: StepFix[],
+): T {
+  const why = speakerError(quote.speakerKey, speakers);
+  if (!why) return quote;
+  fixes.push({
+    code: 'IMPORT_INVALID',
+    path: `keyQuotes.${index}.speakerKey`,
+    note: `${why}: the speaker is dropped, the quote is kept`,
+  });
+  const next = { ...quote };
+  delete next.speakerKey;
+  return next;
+}
+
+/**
+ * Цитаты анализа, предложения или итога хода после замены героев (`T251`); снимать нечего - `null`.
+ */
+export function withoutOrphanSpeakers<T extends { speakerKey?: string | null }>(
+  quotes: readonly T[],
+  cast: readonly { key: string }[],
+  fixes: StepFix[],
+): T[] | null {
+  const speakers = new Set(cast.map((c) => c.key));
+  const out = quotes.map((quote, i) => withKnownSpeaker(quote, i, speakers, fixes));
+  return out.some((quote, i) => quote !== quotes[i]) ? out : null;
+}
+
 /**
  * Правки кода до проверок (В3): цитаты всех мест анализа - через `quoteCheck`, главы - по главам
  * версии, пределы - по `BOOK_ANALYSIS_LIMITS`. Сначала сверка цитат, потом предел (Р19 `F05-11`):
@@ -131,14 +210,11 @@ export function fixDraft(
   if (blocks.characters) {
     // Сначала предел героев, потом ссылки на них, потом предел связей (решение арбитра
     // `T246 | qa-круг-4`): связь на отрезанного героя выброшена, хорошие связи не режет предел.
-    const kept = limited(blocks.characters, LIMITS.characters, 'characters', fixes);
+    // Повтор ключа снимается до предела: импорт отбил бы им весь блок (`duplicate key`, `T251`).
+    const unique = uniqueCharacters(blocks.characters, fixes);
+    const kept = limited(unique, LIMITS.characters, 'characters', fixes);
     const keys = new Set(kept.map((c) => c.key));
-    const cut = new Set(
-      blocks.characters
-        .slice(LIMITS.characters)
-        .map((c) => c.key)
-        .filter((key) => !keys.has(key)),
-    );
+    const cut = new Set(unique.slice(LIMITS.characters).map((c) => c.key));
     const targets = relationTargetKeys(kept);
     const characters = kept.map((c) => {
       const next = { ...c };
@@ -195,18 +271,7 @@ export function fixDraft(
     });
     // Говорящий сверяется после предела цитат: правка не говорит о цитате, которую срежет предел.
     const kept = limited(verified, LIMITS.keyQuotes, 'keyQuotes', fixes);
-    out.keyQuotes = kept.map(({ i, quote }) => {
-      const why = speakerError(quote.speakerKey, speakers);
-      if (!why) return quote;
-      fixes.push({
-        code: 'IMPORT_INVALID',
-        path: `keyQuotes.${i}.speakerKey`,
-        note: `${why}: the speaker is dropped, the quote is kept`,
-      });
-      const next = { ...quote };
-      delete next.speakerKey;
-      return next;
-    });
+    out.keyQuotes = kept.map(({ i, quote }) => withKnownSpeaker(quote, i, speakers, fixes));
   }
 
   if (blocks.style) {
@@ -493,6 +558,7 @@ export function stepRemarks(input: {
 }): DraftRemark[] {
   return [
     ...importRemarks(input.language, input.stored, input.merged, input.draft.blocks),
+    ...sharedKeyRemarks(input.draft.fixes),
     ...textRemarks(input.draft.blocks, input.language, input.glossary),
     ...innerQuoteRemarks(input.draft.blocks, input.chapters, input.titles, input.foldedBook),
   ];

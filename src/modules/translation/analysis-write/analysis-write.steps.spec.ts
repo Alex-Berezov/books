@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import { ShapedRequest } from '../dossier/dossier.prompts';
 import {
@@ -9,7 +10,7 @@ import * as quoteCheck from '../draft-quality/quote-check';
 import { indexChapters } from '../draft-quality/quote-check';
 import { regenRemarks } from './analysis-checks';
 import { EXAMPLE_ANALYSES } from './examples';
-import { EMPTY_DRAFT, StepDraft } from './analysis-write.data';
+import { EMPTY_DRAFT, emptyAnalysisData, StepDraft, withRegenDropped } from './analysis-write.data';
 import {
   exampleSlice,
   fitStepInput,
@@ -22,6 +23,7 @@ import {
   stepInputFits,
   versionBook,
 } from './analysis-write.steps';
+import { doneRecord, withoutInvalid } from './analysis-write.handler';
 
 /**
  * Запасной вход шага (решение арбитра `F07 | F07-1a`, Р8): текст версии не влез - краткое
@@ -282,30 +284,243 @@ describe('the speakers of a step: the cast the import checks (decision T246 | qa
     expect(invalid(input, draft)).toEqual([]);
   });
 
-  for (const regen of [null, { target: 'keyQuotes' as const, current: [], remark: null }]) {
-    it(`${regen ? 'a regen' : 'a run'}: the code fix and the code check give one verdict on a speaker`, () => {
+  // Ход пишет своих героев вместо сохранённых, перегенерация пишется поверх сохранённых (`T251`).
+  const regenQuotes = { target: 'keyQuotes' as const, current: [], remark: null };
+  for (const { name, regen, good, bad } of [
+    { name: 'a run', regen: null, good: 'dorian', bad: 'sibyl' },
+    { name: 'a regen', regen: regenQuotes, good: 'sibyl', bad: 'dorian' },
+  ]) {
+    it(`${name}: the prompt, the code fix, the code check, the review and the import see one cast`, () => {
       const ctx = { ...context({ characters: own }), stored };
       const input = stepInput(2, ctx, { text: 'x', isSummaries: false }, chapters, regen);
-      const kept = input.read(quote('dorian'));
-      expect(kept.blocks.keyQuotes?.[0].speakerKey).toBe('dorian');
+      const prompt = textOf(input.author(null));
+      expect(prompt).toContain(`"key":"${good}"`);
+      expect(prompt).toContain(`character ${good} - `);
+      expect(prompt).not.toContain(bad);
+      const kept = input.read(quote(good));
+      expect(kept.blocks.keyQuotes?.[0].speakerKey).toBe(good);
       expect(invalid(input, kept)).toEqual([]);
-      const dropped = input.read(quote('sibyl'));
+      const dropped = input.read(quote(bad));
       expect(dropped.blocks.keyQuotes?.[0]).not.toHaveProperty('speakerKey');
-      expect(invalid(input, dropped)).toEqual([]);
+      // Ответ мимо правки кода: проверка отбивает того же говорящего.
+      const raw = { ...kept, blocks: { keyQuotes: [{ text: 'Line one.', speakerKey: bad }] } };
+      expect(invalid(input, raw).map((r) => r.where)).toEqual(['keyQuotes.0.speakerKey']);
+      const review = textOf(input.review(EMPTY_DRAFT));
+      expect(review).toContain(good);
+      expect(review).not.toContain(bad);
     });
   }
 
-  // Поведение main (ключи шага 3 - объединение `castOf`), а не итог: раздвоение героев хода
-  // и сохранённых - хвост `T247` (г); тест держит, что `T246` его не сузил.
-  it('step 3: a theme link to a saved character survives when the run has its own characters', () => {
-    const ctx = { ...context({ characters: own }), stored };
-    const input = stepInput(3, ctx, { text: 'x', isSummaries: false }, chapters);
-    expect(textOf(input.author(null))).toContain('"key":"sibyl"');
-    const draft = input.read({
-      themes: [{ key: 'beauty', title: 'Beauty', interpretation: 'i' }],
-      themeLinks: { characters: [{ key: 'sibyl', themeKeys: ['beauty'] }] },
+  it('an empty list of characters is no cast: the other one is taken', () => {
+    const run = stepInput(
+      2,
+      { ...context({ characters: [] }), stored },
+      { text: 'x', isSummaries: false },
+      chapters,
+    );
+    expect(run.read(quote('sibyl')).blocks.keyQuotes?.[0].speakerKey).toBe('sibyl');
+    const regen = stepInput(
+      2,
+      { ...context({ characters: own }), stored: { ...stored, characters: [] } },
+      { text: 'x', isSummaries: false },
+      chapters,
+      regenQuotes,
+    );
+    expect(regen.read(quote('dorian')).blocks.keyQuotes?.[0].speakerKey).toBe('dorian');
+  });
+
+  it('step 1 writes the characters anew: the saved keys are in its prompt, the saved cast is not a previous result for its review', () => {
+    const input = stepInput(
+      1,
+      { ...context(), stored },
+      { text: 'x', isSummaries: false },
+      chapters,
+    );
+    expect(textOf(input.author(null))).toContain('character sibyl - Sibyl');
+    expect(textOf(input.review(EMPTY_DRAFT))).not.toContain('sibyl');
+  });
+
+  // Герои хода могли уйти в предложение: кто останется, решит редактор (`T251 | qa-круг-1`).
+  for (const regen of [null, { target: 'themes' as const, current: [], remark: null }]) {
+    it(`step 3, ${regen ? 'a regen' : 'a run'}: the themes are linked with the characters of the run and the saved ones`, () => {
+      const ctx = { ...context({ characters: own }), stored };
+      const input = stepInput(3, ctx, { text: 'x', isSummaries: false }, chapters, regen);
+      const keys = (text: string) => text.match(/"key":"(sibyl|dorian)"/g);
+      const both = ['"key":"sibyl"', '"key":"dorian"'];
+      expect(keys(textOf(input.author(null)))).toEqual(regen ? both : [...both].reverse());
+      expect(keys(textOf(input.review(EMPTY_DRAFT)))).toEqual(regen ? both : ['"key":"dorian"']);
+      const draft = input.read({
+        themes: [{ key: 'beauty', title: 'Beauty', interpretation: 'i' }],
+        themeLinks: {
+          characters: ['sibyl', 'dorian', 'ghost'].map((key) => ({ key, themeKeys: ['beauty'] })),
+        },
+      });
+      // Правки вне блока перегенерация отбрасывает (`onlyTarget`).
+      expect(draft.fixes.map((f) => f.path)).toEqual(regen ? [] : ['themeLinks.characters.ghost']);
+      expect(draft.themeLinks?.characters).toEqual({ sibyl: ['beauty'], dorian: ['beauty'] });
     });
-    expect(draft.fixes.map((f) => f.path)).not.toContain('themeLinks.characters.sibyl');
+  }
+
+  it('step 4 and a regen of its block: CHARACTERS are the cast of the step, not both lists', () => {
+    const ctx = { ...context({ characters: own }), stored };
+    const prompt = (regen: Parameters<typeof stepInput>[4]) =>
+      textOf(stepInput(4, ctx, { text: 'x', isSummaries: true }, chapters, regen).author(null));
+    expect(prompt(null)).toContain('"key":"dorian"');
+    expect(prompt(null)).not.toContain('sibyl');
+    const regen = prompt({ target: 'faq', current: [], remark: null });
+    expect(regen).toContain('"key":"sibyl"');
+    expect(regen).not.toContain('dorian');
+  });
+
+  it('the chapters of a regen are those of the saved characters, of a run - of its own', async () => {
+    const at = (list: NonNullable<StepContext['merged']['characters']>, chapter: number) =>
+      list.map((c) => ({ ...c, quote: { text: 'q', chapter } }));
+    const ctx = {
+      ...context({ characters: at(own, 1) }),
+      stored: { ...stored, characters: at(stored.characters, 4) },
+    };
+    expect(referencedChapters(2, ctx)).toEqual([1]);
+    expect(referencedChapters(2, ctx, true)).toEqual([4]);
+    // Запасной вход: целая книга не влезает, главы добираются по составу шага.
+    const fit = await fitStepInput(2, ctx, quotes, fitsUpTo(30_000), regenQuotes);
+    const text = textOf(fit!.input.author(null));
+    expect(fit?.source).toBe('summaries');
+    expect(text.match(/\[READER CHAPTER \d\]/g)).toEqual(['[READER CHAPTER 4]']);
+  });
+
+  // Книга целиком не влезла: главы входа есть и в запросе проверяющей (решение арбитра
+  // `T251 | qa-круг-2`, Q2).
+  for (const step of [2, 3] as const) {
+    it(`step ${step}, no characters of the run: the chapters of the saved ones are not in the input, moving their quotation does not change the review request`, async () => {
+      const review = async (chapter: number) => {
+        const characters = stored.characters.map((c) => ({ ...c, quote: { text: 'q', chapter } }));
+        const ctx = { ...context(), stored: { ...stored, characters } };
+        const fit = await fitStepInput(step, ctx, quotes, fitsUpTo(30_000));
+        expect(fit?.source).toBe('summaries');
+        return textOf(fit!.input.review(EMPTY_DRAFT));
+      };
+      const before = await review(1);
+      expect(before).not.toContain('[READER CHAPTER');
+      expect(await review(4)).toBe(before);
+    });
+  }
+
+  // Принятый остаток (решение арбитра `T251 | qa-круг-3`): говорящий потерян не молча.
+  it('a regen of the quotations while the characters of the run wait: the speaker is removed, the reason is in the dropped of the step', () => {
+    const ctx = { ...context({ characters: own }), stored };
+    const input = stepInput(2, ctx, { text: 'x', isSummaries: false }, chapters, regenQuotes);
+    const draft = input.read(quote('dorian'));
+    const record = doneRecord(
+      2,
+      {
+        ok: true,
+        draft,
+        remarks: [],
+        verdict: 'ok',
+        attempt: 1,
+        authorModel: 'm',
+        review: { kind: 'answered', model: 'r' },
+        costUsd: new Prisma.Decimal(0),
+      },
+      'text',
+    );
+    expect(record.draft?.blocks.keyQuotes).toEqual([
+      { text: 'Line one.', chapter: 1, interpretation: 'i' },
+    ]);
+    const before = { ...emptyAnalysisData({}, {}), steps: [{ ...record.step, dropped: [] }] };
+    const after = withRegenDropped(before, 2, record.step.dropped, []);
+    expect(after.steps[0].dropped).toEqual([
+      expect.objectContaining({ code: 'IMPORT_INVALID', path: 'keyQuotes.0.speakerKey' }),
+    ]);
+  });
+
+  it('the review sees no speaker the replaced characters took away', () => {
+    const ctx = {
+      ...context({
+        characters: stored.characters,
+        keyQuotes: [{ text: 'Line one.', chapter: 1, speakerKey: 'dorian' }],
+      }),
+      stored,
+    };
+    const regen = { target: 'faq' as const, current: [], remark: null };
+    const review = stepInput(4, ctx, { text: 'x', isSummaries: true }, chapters, regen).review(
+      EMPTY_DRAFT,
+    );
+    expect(textOf(review)).toContain('Line one.');
+    expect(textOf(review)).not.toContain('dorian');
+  });
+
+  // Батч проверки ищется по телу запроса (решение арбитра `T251 | qa-круг-2`, Q2).
+  for (const step of [2, 3] as const) {
+    for (const merged of [{ characters: own }, {}]) {
+      it(`step ${step}, ${'characters' in merged ? 'own characters' : 'no characters of the run'}: an edit of the saved characters does not change the review request of a run`, () => {
+        const review = (saved: StepContext['stored']) =>
+          textOf(
+            stepInput(
+              step,
+              { ...context(merged), stored: saved },
+              { text: 'x', isSummaries: false },
+              chapters,
+            ).review(EMPTY_DRAFT),
+          );
+        const edited = {
+          ...stored,
+          characters: [{ ...stored.characters[0], description: 'Edited while the batch waits.' }],
+        };
+        expect(review(edited)).toBe(review(stored));
+      });
+    }
+  }
+
+  it('step 5: the prompt carries no characters at all', () => {
+    const ctx = { ...context({ characters: own }), stored };
+    const prompt = textOf(
+      stepInput(5, ctx, { text: '', isSummaries: false }, chapters).author(null),
+    );
+    expect(prompt).not.toContain('"key":"sibyl"');
+    expect(prompt).not.toContain('"key":"dorian"');
+  });
+
+  it('an answer with empty names or keys is read and judged, not thrown', () => {
+    const input = stepInput(1, context(), { text: 'x', isSummaries: false }, chapters);
+    const hero = (key: string, name: string) => ({
+      key,
+      name,
+      role: 'main',
+      description: 'An actress.',
+    });
+    const where = (characters: unknown[]) =>
+      input.codeCheck(input.read({ characters })).map((r) => [r.code, r.where]);
+    expect(where([hero('vane', 'Sibyl Vane'), hero('vane', '')])).toEqual([
+      ['CONTRADICTION', 'characters.1.key'],
+    ]);
+    expect(where([hero('vane', ''), hero('vane', 'Sibyl Vane')])).toContainEqual([
+      'CONTRADICTION',
+      'characters.1.key',
+    ]);
+    const keyless = where([hero('', 'A'), hero('', 'B')]);
+    expect(keyless).toContainEqual(['IMPORT_INVALID', 'characters.0.key']);
+    expect(keyless).toContainEqual(['IMPORT_INVALID', 'characters.1.key']);
+  });
+
+  // Решение арбитра `T251 | qa-круг-1`, Q2.
+  it('two people under one key: a remark calls the redo and does not take the block away; a repeat of one person is silent', () => {
+    const input = stepInput(1, context(), { text: 'x', isSummaries: false }, chapters);
+    const answer = (name: string) =>
+      input.read({
+        characters: [
+          { key: 'vane', name: 'Sibyl Vane', role: 'secondary', description: 'An actress.' },
+          { key: 'vane', name, role: 'secondary', description: 'A sailor.' },
+        ],
+      });
+    const shared = answer('James Vane');
+    expect(shared.blocks.characters?.map((c) => c.name)).toEqual(['Sibyl Vane']);
+    const remarks = input.codeCheck(shared);
+    expect(remarks.map((r) => [r.code, r.where])).toEqual([['CONTRADICTION', 'characters.1.key']]);
+    expect(remarks[0].note).toMatch(/"vane".*"Sibyl Vane".*"James Vane"/);
+    expect(withoutInvalid(shared.blocks, remarks).valid.characters).toHaveLength(1);
+    expect(input.codeCheck(answer('sibyl vane '))).toEqual([]);
+    expect(input.codeCheck(answer('«Sibyl  Vane»'))).toEqual([]);
   });
 });
 

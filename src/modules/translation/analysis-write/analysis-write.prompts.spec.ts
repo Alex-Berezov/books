@@ -118,7 +118,8 @@ const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'regen of themes, step 3',
     () => authorHash(3, context(), REGEN_THEMES),
-    '962ee5a011039fa8ab38b26560692dda44c3bceea2b8d30253fe857f60f874b0',
+    // Пересъёмка `T251`: CHARACTERS перегенерации - сохранённые герои (здесь с описанием), не итог хода.
+    '5748bfdf7e5dc4a68058b27b21249c5a268df473daab2234eb23ad74e2ea8af4',
   ],
   [
     'regen of context, step 5',
@@ -139,7 +140,8 @@ const CASES: Array<[name: string, hash: () => string, expected: string]> = [
   [
     'redo of a regen, step 3',
     () => authorHash(3, context(), REGEN_THEMES, redoOf({ themes: [] })),
-    'e506b2f8afb80bb0e723b97a9517381df60aa70c934ffb0fbfaa03b231b2e078',
+    // Пересъёмка `T251`: как у перегенерации тем выше.
+    '2b76a04a359547eb2b7fbb85fa010b8767942ca630173ec5fdc8b3a42d0b8fc7',
   ],
 ];
 

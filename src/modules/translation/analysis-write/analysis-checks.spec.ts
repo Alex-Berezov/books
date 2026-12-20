@@ -249,7 +249,20 @@ describe('fixDraft: references to characters (T246)', () => {
     const first = { ...many[0], relations: [{ to: 'c1', label: 'y' }] };
     const { blocks, fixes } = fixDraft({ characters: [first, ...many.slice(1), many[1]] }, ch, []);
     expect(blocks.characters?.[0].relations).toEqual([{ to: 'c1', label: 'y' }]);
-    expect(paths(fixes)).toEqual([]);
+    expect(paths(fixes)).toEqual([`characters.${many.length}`]);
+  });
+
+  it('a repeated key: the first character is kept, the repeat takes no place in the limit, the block passes the import (T251)', () => {
+    const many = Array.from({ length: BOOK_ANALYSIS_LIMITS.characters }, (_, i) => ({
+      key: `c${i}`,
+      name: `C${i}`,
+      role: 'secondary' as const,
+    }));
+    const repeat = { ...many[0], name: ' c0 ', role: 'minor' as const };
+    const { blocks, fixes } = fixDraft({ characters: [many[0], repeat, ...many.slice(1)] }, ch, []);
+    expect(blocks.characters).toEqual(many);
+    expect(fixes.map((f) => [f.code, f.path])).toEqual([['IMPORT_INVALID', 'characters.1']]);
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, {}, blocks)).toEqual([]);
   });
 
   it('a quotation cut by the limit of quotations gets no speaker fix', () => {

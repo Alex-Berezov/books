@@ -25,7 +25,7 @@ import {
   saveNotingAutoText,
 } from '../content-draft/auto-text-landing';
 import { codeRemark } from '../draft-quality/text-checks';
-import { blockOfPath, coreRemark } from './analysis-checks';
+import { blockOfPath, coreRemark, withoutOrphanSpeakers } from './analysis-checks';
 import {
   ANALYSIS_BLOCK_CHANGED,
   ANALYSIS_ITEM_NOT_PROPOSED,
@@ -45,6 +45,7 @@ import {
   AnalysisWriteData,
   blockOfTarget,
   blockPrint,
+  CAST_STEP,
   factField,
   proposalPrint,
   readAnalysisData,
@@ -201,7 +202,12 @@ interface StepPlan {
   refused: Map<number, string[]>;
   /** `themeKeys` сверх предела импорта после слияния - отрезаны (`LIMIT_OUT`). */
   cut: StepFix[];
-  /** Блоки героев и цитат, в которые записанные новые темы перегенерации вливают связи (`F07-2b`). */
+  /** Говорящие сохранённых цитат, снятые вместе с заменой героев, - правки шага героев (`T251`). */
+  orphans: StepFix[];
+  /**
+   * Свои блоки, записанные вместе с решённым: герои и цитаты со связями новых тем (`F07-2b`), цитаты
+   * без говорящих, которых убрали новые герои (`T251`).
+   */
   linked: LinkBlock[];
 }
 
@@ -434,6 +440,7 @@ export function planStep(
     empty: [],
     refused: new Map(),
     cut: [],
+    orphans: [],
     linked: [],
   };
   const waiting = data.items
@@ -494,10 +501,11 @@ export function planStep(
     // Перегенерация (`F07-1b`, `tech.md` §2): предложение несёт ошибки ссылок слитого объекта -
     // элемент, на который остались ссылки, пропал из нового ответа - `IMPORT_INVALID` с путём поля.
     if (only !== undefined && !(refusal !== null && refusedBlock(item.target))) {
-      const errors = analysisImportErrors(
-        state.stored,
-        importBodyOf(item.target, value, state.stored, language),
-      );
+      // Говорящих, которых снимет сам «Accept» (`speakerWrites`), ошибкой не называем.
+      const errors = analysisImportErrors(state.stored, {
+        ...importBodyOf(item.target, value, state.stored, language),
+        ...speakerWrites(data, item, value, state, []),
+      });
       if (errors.length > 0) plan.refused.set(index, errors);
     }
     if (refusal !== null && refusedBlock(item.target)) {
@@ -541,6 +549,13 @@ export function planStep(
       Object.assign(body, own.bodies);
       plan.linked.push(...own.linked);
     }
+    if (!refusedBlock('keyQuotes')) {
+      const speakers = speakerWrites(data, item, plan.values.get(index), state, plan.orphans);
+      if (speakers) {
+        Object.assign(body, speakers);
+        plan.linked.push('keyQuotes');
+      }
+    }
   }
   plan.dto = body as unknown as UpdateBookAnalysisDto;
   return plan;
@@ -560,6 +575,7 @@ function samePlan(a: StepPlan, b: StepPlan): boolean {
       empty: plan.empty,
       refused: [...plan.refused],
       cut: plan.cut,
+      orphans: plan.orphans,
       linked: plan.linked,
     });
   return form(a) === form(b);
@@ -568,10 +584,12 @@ function samePlan(a: StepPlan, b: StepPlan): boolean {
 /** Решение «Accept»: тело записи и блоки связей, которые ход пишет вместе с принятой темой. */
 interface AcceptPlan {
   dto: UpdateBookAnalysisDto;
-  /** Блоки героев и цитат, которыми ход владеет: ключ принятой темы вливается записью (Б). */
+  /** Свои блоки в той же записи: ключ принятой темы вливается (Б), убранный говорящий снят (`T251`). */
   linked: LinkBlock[];
   /** `themeKeys`, отрезанные этой записью по пределу импорта, - `LIMIT_OUT` шага тем (В3). */
   cut: StepFix[];
+  /** Снятые говорящие цитат (замена героев или «Accept» самих цитат) - правки шага блока (`T251`). */
+  orphans: StepFix[];
   /** Запись несёт новые `sources` (блок шага 5 из перегенерации), и ход владеет ими. */
   sourcesOwned: boolean;
   /**
@@ -639,10 +657,30 @@ function acceptPlan(
     Object.assign(dto, own.bodies);
     linked = own.linked;
   }
+  const orphans: StepFix[] = [];
+  // Говорящего предложения цитат могла убрать замена героев, принятая раньше (`T251`): без снятия
+  // «Accept» отвечал бы 409 до новой платной перегенерации. Герой ждёт решения - не снимаем: 409
+  // обратим (сначала принять героев), а потерянный говорящий нет (решение арбитра
+  // `T251 | qa-круг-2`). На сайт уходит только виденное (`T196`).
+  if (item.target === 'keyQuotes' && !state.published && Array.isArray(value)) {
+    const quotes = value as NonNullable<StoredBookAnalysis['keyQuotes']>;
+    dto.keyQuotes =
+      withoutOrphanSpeakers(
+        quotes,
+        [...(state.stored.characters ?? []), ...pendingCharacters(data)],
+        orphans,
+      ) ?? quotes;
+  }
+  const speakers = speakerWrites(data, item, value, state, orphans);
+  if (speakers) {
+    Object.assign(dto, speakers);
+    linked = ['keyQuotes'];
+  }
   return {
     dto: dto as unknown as UpdateBookAnalysisDto,
     linked,
     cut,
+    orphans,
     sourcesOwned: own.adds && writable(data, 'sources', state),
     foreignSources:
       own.adds && !writable(data, 'sources', state)
@@ -653,6 +691,37 @@ function acceptPlan(
         : null,
     published: state.published,
   };
+}
+
+/** Герои предложений хода, по которым редактор ещё не решил. */
+const pendingCharacters = (data: AnalysisWriteData): Array<{ key: string }> =>
+  data.items.flatMap((item) =>
+    item.target === 'characters' &&
+    !item.links &&
+    (item.outcome === 'proposed' || item.outcome === 'waiting') &&
+    Array.isArray(item.value)
+      ? (item.value as Array<{ key: string }>)
+      : [],
+  );
+
+/**
+ * Запись героев заменяет блок целиком: сохранённые цитаты с говорящим, которого среди новых героев
+ * нет, отбили бы её висячей ссылкой (решение арбитра `T251`). Цитатами владеет ход - говорящий
+ * снимается той же записью; цитаты редактора и опубликованная версия не трогаются - там остаётся
+ * отказ (`IMPORT_INVALID` или 409). Одно правило у `planStep` и `acceptPlan`; нечего снимать - `null`.
+ */
+function speakerWrites(
+  data: AnalysisWriteData,
+  item: AnalysisItem,
+  value: unknown,
+  state: BlockState,
+  fixes: StepFix[],
+): Pick<StoredBookAnalysis, 'keyQuotes'> | null {
+  if (item.target !== 'characters' || item.links || !Array.isArray(value)) return null;
+  if (!writable(data, 'keyQuotes', state)) return null;
+  const cast = value as Array<{ key: string }>;
+  const keyQuotes = withoutOrphanSpeakers(state.stored.keyQuotes ?? [], cast, fixes);
+  return keyQuotes && { keyQuotes };
 }
 
 /**
@@ -707,8 +776,8 @@ function afterThemesWrite(
 }
 
 /**
- * Свои блоки героев и цитат, записанные вместе с темами (ключи убранных тем сняты), - как после
- * своей записи: предложения на них сверяются с записанным (`afterOwnWrite`).
+ * Свои блоки героев и цитат, записанные вместе с темами (ключи убранных тем сняты) или с героями
+ * (убранные говорящие сняты, `speakerWrites`), - как после своей записи: предложения на них сверяются с записанным (`afterOwnWrite`).
  */
 function afterLinkedWrite(
   data: AnalysisWriteData,
@@ -789,6 +858,17 @@ function withPrintMoved(
 }
 
 /**
+ * Правки кода, сделанные самой записью: отрезанные `themeKeys` - шагу тем, снятые говорящие -
+ * шагу `step`. Одно правило у `applyPlan` и `applyAccept`.
+ */
+const withWriteFixes = (
+  steps: AnalysisWriteData['steps'],
+  plan: Pick<StepPlan, 'cut' | 'orphans'>,
+  step: AnalysisStepNumber,
+): AnalysisWriteData['steps'] =>
+  withStepFixes(withStepFixes(steps, THEMES_STEP, plan.cut), step, plan.orphans);
+
+/**
  * Данные хода после записи «Accept» (`saved` - перечитанные блоки): предложение принято; блоки
  * связей, записанные вместе с темой, - в `written`; предложения связей тронутых блоков
  * пересобраны на записанном блоке (`syncLinks`): иначе их хэш, снятый с прежнего блока, отбил бы
@@ -812,7 +892,7 @@ function applyAccept(
   let next: AnalysisWriteData = {
     ...accepted,
     written,
-    steps: withStepFixes(accepted.steps, THEMES_STEP, plan.cut),
+    steps: withWriteFixes(accepted.steps, plan, item.step),
   };
   // `sources` записаны «Accept» блока шага 5 или самого `sources`: соседи сверяют записанное.
   if (plan.sourcesOwned) next = afterSourcesWrite(next, saved, index);
@@ -825,6 +905,8 @@ function applyAccept(
   if (item.target === 'themes' && !item.links) {
     return afterThemesWrite(next, links, saved, plan.linked, index);
   }
+  // Вместе с героями записаны цитаты без снятых говорящих (`speakerWrites`).
+  if (!item.links) next = afterLinkedWrite(next, plan.linked, saved, index);
   if (isLinkBlock(item.target) && !plan.linked.includes(item.target)) {
     const themeKeys = new Set((saved.themes ?? []).map((theme) => theme.key));
     // Последние связи блока редактор отбросил: «Accept» героев и цитат их заново не предлагает (`T196`).
@@ -1467,7 +1549,7 @@ export function applyPlan(
   }
   for (const index of plan.empty) patch(index, { outcome: 'none', value: null });
   // Отрезанные `themeKeys` - всегда ключи тем: правка шага тем, а не шага блока (`F07-2b`, хвост г).
-  const steps = withStepFixes(data.steps, THEMES_STEP, plan.cut);
+  const steps = withWriteFixes(data.steps, plan, CAST_STEP);
   if (saved) {
     for (const block of plan.linked) written[block] = blockPrint(targetValue(saved, block));
   }
@@ -1489,6 +1571,10 @@ export function applyPlan(
       const links = taken.themeLinks;
       if (target === 'themes' && !item.links && links) {
         taken = afterThemesWrite(taken, links, saved, plan.linked, index);
+      }
+      // Вместе с героями записаны цитаты без снятых говорящих (`speakerWrites`).
+      if (target === 'characters' && !item.links) {
+        taken = afterLinkedWrite(taken, plan.linked, saved, index);
       }
       return taken;
     },

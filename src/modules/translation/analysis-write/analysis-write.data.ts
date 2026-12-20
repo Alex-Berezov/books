@@ -368,10 +368,17 @@ export const proposalPrint = (item: AnalysisItem): string =>
     links: item.pendingLinks ?? null,
   });
 
+/** Шаг, который пишет блок `target`. */
+const writerStep = (target: AnalysisTarget): AnalysisStepNumber =>
+  (Object.keys(STEP_TARGETS).map(Number) as AnalysisStepNumber[]).find((step) =>
+    STEP_TARGETS[step].includes(target),
+  ) as AnalysisStepNumber;
+
 /** Шаг, который пишет темы и их связи с героями и цитатами (`themeLinks`). */
-export const THEMES_STEP = (Object.keys(STEP_TARGETS).map(Number) as AnalysisStepNumber[]).find(
-  (step) => STEP_TARGETS[step].includes('themes'),
-) as AnalysisStepNumber;
+export const THEMES_STEP = writerStep('themes');
+
+/** Шаг, который пишет героев: правки говорящих сохранённых цитат (`T251`) - его. */
+export const CAST_STEP = writerStep('characters');
 
 /** Содержимое единицы записи в сохранённом анализе: блок или подполе `facts`. */
 export function targetValue(stored: StoredBookAnalysis, target: AnalysisTarget): unknown {

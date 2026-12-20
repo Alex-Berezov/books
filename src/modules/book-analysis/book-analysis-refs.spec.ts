@@ -54,6 +54,18 @@ describe('checkAnalysisRefs', () => {
     ]);
   });
 
+  it('связь на героя без роли: причина не называет его второстепенным (T251)', () => {
+    const blocks = base({
+      characters: [
+        { key: 'rodion', name: 'R', role: 'main', relations: [{ to: 'sonya', label: 'x' }] },
+        { key: 'sonya', name: 'S' } as never,
+      ],
+    });
+    expect(checkAnalysisRefs(blocks).map((e) => e.message)).toEqual([
+      '"sonya" is not a main or secondary character; relations go to those only',
+    ]);
+  });
+
   it('speakerKey и themeKeys цитаты проверяются', () => {
     const blocks = base({
       keyQuotes: [{ text: 'q', speakerKey: 'ghost', themeKeys: ['guilt', 'nope'] }],

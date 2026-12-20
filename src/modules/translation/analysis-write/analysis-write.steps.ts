@@ -24,7 +24,13 @@ import { QualityLoopSpec } from '../draft-quality/quality-loop';
 import { ChapterIndex, normalizeQuote } from '../draft-quality/quote-check';
 import { StageModels } from '../run/run-models';
 import { glossaryNames, glossaryText, PartContext } from '../draft-quality/draft-context';
-import { bookFolder, fixDraft, regenRemarks, stepRemarks } from './analysis-checks';
+import {
+  bookFolder,
+  fixDraft,
+  regenRemarks,
+  stepRemarks,
+  withoutOrphanSpeakers,
+} from './analysis-checks';
 import { ANALYSIS_REVIEW_STAGE, EXTERNAL_STEP, READER_STEP } from './analysis-write.constants';
 import { ownSources } from './analysis-write.external';
 import { EXAMPLE_ANALYSES } from './examples';
@@ -44,6 +50,7 @@ import {
   StepSource,
   StepFix,
   ThemeLinks,
+  THEMES_STEP,
 } from './analysis-write.data';
 import {
   ANALYSIS_REVIEW_CODES,
@@ -364,9 +371,9 @@ export interface LinkTargets {
   storedThemeKeys: ReadonlySet<string>;
   /**
    * Не ссылка шага 3, а вход `fixDraft` любого шага: герои, которыми запишется анализ, если блока
-   * героев в ответе нет, - итог прошлых шагов, иначе сохранённые (блок заменяется целиком), тот же
-   * состав, что видит `importRemarks`. По ним снимается неизвестный `speakerKey` (`T246`). Не
-   * `castOf`: тот - вход промпта, объединение с сохранёнными (хвост `T247`).
+   * героев в ответе нет (`effectiveCast`), - тот же состав, что видят промпт и `importRemarks`. По
+   * ним снимается неизвестный `speakerKey` (`T246`). В ходе сюда входят и герои шага 1, ушедшие в
+   * предложение: примет ли их редактор, ещё неизвестно.
    */
   writtenCast: readonly { key: string }[];
 }
@@ -562,14 +569,19 @@ function summariesBook(context: StepContext, chapters: readonly number[] = []): 
 /**
  * Главы, на которые ссылаются итоги прошлых шагов (решение арбитра `F07 | F07-1a`, Р8): шагу 2 -
  * главы цитат героев шага 1, шагу 3 - главы цитат шагов 1-2 и номера `chapters`; шагу 1 - нет.
- * По порядку первого упоминания, без повторов, только главы версии.
+ * По порядку первого упоминания, без повторов, только главы версии. Герои хода - только его
+ * собственные: главы входят и в запрос проверяющей, а он от сохранённых героев не зависит (решение
+ * арбитра `T251 | qa-круг-2`); у перегенерации - состав шага (`effectiveCast`).
  */
-export function referencedChapters(step: AnalysisStepNumber, context: StepContext): number[] {
+export function referencedChapters(
+  step: AnalysisStepNumber,
+  context: StepContext,
+  isRegen = false,
+): number[] {
   if (step === 1 || step >= 4) return [];
   const m = context.merged;
-  const mentions: Array<number | null | undefined> = (m.characters ?? []).map(
-    (c) => c.quote?.chapter,
-  );
+  const cast = isRegen ? effectiveCast(context, true) : (m.characters ?? []);
+  const mentions: Array<number | null | undefined> = cast.map((c) => c.quote?.chapter);
   if (step === 3) {
     mentions.push(
       ...(m.keyQuotes ?? []).map((q) => q.chapter),
@@ -613,7 +625,7 @@ export async function fitStepInput(
   }
   const whole = stepInput(step, context, versionBook(context), quotes, regen);
   if (await fits(whole)) return { input: whole, source: 'text' };
-  const chapters = referencedChapters(step, context);
+  const chapters = referencedChapters(step, context, regen !== null);
   const withChapters = (count: number) =>
     stepInput(step, context, summariesBook(context, chapters.slice(0, count)), quotes, regen);
   let best = withChapters(0);
@@ -668,21 +680,61 @@ function dossierText(dossier: unknown): string {
   });
 }
 
-/** Ключи для промпта: сохранённые этой версии и анализа другого языка (U7). */
-function keysText(context: StepContext): string {
+/**
+ * Ключи для промпта: темы сохранённого анализа, герои и ключи анализа другого языка (U7). Герои -
+ * те же, что в `CHARACTERS` (`promptCast`): говорящего не из них сняла бы правка кода (`T251`). Шагу 1 хода это
+ * сохранённые - он пишет их заново под прежними ключами.
+ */
+function keysText(context: StepContext, cast: Cast): string {
   const own = [
     ...(context.stored.themes ?? []).map((th) => `theme ${th.key} - ${th.title}`),
-    ...(context.stored.characters ?? []).map((c) => `character ${c.key} - ${c.name}`),
+    ...cast.map((c) => `character ${c.key} - ${c.name}`),
   ];
   const lines = [...own, ...(context.otherKeys === '' ? [] : [context.otherKeys])];
   return lines.length > 0 ? lines.join('\n') : 'none';
 }
 
-/** Герои хода и сохранённые - вход шагов 2 и 3 (ключи для `speakerKey` и связей). */
-function castOf(context: StepContext): BookAnalysisCharacterDto[] {
-  const own = context.merged.characters ?? [];
-  const stored = (context.stored.characters ?? []).filter((c) => !own.some((o) => o.key === c.key));
-  return [...own, ...stored];
+type Cast = readonly BookAnalysisCharacterDto[];
+
+/**
+ * Герои, с которыми запишется ответ шага (решение арбитра `T251`): блок заменяется целиком, поэтому
+ * состав один, а не объединение. В ходе - итог шага 1, иначе сохранённые; перегенерация пишется
+ * поверх сохранённого анализа - сохранённые, иначе итог хода. Пустой список - «нет». Один состав на
+ * промпт, правку кода и проверку импорта: разойдутся - промпт предложит героя, которого
+ * снимет правка, или запись ответит отказом после зелёной проверки. Вход шага тем шире - `promptCast`.
+ */
+function effectiveCast(context: StepContext, isRegen: boolean): Cast {
+  const run = context.merged.characters ?? [];
+  const stored = context.stored.characters ?? [];
+  const [first, second] = isRegen ? [stored, run] : [run, stored];
+  return first.length > 0 ? first : second;
+}
+
+/**
+ * Герои, которых видит автор: состав шага, а на шаге тем - и второй список (решение арбитра
+ * `T251 | qa-круг-1`). Пока герои хода ждут решения редактора, не известно, кто останется: связи
+ * хранятся по ключу и применяются к тем, кто в анализе есть, лишняя связь безвредна, а потерянную
+ * вернула бы только новая перегенерация. `speakerKey` шаг тем не пишет.
+ */
+function promptCast(step: AnalysisStepNumber, context: StepContext, cast: Cast): Cast {
+  if (step !== THEMES_STEP) return cast;
+  const known = new Set(cast.map((c) => c.key));
+  const all = [...(context.merged.characters ?? []), ...(context.stored.characters ?? [])];
+  return [...cast, ...all.filter((c) => !known.has(c.key) && known.add(c.key))];
+}
+
+/**
+ * Итог прошлых шагов с героями `cast` и цитатами без говорящих не из них: замена героев сняла их в
+ * анализе, но не в итоге хода.
+ */
+function mergedWithCast(context: StepContext, cast: Cast): StepBlocks {
+  if (cast.length === 0) return context.merged;
+  const { keyQuotes } = context.merged;
+  return {
+    ...context.merged,
+    characters: [...cast],
+    ...(keyQuotes && { keyQuotes: withoutOrphanSpeakers(keyQuotes, cast, []) ?? keyQuotes }),
+  };
 }
 
 /** Ключевые цитаты хода и сохранённые с отпечатком - вход шага 3. */
@@ -705,6 +757,7 @@ function quotesOf(context: StepContext): Array<{ id: string; text: string }> {
 function laterPrevious(
   step: AnalysisStepNumber,
   context: StepContext,
+  heroes: Cast,
 ): Array<readonly [string, string]> {
   const themes = context.merged.themes ?? context.stored.themes ?? [];
   const mainIdea = context.merged.mainIdea ?? context.stored.mainIdea ?? '';
@@ -720,7 +773,7 @@ function laterPrevious(
     [
       'CHARACTERS',
       JSON.stringify(
-        castOf(context).map((c) => ({
+        heroes.map((c) => ({
           key: c.key,
           name: c.name,
           role: c.role,
@@ -766,11 +819,12 @@ function laterPrevious(
 function previousOf(
   step: AnalysisStepNumber,
   context: StepContext,
+  heroes: Cast,
 ): Array<readonly [string, string]> {
   if (step === 1) return [];
-  if (step >= 4) return laterPrevious(step, context);
+  if (step >= 4) return laterPrevious(step, context, heroes);
   const cast = JSON.stringify(
-    castOf(context).map((c) => ({
+    heroes.map((c) => ({
       key: c.key,
       name: c.name,
       role: c.role,
@@ -929,14 +983,23 @@ export function stepInput(
 ): StepInput {
   const glossary = glossaryText(context);
   const names = glossaryNames(context.glossary);
-  const previous = previousOf(step, context);
+  const cast = effectiveCast(context, regen !== null);
+  const merged = mergedWithCast(context, cast);
+  const heroes = promptCast(step, context, cast);
+  // Ход проверяется по своему итогу, без сохранённых героев: проверка ждёт батч часами и ищется по
+  // телу запроса - правка героев редактором за это время оплатила бы вторую проверку (решение
+  // арбитра `T251 | qa-круг-2`). Перегенерация пишется поверх сохранённого - их и видит.
+  const reviewed = regen
+    ? withoutTarget(mergedWithCast(context, heroes), regen.target)
+    : context.merged;
+  const previous = previousOf(step, context, heroes);
   // Одна свёртка книги на шаг: `codeCheck` зовётся на каждой попытке цикла качества.
   const foldedBook = bookFolder(quotes);
   const targets: LinkTargets = {
-    characterKeys: new Set(castOf(context).map((c) => c.key)),
+    characterKeys: new Set(heroes.map((c) => c.key)),
     quoteIds: new Set(quotesOf(context).map((q) => q.id)),
     storedThemeKeys: new Set((context.stored.themes ?? []).map((th) => th.key)),
-    writtenCast: context.merged.characters ?? context.stored.characters ?? [],
+    writtenCast: cast,
   };
   return {
     step,
@@ -950,7 +1013,7 @@ export function stepInput(
         chapterList: context.chapters.map((c) => `${c.number} — ${c.title}`).join('\n') || 'none',
         glossary,
         dossier: dossierText(context.dossier),
-        keys: keysText(context),
+        keys: keysText(context, heroes),
         book: book.text,
         bookIsSummaries: book.isSummaries,
         previous,
@@ -969,9 +1032,7 @@ export function stepInput(
         glossary,
         // Перегенерация: прежний вид самого блока - не «итог прошлых шагов», иначе проверяющая
         // сверила бы новый блок со старым (`CONTRADICTION`) и позвала платную переделку.
-        previous: JSON.stringify(
-          regen ? withoutTarget(context.merged, regen.target) : context.merged,
-        ),
+        previous: JSON.stringify(reviewed),
         answer: draft,
         regenTarget: regen?.target ?? null,
       }),
@@ -984,7 +1045,7 @@ export function stepInput(
       ...stepRemarks({
         language: context.language,
         stored: context.stored,
-        merged: context.merged,
+        merged,
         draft,
         glossary: names,
         chapters: quotes,

@@ -19,6 +19,7 @@ import {
   readAnalysisData,
   targetValue,
   ThemeLinks,
+  withItem,
 } from './analysis-write.data';
 import {
   analysisReadyGate,
@@ -101,7 +102,7 @@ interface Db {
 function harness(
   data: AnalysisWriteData,
   stored: StoredBookAnalysis,
-  onSave: (db: Db, call: number) => void = () => undefined,
+  onSave: (db: Db, call: number, dto: UpdateBookAnalysisDto) => void = () => undefined,
   status = 'ready',
 ) {
   const db: Db = {
@@ -148,7 +149,7 @@ function harness(
   const saveGuarded = jest.fn(
     async (_id: string, dto: UpdateBookAnalysisDto, guard: BookAnalysisWriteGuard) => {
       calls += 1;
-      onSave(db, calls);
+      onSave(db, calls, dto);
       if (!(await guard.allow(tx as never, db.stored))) return false;
       written.push(dto);
       const { language: _language, ...blocks } = dto;
@@ -184,6 +185,16 @@ function harness(
   };
   return { db, fields, run, saveGuarded, written, codeOf, tx, usage };
 }
+
+/** Проверка ссылок сервиса анализа: висячая ссылка на итоговой записи - отказ 400. */
+const checkRefs = (db: Db, _call: number, dto: UpdateBookAnalysisDto) => {
+  const { language: _language, ...blocks } = dto;
+  void _language;
+  const errors = checkAnalysisRefs({ ...db.stored, ...(blocks as Partial<StoredBookAnalysis>) });
+  if (errors.length > 0) {
+    throw new BadRequestException({ message: errors.map((e) => `${e.path}: ${e.message}`) });
+  }
+};
 
 const EDITED = [{ ...ANNA, description: 'edited by the editor' }];
 
@@ -848,6 +859,143 @@ describe('regeneration of a block: the gate and the decision (F07-1b)', () => {
     expect(result.value).toEqual([ANNA]);
     expect(h.db.stored.characters).toEqual([ANNA, BORIS]);
     expect(h.saveGuarded).not.toHaveBeenCalled();
+  });
+
+  // Цитатами владеет ход: говорящего снимет сам «Accept», предложение без ложной ошибки (`T251`).
+  for (const links of [null, LINKS]) {
+    it(`a dropped character and the quotations of the run (${links ? 'with' : 'no'} theme links): a clean proposal, «Accept» drops the orphan speaker by the same write`, async () => {
+      const keyQuotes = [{ ...QUOTE, speakerKey: 'boris' }];
+      const NEXT = { ...QUOTE, interpretation: 'new', speakerKey: 'boris' };
+      const stored = { ...EMPTY_BOOK_ANALYSIS, characters: [ANNA, BORIS], keyQuotes };
+      const data = runData(
+        [
+          item('characters', { outcome: 'waiting', value: [ANNA], regen }),
+          // Предложение цитат - с говорящим, которого «Accept» героев уберёт.
+          item('keyQuotes', { hash: blockPrint(keyQuotes), value: [NEXT] }),
+        ],
+        links,
+        { characters: true, keyQuotes: true },
+        { characters: blockPrint(stored.characters), keyQuotes: blockPrint(keyQuotes) },
+      );
+      const step = {
+        step: 1 as const,
+        verdict: 'ok' as const,
+        remarks: [],
+        attempt: 1 as const,
+        outcome: 'done' as const,
+        failedReason: null,
+        authorModel: 'a',
+        review: { kind: 'answered' as const, model: 'r' },
+        source: 'text' as const,
+        dropped: [],
+      };
+      const h = harness({ ...data, steps: [step] }, stored);
+      await h.fields.settleStep(ROW, analysisRegenGate('op2', 0), 1, 0);
+      expect(h.run().items[0]).toMatchObject({ outcome: 'proposed', verdict: 'ok', remarks: [] });
+      expect(h.db.stored).toEqual(stored);
+
+      // Отметку идущей перегенерации снимает обработчик задачи после записи итога.
+      await h.fields.mutate(ROW, analysisReadyGate, (d) => withItem(d, 0, { regen: null }));
+      await h.fields.accept(ROW, 0);
+      expect(h.db.stored.characters).toEqual([ANNA]);
+      expect(h.db.stored.keyQuotes).toEqual([QUOTE]);
+      expect(checkAnalysisRefs(h.db.stored)).toEqual([]);
+      const run = h.run();
+      expect(run.steps[0].dropped.map((f) => [f.code, f.path])).toEqual([
+        ['IMPORT_INVALID', 'keyQuotes.0.speakerKey'],
+      ]);
+      expect(run.written.keyQuotes).toBe(blockPrint([QUOTE]));
+      // Предложение цитат - на записанном блоке: его «Accept» не отбивается записью самого хода.
+      expect(run.items[1].hash).toBe(blockPrint([QUOTE]));
+
+      await h.fields.accept(ROW, 1);
+      const { speakerKey: _speaker, ...accepted } = NEXT;
+      void _speaker;
+      expect(h.db.stored.keyQuotes).toEqual([accepted]);
+      expect(checkAnalysisRefs(h.db.stored)).toEqual([]);
+    });
+  }
+
+  for (const [name, owns, published] of [
+    ['the quotations of the editor', false, false],
+    ['a published version', true, true],
+  ] as const) {
+    it(`${name}: «Accept» of the characters leaves the saved quotations alone - the refs check answers 409`, async () => {
+      const keyQuotes = [{ ...QUOTE, speakerKey: 'boris' }];
+      const stored = { ...EMPTY_BOOK_ANALYSIS, characters: [ANNA, BORIS], keyQuotes };
+      const data = runData(
+        [item('characters', { hash: blockPrint(stored.characters), value: [ANNA] })],
+        null,
+        { characters: true, keyQuotes: owns },
+        { characters: blockPrint(stored.characters), keyQuotes: blockPrint(keyQuotes) },
+      );
+      const h = harness(data, stored, checkRefs);
+      h.db.published = published;
+      const refused = await h.codeOf(
+        h.fields.accept(ROW, 0, {
+          expectedPrint: proposalPrint(h.run().items[0]),
+          ...(published ? { readerId: 'editor' } : {}),
+        }),
+      );
+      expect(refused).toMatchObject({
+        code: 'ANALYSIS_WRITE_REFUSED',
+        errors: ['keyQuotes.0.speakerKey: unknown character key "boris"'],
+      });
+      expect(h.db.stored).toEqual(stored);
+      expect(h.run().items[0].outcome).toBe('proposed');
+    });
+  }
+
+  // Героев редактор ещё не решил: снятый говорящий не вернулся бы (решение арбитра `T251 | qa-круг-2`).
+  describe('the quotations speak by a character that waits for the editor', () => {
+    const value = [
+      { ...QUOTE, speakerKey: 'boris' },
+      { text: 'Gone.', speakerKey: 'ghost' },
+    ];
+    const waiting = (saved: StoredBookAnalysis['characters']) => {
+      const stored = { ...EMPTY_BOOK_ANALYSIS, characters: saved };
+      const data = runData(
+        [
+          item('characters', { hash: blockPrint(saved), value: [ANNA, BORIS] }),
+          item('keyQuotes', { hash: blockPrint(null), value }),
+        ],
+        null,
+      );
+      return harness(data, stored, checkRefs);
+    };
+
+    for (const saved of [[ANNA], null]) {
+      it(`saved characters ${saved ? 'without him' : 'absent'}: the quotations first - 409, after the characters - written with the speaker`, async () => {
+        const h = waiting(saved);
+        expect((await h.codeOf(h.fields.accept(ROW, 1))).code).toBe('ANALYSIS_WRITE_REFUSED');
+        expect(h.db.stored.keyQuotes).toBeNull();
+        await h.fields.accept(ROW, 0);
+        await h.fields.accept(ROW, 1);
+        expect(h.db.stored.keyQuotes).toEqual([value[0], { text: 'Gone.' }]);
+      });
+    }
+
+    it('the characters are discarded: the quotations are written without the speaker', async () => {
+      const h = waiting([ANNA]);
+      await h.fields.discardItem(ROW, 0);
+      await h.fields.accept(ROW, 1);
+      expect(h.db.stored.keyQuotes).toEqual([QUOTE, { text: 'Gone.' }]);
+    });
+  });
+
+  it('a published version: «Accept» of the quotations writes what the editor saw, the speaker included', async () => {
+    const value = [{ ...QUOTE, speakerKey: 'boris' }];
+    const stored = { ...EMPTY_BOOK_ANALYSIS, characters: [ANNA], keyQuotes: [QUOTE] };
+    const h = harness(
+      runData([item('keyQuotes', { hash: blockPrint([QUOTE]), value })], null),
+      stored,
+    );
+    h.db.published = true;
+    await h.fields.accept(ROW, 0, {
+      expectedPrint: proposalPrint(h.run().items[0]),
+      readerId: 'editor',
+    });
+    expect(h.written[0].keyQuotes).toEqual(value);
   });
 
   it('a regenerated block without dangling references is a clean proposal: no flag', async () => {

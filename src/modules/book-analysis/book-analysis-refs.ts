@@ -75,7 +75,7 @@ export function relationError(
   if (to === from) return 'a character cannot relate to itself';
   if (!keys.has(to)) return `unknown character key "${to}"`;
   if (!targets.has(to))
-    return `"${to}" is a minor character; relations go to main or secondary only`;
+    return `"${to}" is not a main or secondary character; relations go to those only`;
   return null;
 }
 

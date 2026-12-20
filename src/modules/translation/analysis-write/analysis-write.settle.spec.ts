@@ -1,5 +1,6 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { EMPTY_BOOK_ANALYSIS, StoredBookAnalysis } from '../../book-analysis/book-analysis-data';
+import { checkAnalysisRefs } from '../../book-analysis/book-analysis-refs';
 import type {
   BookAnalysisService,
   BookAnalysisWriteGuard,
@@ -278,6 +279,80 @@ describe('AnalysisWriteFields.settleStep', () => {
       outcome: 'proposed',
       value: [{ ...ANNA, description: 'edited', themeKeys: ['loss'] }],
       hash: blockPrint(edited),
+    });
+  });
+
+  // Герои заменяются целиком: говорящий сохранённых цитат, которого среди новых нет (`T251`).
+  describe('step 1 replaces the characters the saved quotations speak by', () => {
+    const BORIS = { key: 'boris', name: 'Boris', role: 'main' as const, description: 'd' };
+    const stored: StoredBookAnalysis = {
+      ...EMPTY_BOOK_ANALYSIS,
+      characters: [BORIS],
+      keyQuotes: [
+        { ...QUOTE, speakerKey: 'boris' },
+        { text: 'Anna spoke.', chapter: 2, speakerKey: 'anna' },
+      ],
+    };
+    const replace = (ownsQuotes: boolean) => {
+      const data = withStep(startData(stored), record(1, { characters: [ANNA] }));
+      // Ждущее предложение цитат, снятое с блока до записи героев.
+      const quotes = {
+        ...data.items[0],
+        target: 'keyQuotes' as const,
+        step: 2 as const,
+        outcome: 'proposed' as const,
+        hash: blockPrint(stored.keyQuotes),
+        value: [QUOTE],
+      };
+      return harness(
+        {
+          ...data,
+          items: [...data.items, quotes],
+          owns: { ...data.owns, characters: true, keyQuotes: ownsQuotes },
+        },
+        stored,
+        (db, _call, dto) => {
+          const { language: _language, ...blocks } = dto;
+          void _language;
+          const errors = checkAnalysisRefs({
+            ...db.stored,
+            ...(blocks as Partial<StoredBookAnalysis>),
+          });
+          if (errors.length > 0) {
+            throw new BadRequestException(errors.map((e) => `${e.path}: ${e.message}`));
+          }
+        },
+      );
+    };
+
+    it('the run owns the quotations: the orphan speaker is dropped by the same write, with a fix of step 1', async () => {
+      const h = replace(true);
+      await expect(h.settle(1)).resolves.toBe('settled');
+      expect(h.saveGuarded).toHaveBeenCalledTimes(1);
+      expect(h.db.stored.characters).toEqual([ANNA]);
+      expect(h.db.stored.keyQuotes).toEqual([QUOTE, stored.keyQuotes![1]]);
+      const run = h.run();
+      expect(outcomes(run)).toEqual([
+        ['characters', 'written'],
+        ['keyQuotes', 'proposed'],
+      ]);
+      // Блок цитат сменил сам ход: предложение на записанном блоке, «Accept» его не отобьёт.
+      expect(run.items[1].hash).toBe(blockPrint(h.db.stored.keyQuotes));
+      expect(run.written.keyQuotes).toBe(blockPrint(h.db.stored.keyQuotes));
+      expect(run.steps[0].dropped.map((f) => [f.code, f.path])).toEqual([
+        ['IMPORT_INVALID', 'keyQuotes.0.speakerKey'],
+      ]);
+    });
+
+    it('the quotations are not of the run: nothing is written, the characters are a flagged proposal', async () => {
+      const h = replace(false);
+      await expect(h.settle(1)).resolves.toBe('settled');
+      expect(h.db.stored).toEqual(stored);
+      const run = h.run();
+      expect(outcomes(run)[0]).toEqual(['characters', 'proposed']);
+      expect(run.items[1].hash).toBe(blockPrint(stored.keyQuotes));
+      expect(run.items[0].verdict).toBe('flags');
+      expect(run.steps[0].dropped).toEqual([]);
     });
   });
 

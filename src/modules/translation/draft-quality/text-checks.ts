@@ -54,7 +54,8 @@ export const SUMMARY_REVIEW_REMARK_CODES = [
 /**
  * Все коды чистовика: коды пересказа и коды анализа `F07` (`features/F07-analysis-autofill/product.md`
  * §3.2, §3.4; решение арбитра `F07 | F07-1`, В2): код - `IMPORT_INVALID`, `CHAPTER_UNKNOWN`,
- * `LIMIT_OUT`, `CORE_MISSING`, проверяющая - `NOT_IN_TEXT` … `ONE_SIDED` и общий `STYLE_POOR`.
+ * `LIMIT_OUT`, `CORE_MISSING`, проверяющая - `NOT_IN_TEXT` … `ONE_SIDED` и общий `STYLE_POOR`;
+ * `CONTRADICTION` ставит и код - два героя под одним ключом (`T251`).
  */
 export const DRAFT_REMARK_CODES = [
   ...SUMMARY_REMARK_CODES,
