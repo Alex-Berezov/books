@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { ConflictException } from '@nestjs/common';
 import { noSeoKeywords, worldHero, worldPairContext } from './world-write.spec-fixtures';
 import { WorldGeoPass } from '../../book-world/world-geo.service';
+import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
 import { emptyWorldData, worldDataJson } from './world-write.data';
 import * as examples from './examples';
 import { upperKnownEvents } from './world-estimate';
@@ -9,12 +10,27 @@ import * as steps from './world-write.steps';
 import { WorldWriteService } from './world-write.service';
 import { objectInput, pageBook, placeInput, worldStepUsd } from './world-write.steps';
 
+// Проверка перегенерации - синхронной цепочкой (`T252`): цена у оценщика та же, что у этапов.
+const regenReviewLlm = {
+  interactiveStageModels: jest.fn().mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
+  // Цепочка проверки (с моделями) - как есть; цепочка автора - google.
+  stageCallModels: jest.fn((_stage: string, models?: { model: string; fallbacks: string[] }) =>
+    Promise.resolve(models ? [models.model, ...models.fallbacks] : ['google/author']),
+  ),
+};
+// Общий мок копит вызовы между тестами файла: счёт вызовов каждого теста - с нуля.
+beforeEach(() => {
+  regenReviewLlm.interactiveStageModels.mockClear();
+  regenReviewLlm.stageCallModels.mockClear();
+});
+
 describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bis)', () => {
   const context = worldPairContext();
 
   it('a pair not linked and without shared chapters: the estimate counts the chapters of both heroes', async () => {
     const estimate = jest.fn().mockReturnValue(new Prisma.Decimal(0));
     const llm = {
+      ...regenReviewLlm,
       stageCallEstimator: jest.fn().mockResolvedValue({ enabled: true, maxTokens: 0, estimate }),
     };
     const service = new WorldWriteService(
@@ -34,7 +50,9 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
       candidates: [worldHero('anna', [1]), worldHero('boris', [2])],
       pairs: [{ key: 'anna--boris', a: 'anna', b: 'boris', linked: false, chapters: [] }],
     };
-    await (service as unknown as { regenUsd: (...a: unknown[]) => Promise<unknown> }).regenUsd(
+    const got = await (
+      service as unknown as { regenUsd: (...a: unknown[]) => Promise<{ models: string[] }> }
+    ).regenUsd(
       { id: 'd1', dossierId: 'dos1' },
       data,
       { key: 'anna--boris', block: 'bonds', value: null, step: 5 },
@@ -43,6 +61,20 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
     const sent = JSON.stringify(estimate.mock.calls as unknown[]);
     expect(sent).toContain('Anna maps the road.');
     expect(sent).toContain('Boris rings the bell.');
+    // Проверка - синхронной цепочкой (`T252`): она же уходит в снимок операции, оценщик - по ней,
+    // семейство отбирается по автору пары.
+    expect(got.models).toEqual(['openai/review']);
+    // Автор пункта известен только в ветке: семейство отбирается по всем авторам шагов перегенерации.
+    expect(llm.stageCallEstimator).toHaveBeenCalledWith('world_review', 'openai/review');
+    expect(
+      llm.stageCallEstimator.mock.calls.filter(([stage]) => stage === 'world_review'),
+    ).toHaveLength(1);
+    expect(
+      regenReviewLlm.stageCallModels.mock.calls
+        .filter(([, models]) => models === undefined)
+        .map(([stage]) => stage)
+        .sort(),
+    ).toEqual(['world_external_write', 'world_page_write', 'world_pair_write']);
   });
 
   // /qa круг 2 F08-12b (books-tests): оценка перегенерации пункта места - шаг места на его главах.
@@ -52,7 +84,7 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
       (request: unknown) => new Prisma.Decimal(JSON.stringify(request).length),
     );
     const est = { enabled: true, maxTokens: 0, contextLength: null, estimate };
-    const llm = { stageCallEstimator: jest.fn().mockResolvedValue(est) };
+    const llm = { ...regenReviewLlm, stageCallEstimator: jest.fn().mockResolvedValue(est) };
     const service = new WorldWriteService(
       {
         bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
@@ -73,8 +105,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
         { key: 'bell', name: 'The bell', aliases: [], mentions: { chapters: [2], perChapter: {} } },
       ],
     };
-    const usd = await (
-      service as unknown as { regenUsd: (...a: unknown[]) => Promise<Prisma.Decimal> }
+    const { usd } = await (
+      service as unknown as {
+        regenUsd: (...a: unknown[]) => Promise<{ usd: Prisma.Decimal }>;
+      }
     ).regenUsd(
       { id: 'd1', dossierId: 'dos1' },
       data,
@@ -112,6 +146,7 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
     async (_label, key, block, withKeys) => {
       const estimate = jest.fn().mockReturnValue(new Prisma.Decimal(0));
       const llm = {
+        ...regenReviewLlm,
         stageCallEstimator: jest.fn().mockResolvedValue({ enabled: true, maxTokens: 0, estimate }),
       };
       const findMany = jest
@@ -173,7 +208,7 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
         bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
         seoKeyword: noSeoKeywords(),
       } as never,
-      { stageCallEstimator: jest.fn().mockResolvedValue(est) } as never,
+      { ...regenReviewLlm, stageCallEstimator: jest.fn().mockResolvedValue(est) } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -194,8 +229,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
       objects: [bell],
       terms: [],
     };
-    const usd = await (
-      service as unknown as { regenUsd: (...a: unknown[]) => Promise<Prisma.Decimal> }
+    const { usd } = await (
+      service as unknown as {
+        regenUsd: (...a: unknown[]) => Promise<{ usd: Prisma.Decimal }>;
+      }
     ).regenUsd(
       { id: 'd1', dossierId: 'dos1' },
       data,
@@ -237,7 +274,7 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
         bookDossier: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
         seoKeyword: noSeoKeywords(),
       } as never,
-      { stageCallEstimator: jest.fn().mockResolvedValue(est) } as never,
+      { ...regenReviewLlm, stageCallEstimator: jest.fn().mockResolvedValue(est) } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -259,8 +296,10 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
       terms: [],
       events: [ringing],
     };
-    const usd = await (
-      service as unknown as { regenUsd: (...a: unknown[]) => Promise<Prisma.Decimal> }
+    const { usd } = await (
+      service as unknown as {
+        regenUsd: (...a: unknown[]) => Promise<{ usd: Prisma.Decimal }>;
+      }
     ).regenUsd(
       { id: 'd1', dossierId: 'dos1' },
       data,
@@ -290,7 +329,7 @@ describe('WorldWriteService: the regeneration estimate of a pair (F08-8e-4 Q1-bi
 
 describe('WorldWriteService: a language without a sample (F08-9 Q2)', () => {
   it('estimate and start refuse with 409 WORLD_LANGUAGE_UNSUPPORTED before any stage estimate', async () => {
-    const llm = { assertEnabled: jest.fn(), stageCallEstimator: jest.fn() };
+    const llm = { assertEnabled: jest.fn(), ...regenReviewLlm, stageCallEstimator: jest.fn() };
     const service = new WorldWriteService(
       {
         bookVersion: { findUnique: jest.fn().mockResolvedValue({ language: 'de', title: 'T' }) },
@@ -349,6 +388,7 @@ describe('WorldWriteService: a hero on a key taken by a place (F08-12a, review r
       } as never,
       {
         assertEnabled: jest.fn(),
+        ...regenReviewLlm,
         stageCallEstimator: jest.fn().mockResolvedValue({ enabled: true, maxTokens: 0, estimate }),
         getStageSetting: jest.fn().mockResolvedValue({ maxTokens: 0 }),
       } as never,
@@ -585,5 +625,39 @@ describe('WorldWriteService.acceptAll: one geo pass for the whole pass (F08-12b,
     await expect(service.acceptAll('d1')).rejects.toThrow('boom');
     expect(noteAccepted).toHaveBeenCalledTimes(1);
     expect(noteAccepted).toHaveBeenCalledWith(expect.anything(), ['square']);
+  });
+});
+
+// Синхронная модель проверки перегенерации - не из настроек этапа: она уходит в снимок операции
+// вместе с лимитом из той же оценки (`T252`), иначе у её вызова нет цены в журнале.
+describe('WorldWriteService.regenerate: the snapshot of the operation (T252)', () => {
+  it('passes the review chain of the estimate and its limit to operationData', async () => {
+    const stop = new Error('stop after operationData');
+    const llm = { assertEnabled: jest.fn(), operationData: jest.fn().mockRejectedValue(stop) };
+    const service = new WorldWriteService(
+      {} as never,
+      llm as never,
+      { ceilingReached: jest.fn().mockResolvedValue(false) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const internals = service as unknown as Record<string, unknown>;
+    internals.row = jest.fn().mockResolvedValue({ id: 'd1', bookVersionId: 'v1', data: {} });
+    internals.itemOf = jest.fn().mockReturnValue({ block: 'short', regen: null });
+    internals.regenUsd = jest.fn().mockResolvedValue({
+      usd: new Prisma.Decimal('0.2'),
+      models: ['openai/luna', 'openai/luna:batch'],
+    });
+
+    await expect(service.regenerate('d1', 0, null, 'u1')).rejects.toBe(stop);
+    expect(llm.operationData).toHaveBeenCalledTimes(1);
+    expect(llm.operationData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        limitUsd: new Prisma.Decimal('0.2').mul(DRAFT_LIMIT_FACTOR),
+        models: ['openai/luna', 'openai/luna:batch'],
+      }),
+    );
   });
 });

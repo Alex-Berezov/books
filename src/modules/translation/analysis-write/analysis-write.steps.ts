@@ -654,11 +654,13 @@ export async function fitStepInput(
 export async function stepInputFits(
   llm: Pick<LlmService, 'stageFit' | 'stageInputCeiling' | 'getStageSetting'>,
   input: StepInput,
+  /** Цепочка проверки, которую позовёт вызов (`stepReviewModels`, `T252`); без неё - живая настройка. */
+  reviewModels: StageModels = {},
 ): Promise<boolean> {
   const stage = STEP_STAGES[input.step];
   if (!(await llm.stageFit(stage, input.author(null))).fits) return false;
   const [{ maxInputChars }, author] = await Promise.all([
-    llm.stageInputCeiling(ANALYSIS_REVIEW_STAGE),
+    llm.stageInputCeiling(ANALYSIS_REVIEW_STAGE, reviewModels),
     llm.getStageSetting(stage),
   ]);
   if (maxInputChars === null) return true;

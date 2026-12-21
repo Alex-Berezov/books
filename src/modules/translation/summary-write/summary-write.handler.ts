@@ -10,6 +10,7 @@ import { LlmTaskContext, LlmTaskHandler, LlmTaskStepResult } from '../../llm-wor
 import { chapterPages } from '../chapter-pages';
 import { DossierDemandService } from '../dossier/dossier-demand.service';
 import { runQualityLoop } from '../draft-quality/quality-loop';
+import { stepReviewModels } from '../draft-quality/regen-review';
 import {
   clearRegenMarkOf,
   draftRowOf,
@@ -20,7 +21,7 @@ import {
 import { ChapterIndex, indexChapters } from '../draft-quality/quote-check';
 import { failRun, finishRun, RunGone, stepGone } from '../draft-quality/run-steps';
 import { pauseOnFailure } from '../pause-by-failure';
-import { runStageModels } from '../run/run-models';
+import { runStageModels, StageModels } from '../run/run-models';
 import {
   DRAFT_INPUT_MISSING,
   DRAFT_INVALID_RESPONSE,
@@ -458,7 +459,14 @@ export class SummaryWriteHandler {
     };
     let result: Awaited<ReturnType<typeof runQualityLoop<string>>>;
     try {
-      result = await this.runLoop(operationId, ctx, part, snapshot, keep, pending, key);
+      // Перегенерацию ждёт редактор: проверка - синхронной моделью перед батчем (`T252`, как у анализа).
+      const { call: review } = await stepReviewModels(
+        this.llm,
+        SUMMARY_REVIEW_STAGE,
+        snapshot,
+        gate.regen,
+      );
+      result = await this.runLoop(operationId, ctx, part, snapshot, review, keep, pending, key);
     } catch (error) {
       if (error instanceof RunGone) return null;
       throw error;
@@ -474,6 +482,7 @@ export class SummaryWriteHandler {
     ctx: LlmTaskContext,
     part: PartInput,
     snapshot: Prisma.JsonValue | null,
+    review: StageModels,
     keep: (resume: PendingText['resume']) => Promise<void>,
     pending: PendingText | null,
     key: string,
@@ -481,7 +490,7 @@ export class SummaryWriteHandler {
     return runQualityLoop(this.llm, operationId, ctx, {
       ...loopSpec(part, {
         author: runStageModels(snapshot, null, AUTHOR_STAGE[part.target]),
-        review: runStageModels(snapshot, null, SUMMARY_REVIEW_STAGE),
+        review,
       }),
       onAuthored: (a) => keep({ draft: a.draft, attempt: a.attempt, authorModel: a.authorModel }),
       onBeforeRedo: (first) =>

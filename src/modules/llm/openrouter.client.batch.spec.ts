@@ -407,6 +407,46 @@ describe('OpenRouterClient - models `:batch`', () => {
       ]);
     });
 
+    // Синхронная X отпала не по политике данных - проверка всё равно уходит батчем той же модели и
+    // ждёт его, как до `T247` (`T252`, строка очереди 115ш): этот путь назван в `interactiveStageModels`.
+    it.each([
+      ['429 of the provider', [429]],
+      ['three 5xx after the retries', [500, 502, 503]],
+    ])(
+      'a synchronous X failed by %s hands the call to its X:batch, which waits (T247, T252)',
+      async (_name, codes) => {
+        for (const code of codes) {
+          fetchSpy.mockResolvedValueOnce(json(code, { error: { code, message: 'busy' } }));
+        }
+        fetchSpy.mockResolvedValueOnce(created('batch-1'));
+
+        await pending({
+          models: [syncModel('openai/gpt-6-luna'), batchModel('openai/gpt-6-luna:batch')],
+        });
+        const sync = calls().filter((c) => c.url.endsWith('/chat/completions'));
+        expect(sync).toHaveLength(codes.length);
+        expect(posts()).toHaveLength(1);
+        expect(posts()[0].body?.model).toBe('openai/gpt-6-luna');
+      },
+    );
+
+    it('a synchronous X failing on the network after its retries hands the call to its X:batch, which waits (T252)', async () => {
+      fetchSpy.mockImplementation((url: unknown) =>
+        String(url).endsWith('/chat/completions')
+          ? Promise.reject(
+              Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }),
+            )
+          : Promise.resolve(created('batch-1')),
+      );
+
+      await pending({
+        models: [syncModel('openai/gpt-6-luna'), batchModel('openai/gpt-6-luna:batch')],
+      });
+      expect(calls().filter((c) => c.url.endsWith('/chat/completions')).length).toBeGreaterThan(0);
+      expect(posts()).toHaveLength(1);
+      expect(posts()[0].body?.model).toBe('openai/gpt-6-luna');
+    });
+
     it('"no endpoints" on submit goes straight to the fallback', async () => {
       fetchSpy
         .mockResolvedValueOnce(

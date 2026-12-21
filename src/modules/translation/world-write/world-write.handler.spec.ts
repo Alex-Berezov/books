@@ -7,6 +7,10 @@ import { choosePairs } from './world-write.pairs';
 import { indexChapters } from '../draft-quality/quote-check';
 import { emptyWorldData, readWorldData, worldDataJson } from './world-write.data';
 import type { WorldContext } from './world-write.steps';
+import * as qualityLoop from '../draft-quality/quality-loop';
+
+/** Модели шага хода без снимка (`stepModels`, `T252`): для спек, зовущих шаг пары напрямую. */
+const RUN_MODELS = { owner: 'op1', snapshot: null, review: { call: {}, measure: {} } };
 
 /**
  * Круг /fix 1 (/qa 17.11.2026, L-019): снятие отметки перегенерации переписывает данные хода целиком -
@@ -512,6 +516,7 @@ describe('WorldWriteHandler: pair step refusals before the paid call (F08-8e)', 
         pending,
         {},
         null,
+        RUN_MODELS,
       );
     return { step, store, mentions, marks };
   };
@@ -812,6 +817,7 @@ describe('WorldWriteHandler: the presence recount before new pairs, until it suc
       null,
       {},
       null,
+      RUN_MODELS,
     );
     return { step, mentions, marks, store };
   };
@@ -970,6 +976,9 @@ describe('WorldWriteHandler: pair step branches after the checks (F08-8e-1 revie
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      interactiveStageModels: jest
+        .fn()
+        .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const handler = worldWriteHandler({ llm });
@@ -990,6 +999,7 @@ describe('WorldWriteHandler: pair step branches after the checks (F08-8e-1 revie
       null,
       {},
       null,
+      RUN_MODELS,
     );
     return { step, loop: inner.loop };
   };
@@ -1032,11 +1042,15 @@ describe('a pair without shared chapters on the paid paths: both heroes are read
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits: true }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      interactiveStageModels: jest
+        .fn()
+        .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const handler = worldWriteHandler({ llm });
     const inner = handler as unknown as {
       loop: jest.Mock;
+      stepModels: (...a: unknown[]) => Promise<unknown>;
       pairStep: (...a: unknown[]) => Promise<{ step: { failedReason: string | null } } | null>;
     };
     inner.loop = jest.fn().mockResolvedValue({ ok: false });
@@ -1061,8 +1075,14 @@ describe('a pair without shared chapters on the paid paths: both heroes are read
       pending,
       {},
       regen,
+      // Модели шага - как их считает `produceStep` (`T252`): один раз на шаг, в замер и в цикл.
+      await inner.stepModels(
+        { id: 'd1', operationId: 'op1' },
+        { kind: 'run', operationId: 'op1' },
+        !!regen,
+      ),
     );
-    return { got, loop: inner.loop, sent: texts(llm.stageFit) };
+    return { got, loop: inner.loop, sent: texts(llm.stageFit), llm };
   };
   const readsBoth = (sent: string) => {
     expect(sent).toContain('Anna maps the road.');
@@ -1074,11 +1094,20 @@ describe('a pair without shared chapters on the paid paths: both heroes are read
     ['the paid text of the step is kept (pending)', { pending: true }],
   ])(
     'not linked - %s: no refusal, the call gets the chapters of both heroes',
-    async (_l, paths) => {
-      const { got, loop, sent } = await run({}, paths);
+    async (_l, paths: { regen?: boolean; pending?: boolean }) => {
+      const { got, loop, sent, llm } = await run({}, paths);
       expect(got?.step.failedReason).toBe('DRAFT_INVALID_RESPONSE');
       expect(loop).toHaveBeenCalledTimes(1);
       readsBoth(sent);
+      // Вход перегенерации пары меряется синхронной цепочкой, той же, что уходит в цикл (`T252`);
+      // ход - живой настройкой.
+      const chain = paths.regen ? { model: 'openai/review', fallbacks: [] } : {};
+      const measured = (llm.stageInputCeiling.mock.calls as unknown[][]).map(([, m]) => m);
+      expect(measured.length).toBeGreaterThan(0);
+      expect(measured.every((m) => JSON.stringify(m) === JSON.stringify(chain))).toBe(true);
+      expect((loop.mock.calls[0] as unknown[])[7]).toMatchObject({
+        review: { call: paths.regen ? chain : {}, measure: chain },
+      });
     },
   );
 
@@ -1325,6 +1354,9 @@ describe('WorldWriteHandler: a step number out of the run (F08-13b-1 tails)', ()
       llm: {
         stageFit: jest.fn().mockResolvedValue({ fits: true }),
         stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+        interactiveStageModels: jest
+          .fn()
+          .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
         getStageSetting: jest.fn().mockResolvedValue({}),
       },
     });
@@ -1419,4 +1451,79 @@ describe('contextOf: the known events only for the choice step (F08-13b-2, /qa r
       bookVersion: { book: { versions: { some: { id: 'v1' } } }, language: 'ru' },
     });
   });
+});
+
+/**
+ * Перегенерацию ждёт редактор (`T252`, как у анализа `T247`): проверка шага - синхронной цепочкой
+ * снимка операции перегенерации; шаг хода - моделями снимка, как прежде. Модели считаются один раз
+ * на шаг (`stepModels`) и идут и в замер входа, и в цикл.
+ */
+describe('WorldWriteHandler: the review models of a step (T252)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const INTERACTIVE = { model: 'openai/luna', fallbacks: ['openai/luna:batch'] };
+  const SNAPSHOT_REVIEW = { model: 'openai/luna:batch', fallbacks: [] };
+  const setup = () => {
+    const llm = {
+      stageFit: jest.fn().mockResolvedValue({ fits: true }),
+      stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      getStageSetting: jest.fn().mockResolvedValue({ maxTokens: 1 }),
+      interactiveStageModels: jest.fn().mockResolvedValue(INTERACTIVE),
+    };
+    const findUnique = jest.fn().mockResolvedValue({
+      settingsSnapshot: { stages: [{ stage: 'world_review', ...SNAPSHOT_REVIEW }] },
+    });
+    const handler = worldWriteHandler({ llm, prisma: { llmOperation: { findUnique } } });
+    const inner = handler as unknown as {
+      stepModels: (...a: unknown[]) => Promise<{ review: unknown }>;
+      fitsOf: (m: unknown) => (input: unknown) => Promise<boolean>;
+      loop: (...a: unknown[]) => Promise<unknown>;
+    };
+    return { llm, findUnique, inner };
+  };
+  const input = {
+    kind: 'page',
+    author: () => ({ messages: [] }),
+    review: () => ({ messages: [] }),
+  };
+
+  it.each([
+    [
+      'a regeneration',
+      true,
+      { kind: 'run', operationId: 'op-regen' },
+      'op-regen',
+      INTERACTIVE,
+      INTERACTIVE,
+    ],
+    ['a step of the run', false, { kind: 'run', operationId: 'op1' }, 'op1', SNAPSHOT_REVIEW, {}],
+    ['a decision on a ready run', false, { kind: 'ready' }, 'op-row', SNAPSHOT_REVIEW, {}],
+  ])(
+    '%s: the operation, the loop review and the measured chain',
+    async (_n, regen, gate, owner, review, measured) => {
+      const { llm, findUnique, inner } = setup();
+      const stop = new Error('stop at the loop');
+      const loopRun = jest.spyOn(qualityLoop, 'runQualityLoop').mockRejectedValue(stop);
+      const row = { id: 'd1', operationId: 'op-row' };
+
+      const models = await inner.stepModels(row, gate, regen);
+      await inner.fitsOf(models)(input);
+      await expect(
+        inner.loop(row, gate, input, 1, null, {}, regen ? { index: 0 } : null, models),
+      ).rejects.toBe(stop);
+
+      // Снимок - операции шага (у перегенерации - своей), прочитан один раз на шаг.
+      expect(findUnique).toHaveBeenCalledTimes(1);
+      expect(findUnique).toHaveBeenCalledWith({
+        where: { id: owner },
+        select: { settingsSnapshot: true },
+      });
+      expect(llm.interactiveStageModels).toHaveBeenCalledTimes(regen ? 1 : 0);
+      expect(loopRun).toHaveBeenCalledTimes(1);
+      expect(loopRun.mock.calls[0][1]).toBe(owner);
+      expect(loopRun.mock.calls[0][3]).toMatchObject({ reviewModels: review });
+      expect(llm.stageInputCeiling).toHaveBeenCalledTimes(1);
+      expect(llm.stageInputCeiling).toHaveBeenCalledWith('world_review', measured);
+    },
+  );
 });

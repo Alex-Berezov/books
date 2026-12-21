@@ -18,18 +18,46 @@ import {
   WORLD_EVENT_KEY_MAX,
   WORLD_SELECT_STAGE,
 } from './world-write.constants';
+import { WORLD_STEP_STAGES } from './world-write.prompts';
 import { pairStepsUpperBound, WorldEstimators, worldPipelineUsd } from './world-write.steps';
 
 /** Оценщики этапов хода мира - общие у оценки ручного старта и оценки запуска (`F08-9b`). */
 export async function worldEstimators(llm: LlmService): Promise<WorldEstimators> {
-  const [select, page, external, pair, review] = await Promise.all([
+  const [select, authors, review] = await Promise.all([
     stageEstimatorFor(llm, WORLD_SELECT_STAGE),
+    worldAuthorEstimators(llm),
+    stageEstimatorFor(llm, WORLD_REVIEW_STAGE),
+  ]);
+  return { select, ...authors, review };
+}
+
+/**
+ * Этапы авторов шагов, которые пишут блоки (все, кроме выбора) - из таблицы шагов, а не списком:
+ * новый этап шага попадает в верхнюю границу проверки перегенерации сам (`regenReview`, `T252`).
+ */
+export const WORLD_AUTHOR_STAGES: readonly string[] = [
+  ...new Set(
+    Object.entries(WORLD_STEP_STAGES)
+      .filter(([kind]) => kind !== 'select')
+      .map(([, stage]) => stage),
+  ),
+];
+
+/** Оценщики авторов шагов, которые перегенерируются: страница, внешний шаг, пара. */
+export type WorldAuthorEstimators = Pick<WorldEstimators, 'page' | 'external' | 'pair'>;
+
+/**
+ * Оценщики авторов шагов, которые перегенерируются (страница, внешний шаг, пара), без проверки
+ * хода: проверка перегенерации идёт синхронной моделью (`regenReview`, `T252`), и отказ батч-оценщика
+ * проверки хода (409 `LLM_NO_PRICE`) её не закрывает (как у анализа, `T247 | code-review-круг-2`).
+ */
+export async function worldAuthorEstimators(llm: LlmService): Promise<WorldAuthorEstimators> {
+  const [page, external, pair] = await Promise.all([
     stageEstimatorFor(llm, WORLD_PAGE_WRITE_STAGE),
     stageEstimatorFor(llm, WORLD_EXTERNAL_WRITE_STAGE),
     stageEstimatorFor(llm, WORLD_PAIR_WRITE_STAGE),
-    stageEstimatorFor(llm, WORLD_REVIEW_STAGE),
   ]);
-  return { select, page, external, pair, review };
+  return { page, external, pair };
 }
 
 /**

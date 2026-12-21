@@ -173,6 +173,7 @@ const context = (entities = new Map<string, { type: string; name?: string }>()) 
 const fitsLlm = () => ({
   stageFit: jest.fn().mockResolvedValue({ fits: true }),
   stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+  interactiveStageModels: jest.fn().mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
   getStageSetting: jest.fn().mockResolvedValue({}),
 });
 

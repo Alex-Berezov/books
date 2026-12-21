@@ -7,6 +7,7 @@ import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { ContentDraftService } from '../content-draft/content-draft.service';
 import { PREVIOUS_BATCH } from '../draft-quality/run-regen';
+import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
 import { proposalPrint, readWriteData } from './summary-write.data';
 import { SummaryWriteFields } from './summary-write.fields';
 import { SummaryWriteHandler } from './summary-write.handler';
@@ -293,5 +294,39 @@ describe('SummaryWriteService.start: прежние ходы (T191, LEGACY-498)'
       'op-0',
       'op-1',
     ]);
+  });
+});
+
+// Синхронная модель проверки перегенерации - не из настроек этапа: она уходит в снимок операции
+// вместе с лимитом из той же оценки (`T252`), иначе у её вызова нет цены в журнале.
+describe('SummaryWriteService.regenerate: the snapshot of the operation (T252)', () => {
+  it('passes the review chain of the estimate and its limit to operationData', async () => {
+    const stop = new Error('stop after operationData');
+    const llm = { assertEnabled: jest.fn(), operationData: jest.fn().mockRejectedValue(stop) };
+    const service = new SummaryWriteService(
+      {} as PrismaService,
+      llm as unknown as LlmService,
+      { ceilingReached: jest.fn().mockResolvedValue(false) } as unknown as LlmBudgetService,
+      {} as LlmTaskService,
+      {} as ContentDraftService,
+      {} as SummaryWriteFields,
+      {} as SummaryWriteHandler,
+    );
+    const internals = service as unknown as Record<string, unknown>;
+    internals.row = jest.fn().mockResolvedValue({ id: 'd1', bookVersionId: 'v1', data: {} });
+    internals.itemOf = jest.fn().mockReturnValue({ target: 'full', regen: null });
+    internals.regenUsd = jest.fn().mockResolvedValue({
+      usd: new Prisma.Decimal('0.2'),
+      models: ['openai/luna', 'openai/luna:batch'],
+    });
+
+    await expect(service.regenerate('d1', 0, null, 'u1')).rejects.toBe(stop);
+    expect(llm.operationData).toHaveBeenCalledTimes(1);
+    expect(llm.operationData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        limitUsd: new Prisma.Decimal('0.2').mul(DRAFT_LIMIT_FACTOR),
+        models: ['openai/luna', 'openai/luna:batch'],
+      }),
+    );
   });
 });

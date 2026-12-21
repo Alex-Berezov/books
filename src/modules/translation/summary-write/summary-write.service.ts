@@ -30,6 +30,7 @@ import {
   AcceptConfirm,
   shownProposals,
 } from '../content-draft/auto-text-landing';
+import { regenReview } from '../draft-quality/regen-review';
 import {
   acceptInTurn,
   cancelRegens,
@@ -46,13 +47,14 @@ import {
   SummaryWriteStateDto,
 } from '../dto/summary-write-response.dto';
 import { summaryHtml } from './summary-html';
-import { chapterSources, writeEstimators } from './summary-estimate';
+import { authorEstimators, chapterSources, writeEstimators } from './summary-estimate';
 import {
   ACCEPT_ALL_CHAPTER_CHANGE,
   SUMMARY_FULL_UNFINISHED,
   SUMMARY_ITEM_NOT_PROPOSED,
   SUMMARY_ITEM_UNKNOWN,
   SUMMARY_REGEN_IN_PROGRESS,
+  SUMMARY_REVIEW_STAGE,
   SUMMARY_SECTIONS_UNFINISHED,
   SUMMARY_WRITE_NOT_READY,
 } from './summary-write.constants';
@@ -71,6 +73,7 @@ import { savedFull, sectionChapters, summaryContext, summaryContextOf } from './
 import { assertSeen, readyGate, SummaryWriteFields } from './summary-write.fields';
 import { summaryWriteTaskInput, SummaryWriteHandler } from './summary-write.handler';
 import {
+  AUTHOR_STAGE,
   briefPart,
   fullPart,
   NO_QUOTES,
@@ -81,6 +84,7 @@ import {
   sectionSource,
   SectionSource,
   tailUsd,
+  WriteEstimators,
 } from './summary-write.parts';
 
 const KIND = 'summary_write' as const;
@@ -258,16 +262,18 @@ export class SummaryWriteService {
       throw llmTaskConflict(SUMMARY_REGEN_IN_PROGRESS, 'This text is being regenerated');
     }
     this.llm.assertEnabled();
-    const usd = await this.regenUsd(row, data, item, remark);
+    const { usd, models } = await this.regenUsd(row, data, item, remark);
     if (await this.budget.ceilingReached()) {
       throw llmTaskConflict('LLM_CEILING_REACHED', 'LLM spending ceiling is reached');
     }
+    // Синхронная модель проверки - не из настроек этапа: без неё в снимке у вызова нет цены (`T252`).
     const opData = await this.llm.operationData({
       kind: 'draft',
       bookVersionId: row.bookVersionId,
       limitUsd: usd.mul(DRAFT_LIMIT_FACTOR),
       createdById,
       contentKind: KIND,
+      models,
     });
     await this.prisma.$transaction(async (tx) => {
       await lockSummary(tx, row.bookVersionId);
@@ -510,14 +516,36 @@ export class SummaryWriteService {
   /**
    * Оценка перегенерации (`tech.md` §4): текст × 2 прохода; у раздела без текста - плюс полный и
    * «Очень кратко». Полному нужен текст у каждого раздела плана, «Очень кратко» - полный (409).
+   * Проверка - синхронной моделью перегенерации (`regenReview`, `T252`), её цепочка - для снимка.
    */
   private async regenUsd(
     row: ContentDraft,
     data: SummaryWriteData,
     item: WriteItem,
     remark: string | null,
+  ): Promise<{ usd: Prisma.Decimal; models: string[] }> {
+    const [authors, review] = await Promise.all([
+      authorEstimators(this.llm),
+      // Раздел без текста достраивает полный и «Очень кратко» - их авторы тоже в счёт (`T252`).
+      regenReview(
+        this.llm,
+        SUMMARY_REVIEW_STAGE,
+        item.target === 'section' && !hasText(item)
+          ? Object.values(AUTHOR_STAGE)
+          : [AUTHOR_STAGE[item.target]],
+      ),
+    ]);
+    const calls = { ...authors, review: review.estimator };
+    return { usd: await this.regenCost(row, data, item, remark, calls), models: review.models };
+  }
+
+  private async regenCost(
+    row: ContentDraft,
+    data: SummaryWriteData,
+    item: WriteItem,
+    remark: string | null,
+    calls: WriteEstimators,
   ): Promise<Prisma.Decimal> {
-    const calls = await writeEstimators(this.llm);
     const dossier = row.dossierId
       ? await this.prisma.bookDossier.findUnique({ where: { id: row.dossierId } })
       : null;

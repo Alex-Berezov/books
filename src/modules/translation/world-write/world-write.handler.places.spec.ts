@@ -124,6 +124,9 @@ describe('WorldWriteHandler: the place step (F08-12b)', () => {
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits: true }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      interactiveStageModels: jest
+        .fn()
+        .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const handler = worldWriteHandler({ llm });
@@ -307,6 +310,9 @@ describe('WorldWriteHandler: places at the choice step with an answer (F08-12b, 
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits: true }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      interactiveStageModels: jest
+        .fn()
+        .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const findMany = jest
@@ -450,6 +456,9 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits: true }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      interactiveStageModels: jest
+        .fn()
+        .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const findMany = jest.fn().mockResolvedValue(rows);
@@ -505,6 +514,9 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits: true }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+      interactiveStageModels: jest
+        .fn()
+        .mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const noPage = [

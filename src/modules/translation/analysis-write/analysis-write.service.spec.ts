@@ -21,6 +21,7 @@ import {
   emptyAnalysisData,
 } from './analysis-write.data';
 import { SOURCES_FULL_ERROR } from './analysis-write.constants';
+import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
 import { analysisReadyGate, type AnalysisWriteFields } from './analysis-write.fields';
 import type { AnalysisWriteHandler } from './analysis-write.handler';
 import { AnalysisWriteService } from './analysis-write.service';
@@ -140,7 +141,7 @@ function setup(row: ReturnType<typeof rowOf> | null = null) {
   jest.spyOn(service, 'get').mockResolvedValue({} as never);
   const internals = service as unknown as {
     estimateOf: (versionId: string) => Promise<Estimate>;
-    regenUsd: () => Promise<Prisma.Decimal>;
+    regenUsd: () => Promise<{ usd: Prisma.Decimal; models: string[] }>;
   };
   const estimate = (patch: Partial<Estimate> = {}): Estimate => ({
     suggestedLimitUsd: new Prisma.Decimal('2'),
@@ -736,32 +737,30 @@ describe('AnalysisWriteService.regenerate (F07-1b)', () => {
     const syncReview = { name: 'sync review' } as never;
     const stepInputValue = { name: 'step input' } as never;
     const pipeline = jest.spyOn(estimateModule, 'analysisEstimators');
-    const regen = jest
-      .spyOn(estimateModule, 'regenEstimators')
-      .mockResolvedValue({ author, review: syncReview });
+    const regen = jest.spyOn(estimateModule, 'regenEstimators').mockResolvedValue({
+      author,
+      review: { estimator: syncReview, models: ['openai/luna', 'openai/luna:batch'] },
+    });
     jest.spyOn(stepsModule, 'stepInput').mockReturnValue(stepInputValue);
     const usd = jest.spyOn(stepsModule, 'stepUsd').mockReturnValue(new Prisma.Decimal('0.3'));
     try {
-      const data = { items: [item('characters')] } as never;
-      const regenUsd = (
-        run.service as unknown as {
-          regenUsd: (r: unknown, d: unknown, i: unknown, m: null) => Promise<Prisma.Decimal>;
-        }
-      ).regenUsd.bind(run.service);
-      await expect(
-        regenUsd(
-          { ...rowOf([item('characters')]), dossierId: 'dos1' },
-          data,
-          item('characters'),
-          null,
-        ),
-      ).resolves.toEqual(new Prisma.Decimal('0.3'));
+      // Через `regenerate`: лимит и снимок операции - из той же оценки (`T252`); строка хода дальше
+      // не пишется (подставка `mutate` пуста) - ответ 409, но операция уже собрана.
+      await run.service.regenerate('d1', 0, null, 'u1').catch((e: unknown) => e);
       expect(regen).toHaveBeenCalledTimes(1);
       expect(regen).toHaveBeenCalledWith(run.llm, 1);
       // Батч-оценщики хода не строятся: их отказ не закрывает перегенерацию (`T247 | code-review-круг-2`).
       expect(pipeline).not.toHaveBeenCalled();
       expect(usd).toHaveBeenCalledTimes(1);
       expect(usd).toHaveBeenCalledWith(author, syncReview, stepInputValue, 0);
+      // Синхронная модель проверки - в снимке операции, иначе у её вызова нет цены в журнале (`T252`).
+      expect(run.llm.operationData).toHaveBeenCalledTimes(1);
+      expect(run.llm.operationData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          limitUsd: new Prisma.Decimal('0.3').mul(DRAFT_LIMIT_FACTOR),
+          models: ['openai/luna', 'openai/luna:batch'],
+        }),
+      );
     } finally {
       jest.restoreAllMocks();
     }
@@ -798,7 +797,9 @@ describe('AnalysisWriteService.regenerate (F07-1b)', () => {
     ];
     for (const [target, step] of later) {
       const run = setup(rowOf([item(target, { step })]));
-      jest.spyOn(run.internals, 'regenUsd').mockResolvedValue(new Prisma.Decimal('0.1'));
+      jest
+        .spyOn(run.internals, 'regenUsd')
+        .mockResolvedValue({ usd: new Prisma.Decimal('0.1'), models: [] });
       // Потолок трат - первая проверка после допуска блока: дошли до неё - блок допущен.
       run.budget.ceilingReached.mockResolvedValue(true);
       const error = await run.service.regenerate('d1', 0, null, 'u1').catch((e: unknown) => e);
@@ -820,7 +821,9 @@ describe('AnalysisWriteService.regenerate (F07-1b)', () => {
 
   it('the spending ceiling - 409 before any operation is created', async () => {
     const { service, internals, budget, fields } = setup(rowOf([item('characters')]));
-    jest.spyOn(internals, 'regenUsd').mockResolvedValue(new Prisma.Decimal('0.1'));
+    jest
+      .spyOn(internals, 'regenUsd')
+      .mockResolvedValue({ usd: new Prisma.Decimal('0.1'), models: [] });
     budget.ceilingReached.mockResolvedValue(true);
     expect(codeOf(await service.regenerate('d1', 0, null, 'u1').catch((e: unknown) => e))).toBe(
       'LLM_CEILING_REACHED',
@@ -837,7 +840,9 @@ describe('AnalysisWriteService.regenerate (F07-1b)', () => {
     '%s (step %s): own operation and task with the index and the remark of the editor; the mark sits on the block',
     async (target, step) => {
       const { service, internals, fields, tx, tasks, llm } = setup(rowOf([item(target, { step })]));
-      jest.spyOn(internals, 'regenUsd').mockResolvedValue(new Prisma.Decimal('0.1'));
+      jest
+        .spyOn(internals, 'regenUsd')
+        .mockResolvedValue({ usd: new Prisma.Decimal('0.1'), models: [] });
       fields.mutate.mockImplementation(
         async (
           _row: unknown,
@@ -877,7 +882,9 @@ describe('AnalysisWriteService.regenerate (F07-1b)', () => {
 
   it('the run changed under the lock (the mark was set by a parallel call): 409, no second operation', async () => {
     const { service, internals, fields, tx } = setup(rowOf([item('characters')]));
-    jest.spyOn(internals, 'regenUsd').mockResolvedValue(new Prisma.Decimal('0.1'));
+    jest
+      .spyOn(internals, 'regenUsd')
+      .mockResolvedValue({ usd: new Prisma.Decimal('0.1'), models: [] });
     fields.mutate.mockImplementation(
       async (_row: unknown, _gate: unknown, fn: (data: unknown, client: typeof tx) => unknown) => {
         const regen = { operationId: 'op2', remark: null, pending: null, previous: null };

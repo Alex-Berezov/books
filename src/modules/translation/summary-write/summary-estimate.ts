@@ -19,13 +19,25 @@ import {
 } from './summary-write.parts';
 
 export async function writeEstimators(llm: LlmService): Promise<WriteEstimators> {
-  const [section, full, brief, review] = await Promise.all([
+  const [authors, review] = await Promise.all([
+    authorEstimators(llm),
+    stageEstimatorFor(llm, SUMMARY_REVIEW_STAGE),
+  ]);
+  return { ...authors, review };
+}
+
+/**
+ * Оценщики авторов Summary без проверки хода - для перегенерации: её проверка идёт синхронной
+ * моделью (`regenReview`, `T252`), и отказ батч-оценщика проверки хода (409 `LLM_NO_PRICE`) её не
+ * закрывает (как у анализа, `T247 | code-review-круг-2`).
+ */
+export async function authorEstimators(llm: LlmService): Promise<Omit<WriteEstimators, 'review'>> {
+  const [section, full, brief] = await Promise.all([
     stageEstimatorFor(llm, SUMMARY_SECTION_WRITE_STAGE),
     stageEstimatorFor(llm, SUMMARY_FULL_WRITE_STAGE),
     stageEstimatorFor(llm, SUMMARY_BRIEF_WRITE_STAGE),
-    stageEstimatorFor(llm, SUMMARY_REVIEW_STAGE),
   ]);
-  return { section, full, brief, review };
+  return { section, full, brief };
 }
 
 const versionChapters = (db: PrismaService, versionId: string): Promise<VersionChapter[]> =>

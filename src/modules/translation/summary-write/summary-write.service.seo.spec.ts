@@ -57,7 +57,15 @@ function setup(
     bookGlossary: { findUnique: jest.fn().mockResolvedValue(null) },
     bookSummary: { findUnique: jest.fn().mockResolvedValue(null) },
   };
-  const llm = { stageCallEstimator: jest.fn().mockResolvedValue(estimator) };
+  const llm = {
+    stageCallEstimator: jest.fn().mockResolvedValue(estimator),
+    // Проверка перегенерации - синхронной цепочкой (`T252`).
+    interactiveStageModels: jest.fn().mockResolvedValue({ model: 'openai/review', fallbacks: [] }),
+    // Цепочка проверки (`T252`, с моделями) - как есть; цепочка автора - google.
+    stageCallModels: jest.fn((_stage: string, models?: { model: string; fallbacks: string[] }) =>
+      Promise.resolve(models ? [models.model, ...models.fallbacks] : ['google/author']),
+    ),
+  };
   const drafts = {
     draftContext: jest.fn().mockResolvedValue({
       dossier: { data: { summaryPlan: [{ number: 1, title: 'S1', chapters: [1], why: 'w' }] } },
@@ -84,10 +92,10 @@ function setup(
       data: SummaryWriteData,
       item: WriteItem,
       remark: string | null,
-    ) => Promise<Prisma.Decimal>;
+    ) => Promise<{ usd: Prisma.Decimal; models: string[] }>;
   };
   internals.hasChapterText = jest.fn().mockResolvedValue(true);
-  return { internals, seoKeyword, bookVersion: prisma.bookVersion };
+  return { internals, seoKeyword, bookVersion: prisma.bookVersion, llm };
 }
 
 const fullItem = { target: 'full', number: null, verdict: 'ok', text: 'Full.' } as WriteItem;
@@ -120,11 +128,60 @@ describe('summary write estimates with SEO keywords (F09-5)', () => {
     );
   });
 
+  // Проверка перегенерации - синхронной цепочкой (`T252`): она же уходит в снимок операции, оценщик
+  // проверки - по ней, семейство отбирается по автору текста; батч-оценщик проверки хода не строится.
+  it('the regenerate estimate prices the review by the interactive chain and returns it for the snapshot (T252)', async () => {
+    const none = setup([]);
+    const got = await none.internals.regenUsd(row, data, briefItem, null);
+    expect(got.models).toEqual(['openai/review']);
+    expect(none.llm.stageCallModels).toHaveBeenCalledTimes(2);
+    expect(none.llm.stageCallModels).toHaveBeenCalledWith('summary_brief_write');
+    expect(none.llm.stageCallModels).toHaveBeenCalledWith('summary_review', {
+      model: 'openai/review',
+      fallbacks: [],
+    });
+    // Оценщик проверки - один, по синхронной цепочке; батч-оценщика проверки хода нет.
+    const reviews = (none.llm.stageCallEstimator.mock.calls as unknown[][]).filter(
+      ([stage]) => stage === 'summary_review',
+    );
+    expect(reviews).toEqual([['summary_review', 'openai/review']]);
+  });
+
+  // Раздел без текста достраивает полный и «Очень кратко»: семейство проверки отбирается по авторам
+  // всех трёх этапов, раздел с текстом - только по автору раздела (`T252`, круг /qa 1).
+  it.each([
+    [
+      'without a text (with the tail)',
+      null,
+      ['summary_brief_write', 'summary_full_write', 'summary_section_write'],
+    ],
+    ['with a text', 'Section.', ['summary_section_write']],
+  ])(
+    'a section %s: the review is priced over the authors it may meet (T252)',
+    async (_n, text, stages) => {
+      const none = setup([]);
+      const section = {
+        target: 'section',
+        number: 9,
+        verdict: text ? 'ok' : 'failed',
+        text,
+      } as WriteItem;
+      // Плана нет - оценка отказывает после выбора моделей проверки: он и проверяется.
+      await none.internals.regenUsd(row, data, section, null).catch(() => null);
+      expect(
+        (none.llm.stageCallModels.mock.calls as unknown[][])
+          .filter(([stage]) => stage !== 'summary_review')
+          .map(([stage]) => stage as string)
+          .sort(),
+      ).toEqual(stages);
+    },
+  );
+
   it('the regenerate estimate of «Very short» with keywords is above the one without', async () => {
     const none = setup([]);
     const withKeys = setup(KEYWORD_ROWS);
-    const before = await none.internals.regenUsd(row, data, briefItem, null);
-    const after = await withKeys.internals.regenUsd(row, data, briefItem, null);
+    const before = (await none.internals.regenUsd(row, data, briefItem, null)).usd;
+    const after = (await withKeys.internals.regenUsd(row, data, briefItem, null)).usd;
     expect(after.gt(before)).toBe(true);
     expect(withKeys.seoKeyword.findMany).toHaveBeenCalledTimes(1);
   });
@@ -135,8 +192,8 @@ describe('summary write estimates with SEO keywords (F09-5)', () => {
     const startShort = Number((await short.internals.estimateOf('v1')).dto.stageUsd);
     const startLong = Number((await long.internals.estimateOf('v1')).dto.stageUsd);
     expect(startLong).toBeGreaterThan(startShort);
-    const regenShort = await short.internals.regenUsd(row, data, briefItem, null);
-    const regenLong = await long.internals.regenUsd(row, data, briefItem, null);
+    const regenShort = (await short.internals.regenUsd(row, data, briefItem, null)).usd;
+    const regenLong = (await long.internals.regenUsd(row, data, briefItem, null)).usd;
     expect(regenLong.gt(regenShort)).toBe(true);
     // Название и автор - одно чтение на оценку запуска и одно на оценку перегенерации, не на часть.
     const nameReads = (long.bookVersion.findUnique as jest.Mock).mock.calls.filter(
@@ -153,15 +210,15 @@ describe('summary write estimates with SEO keywords (F09-5)', () => {
     const named = setup([], { title: 'A', author: 'B' });
     const start = Number((await none.internals.estimateOf('v1')).dto.stageUsd);
     expect(start).toBeLessThan(Number((await named.internals.estimateOf('v1')).dto.stageUsd));
-    const regen = await none.internals.regenUsd(row, data, briefItem, null);
-    expect(regen.lt(await named.internals.regenUsd(row, data, briefItem, null))).toBe(true);
+    const regen = (await none.internals.regenUsd(row, data, briefItem, null)).usd;
+    expect(regen.lt((await named.internals.regenUsd(row, data, briefItem, null)).usd)).toBe(true);
   });
 
   it('the full takes no PRIMARY (D7): with only primary keywords its regenerate estimate equals the one without', async () => {
     const none = setup([]);
     const withKeys = setup(KEYWORD_ROWS);
-    const before = await none.internals.regenUsd(row, data, fullItem, null);
-    const after = await withKeys.internals.regenUsd(row, data, fullItem, null);
+    const before = (await none.internals.regenUsd(row, data, fullItem, null)).usd;
+    const after = (await withKeys.internals.regenUsd(row, data, fullItem, null)).usd;
     expect(after.eq(before)).toBe(true);
   });
 });

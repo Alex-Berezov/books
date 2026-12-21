@@ -886,11 +886,13 @@ export function worldLoopSpec<T>(
 export async function worldInputFits<T>(
   llm: Pick<LlmService, 'stageFit' | 'stageInputCeiling' | 'getStageSetting'>,
   input: WorldStepInput<T>,
+  /** Цепочка проверки, которую позовёт вызов (`stepReviewModels`, `T252`); без неё - живая настройка. */
+  reviewModels: StageModels = {},
 ): Promise<boolean> {
   const stage = WORLD_STEP_STAGES[input.kind];
   if (!(await llm.stageFit(stage, input.author(null))).fits) return false;
   const [{ maxInputChars }, author] = await Promise.all([
-    llm.stageInputCeiling(WORLD_REVIEW_STAGE),
+    llm.stageInputCeiling(WORLD_REVIEW_STAGE, reviewModels),
     llm.getStageSetting(stage),
   ]);
   if (maxInputChars === null) return true;

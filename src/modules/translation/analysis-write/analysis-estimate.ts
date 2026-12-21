@@ -2,6 +2,7 @@ import { Language, Prisma } from '@prisma/client';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import { LlmService, StageCallEstimator } from '../../llm/llm.service';
 import { withChapterText } from '../content-draft/content-draft.text';
+import { RegenReview, regenReview } from '../draft-quality/regen-review';
 import { stageEstimatorFor } from '../llm-model-checks';
 import { SectionUpperSource } from '../run/section-upper-source';
 import {
@@ -30,28 +31,19 @@ export async function analysisEstimators(llm: LlmService): Promise<AnalysisEstim
 }
 
 /**
- * Оценщик проверки перегенерации блока: она идёт синхронной моделью (`interactiveStageModels`,
- * `T247`), а не батчем основной модели этапа - лимит операции считается по той цене, по которой
- * она будет резервировать, иначе синхронный резерв не влезает в лимит.
- */
-export async function regenReviewEstimator(llm: LlmService): Promise<StageCallEstimator> {
-  const { model } = await llm.interactiveStageModels(ANALYSIS_REVIEW_STAGE);
-  return stageEstimatorFor(llm, ANALYSIS_REVIEW_STAGE, model);
-}
-
-/**
  * Оценщики перегенерации блока шага `step`: автор этапа шага - как у хода, проверка - синхронной
- * моделью (`regenReviewEstimator`). Батч-оценщик проверки хода здесь не строится: его отказ
- * (409 `LLM_NO_PRICE` у батч-модели без цены) не должен закрывать перегенерацию, которая идёт
- * синхронной моделью с ценой (решение арбитра `T247 | code-review-круг-2`).
+ * моделью другого семейства (`regenReview`, `T247`, `T252`), и её цепочка - для снимка операции.
+ * Батч-оценщик проверки хода здесь не строится: его отказ (409 `LLM_NO_PRICE` у батч-модели без
+ * цены) не должен закрывать перегенерацию, которая идёт синхронной моделью с ценой (решение
+ * арбитра `T247 | code-review-круг-2`).
  */
 export async function regenEstimators(
   llm: LlmService,
   step: AnalysisStepNumber,
-): Promise<{ author: StageCallEstimator; review: StageCallEstimator }> {
+): Promise<{ author: StageCallEstimator; review: RegenReview }> {
   const [author, review] = await Promise.all([
     stageEstimatorFor(llm, STEP_STAGES[step]),
-    regenReviewEstimator(llm),
+    regenReview(llm, ANALYSIS_REVIEW_STAGE, [STEP_STAGES[step]]),
   ]);
   return { author, review };
 }

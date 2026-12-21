@@ -66,6 +66,10 @@ export function worldWriteHandler(
   // Ключи SEO сущности (`F09-5`): спека без своей подставки ядра - ключей нет, промпт прежний.
   const prisma = (deps.prisma ?? {}) as Record<string, unknown>;
   if (!('seoKeyword' in prisma)) prisma.seoKeyword = noSeoKeywords();
+  // Снимок операции шага (`snapshotOf`, `T252`): спека без своей строки операции - снимка нет, живая настройка.
+  if (!('llmOperation' in prisma)) {
+    prisma.llmOperation = { findUnique: () => Promise.resolve(null) };
+  }
   return new WorldWriteHandler(
     prisma as unknown as PrismaService,
     dep('llm'),

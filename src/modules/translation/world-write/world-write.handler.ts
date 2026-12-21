@@ -53,6 +53,7 @@ import {
   runQualityLoop,
 } from '../draft-quality/quality-loop';
 import { ChapterIndex } from '../draft-quality/quote-check';
+import { StepReviewModels, stepReviewModels } from '../draft-quality/regen-review';
 import {
   clearRegenMarkOf,
   draftRowOf,
@@ -494,6 +495,13 @@ const PAGE_REFUSALS: Record<WorldListType, { taken: string; notFound: string }> 
   event: { taken: WORLD_EVENT_KEY_TAKEN, notFound: WORLD_EVENT_NOT_FOUND },
 };
 
+/** Модели шага (`stepModels`): операция вызовов, её снимок и цепочка проверки. */
+interface WorldStepModels {
+  owner: string;
+  snapshot: Prisma.JsonValue | null;
+  review: StepReviewModels;
+}
+
 /** Контекст шага хода - общий у шагов, которым нужен цикл качества. */
 interface WorldStepRun {
   row: ContentDraft;
@@ -504,6 +512,7 @@ interface WorldStepRun {
   pending: PendingWorldStep | null;
   ctx: LlmTaskContext;
   regen: { spec: WorldRegenSpec; index: number } | null;
+  models: WorldStepModels;
 }
 
 /** Своё у типа в шаге страницы списка хода (`runPageStep`): сущность, коды отказа, вход и итог. */
@@ -691,7 +700,8 @@ export class WorldWriteHandler {
     const { kind, candidate: at } = position;
     // Индекс глав - только выбору и странице: внешний шаг текста книги не читает.
     const quotes = () => chapterIndexOf(context);
-    const fits = <T>(input: WorldStepInput<T>) => worldInputFits(this.llm, input);
+    const models = await this.stepModels(row, gate, regen !== null);
+    const fits = this.fitsOf(models);
 
     if (kind === 'select') {
       const base = runCharacters(context);
@@ -747,7 +757,9 @@ export class WorldWriteHandler {
         (count) => make(count ?? context.chapters.length),
         fits,
       );
-      const result = input ? await this.loop(row, gate, input, step, pending, ctx, null) : null;
+      const result = input
+        ? await this.loop(row, gate, input, step, pending, ctx, null, models)
+        : null;
       if (result === null && input !== null) return null;
       const answer = result?.ok ? result.draft : null;
       const chosen = await this.candidatesOf(row.bookVersionId, context, base, answer, index);
@@ -816,11 +828,11 @@ export class WorldWriteHandler {
     }
 
     if (kind === 'pair') {
-      return this.pairStep(row, gate, step, at ?? -1, context, data, pending, ctx, regen);
+      return this.pairStep(row, gate, step, at ?? -1, context, data, pending, ctx, regen, models);
     }
 
     // Места, предметы, понятия и события - один шаг страницы со своим входом и итогом (R1).
-    const run = { row, data, gate, step, context, pending, ctx, regen };
+    const run = { row, data, gate, step, context, pending, ctx, regen, models };
     if (kind === 'place') {
       return this.runPageStep(run, {
         kind,
@@ -897,7 +909,7 @@ export class WorldWriteHandler {
           ...empty,
         };
       }
-      const result = await this.loop(row, gate, input, step, pending, ctx, regen);
+      const result = await this.loop(row, gate, input, step, pending, ctx, regen, models);
       if (result === null) return null;
       if (!result.ok) {
         return {
@@ -940,7 +952,7 @@ export class WorldWriteHandler {
         ...empty,
       };
     }
-    const result = await this.loop(row, gate, input, step, pending, ctx, regen);
+    const result = await this.loop(row, gate, input, step, pending, ctx, regen, models);
     if (result === null) return null;
     if (!result.ok) {
       return {
@@ -1003,6 +1015,30 @@ export class WorldWriteHandler {
     };
   }
 
+  /**
+   * Модели шага - один раз на шаг, и замеру входа, и циклу: операция (у перегенерации своя, не
+   * операция хода), её снимок и цепочка проверки (`stepReviewModels`, `T252`).
+   */
+  private async stepModels(
+    row: ContentDraft,
+    gate: WorldGate,
+    regen: boolean,
+  ): Promise<WorldStepModels> {
+    const owner = gate.kind === 'ready' ? row.operationId : gate.operationId;
+    const op = await this.prisma.llmOperation.findUnique({
+      where: { id: owner },
+      select: { settingsSnapshot: true },
+    });
+    const snapshot = op?.settingsSnapshot ?? null;
+    const review = await stepReviewModels(this.llm, WORLD_REVIEW_STAGE, snapshot, regen);
+    return { owner, snapshot, review };
+  }
+
+  /** Замер входа шага цепочкой замера (`StepReviewModels.measure`, `T252`). */
+  private fitsOf(models: WorldStepModels): <T>(input: WorldStepInput<T>) => Promise<boolean> {
+    return (input) => worldInputFits(this.llm, input, models.review.measure);
+  }
+
   /** Цикл качества шага с хранением оплаченного текста; `null` - ход ушёл. */
   private async loop<T>(
     row: ContentDraft,
@@ -1012,13 +1048,9 @@ export class WorldWriteHandler {
     pending: PendingWorldStep | null,
     ctx: LlmTaskContext,
     regen: { index: number } | null,
+    models: WorldStepModels,
   ): Promise<QualityLoopResult<T> | null> {
-    const owner = gate.kind === 'ready' ? row.operationId : gate.operationId;
-    const op = await this.prisma.llmOperation.findUnique({
-      where: { id: owner },
-      select: { settingsSnapshot: true },
-    });
-    const snapshot = op?.settingsSnapshot ?? null;
+    const { owner, snapshot } = models;
     const key = regen ? `regen:${regen.index}` : stepKey(step);
     const keep = async (resume: PendingWorldStep['resume']) => {
       const saved = await this.fields.mutate(row, gate, (data) => {
@@ -1035,7 +1067,7 @@ export class WorldWriteHandler {
       return await runQualityLoop(this.llm, owner, ctx, {
         ...worldLoopSpec(input, {
           author: runStageModels(snapshot, null, WORLD_STEP_STAGES[input.kind]),
-          review: runStageModels(snapshot, null, WORLD_REVIEW_STAGE),
+          review: models.review.call,
         }),
         onAuthored: (a) => keep({ draft: a.draft, attempt: a.attempt, authorModel: a.authorModel }),
         onBeforeRedo: (first) =>
@@ -1072,6 +1104,7 @@ export class WorldWriteHandler {
     pending: PendingWorldStep | null,
     ctx: LlmTaskContext,
     regen: { spec: WorldRegenSpec; index: number } | null,
+    models: WorldStepModels,
   ): Promise<StepRecord | null> {
     const pair = data.pairs?.[at];
     const a = pair ? data.candidates?.find((c) => c.key === pair.a) : undefined;
@@ -1106,10 +1139,10 @@ export class WorldWriteHandler {
         pairBook(context, chapters, count),
         regen?.spec ?? null,
       );
-    const fits = <T>(input: WorldStepInput<T>) => worldInputFits(this.llm, input);
+    const fits = this.fitsOf(models);
     const input = await fittingInput(chapters.length, make, fits);
     if (input === null) return fail(DRAFT_TOO_LONG);
-    const result = await this.loop(row, gate, input, step, pending, ctx, regen);
+    const result = await this.loop(row, gate, input, step, pending, ctx, regen, models);
     if (result === null) return null;
     if (!result.ok) return fail(DRAFT_INVALID_RESPONSE, input.source);
     return pairRecord(step, context.language, pair, members, result, input.source);
@@ -1127,7 +1160,7 @@ export class WorldWriteHandler {
     run: WorldStepRun,
     spec: RunPageStepSpec<T>,
   ): Promise<StepRecord | null> {
-    const { row, gate, step, context, pending, ctx, regen } = run;
+    const { row, gate, step, context, pending, ctx, regen, models } = run;
     const entry = spec.entry;
     const fail = (reason: string, source: WorldStepSource | null = null): StepRecord => ({
       step: failedStep(step, spec.kind, entry?.key ?? null, reason, source),
@@ -1149,14 +1182,14 @@ export class WorldWriteHandler {
       regen?.spec ?? null,
       runKeywordEntities(run.data),
     );
-    const fits = <I>(input: WorldStepInput<I>) => worldInputFits(this.llm, input);
+    const fits = this.fitsOf(models);
     const input = await fittingInput(
       entry.mentions.chapters.length,
       (top) => spec.input(entry, index, top, seo),
       fits,
     );
     if (input === null) return fail(DRAFT_TOO_LONG);
-    const result = await this.loop(row, gate, input, step, pending, ctx, regen);
+    const result = await this.loop(row, gate, input, step, pending, ctx, regen, models);
     if (result === null) return null;
     if (!result.ok) return fail(DRAFT_INVALID_RESPONSE, input.source);
     return spec.record(entry, result, input.source);

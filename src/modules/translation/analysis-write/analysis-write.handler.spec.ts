@@ -502,6 +502,33 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
     });
   });
 
+  // Вход перегенерации меряется той же цепочкой проверки, что её позовёт (`T252`): синхронная `X`
+  // и `X:batch`, а не живая настройка; ход - живой настройкой, как прежде.
+  it('the input of a regeneration is measured by the interactive review chain, a step of the run by the live setting (T252)', async () => {
+    const measured = async (s: ReturnType<typeof setup>) => {
+      const llm = s.llm as unknown as Record<string, jest.Mock>;
+      llm.stageFit.mockResolvedValue({ fits: true });
+      llm.stageInputCeiling = jest.fn().mockResolvedValue({ maxInputChars: null });
+      llm.getStageSetting = jest.fn().mockResolvedValue({ maxTokens: 1 });
+      const fits = mocked(fitStepInput).mock.calls[0][3];
+      const input = { step: 1, author: () => ({ messages: [] }), review: () => ({ messages: [] }) };
+      await fits(input as never);
+      return llm.stageInputCeiling.mock.calls as unknown[][];
+    };
+    const s = setup(ready);
+    s.fields.read.mockResolvedValue(dataOf({ items: [item({ regen })] }));
+    s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [item({ regen })] })));
+    await s.handler.handler.run(regenTask, ctx);
+    expect(await measured(s)).toEqual([['analysis_review', INTERACTIVE_REVIEW]]);
+
+    mocked(fitStepInput).mockClear();
+    const run = setup();
+    run.fields.read.mockResolvedValue(dataOf());
+    run.fields.mutate.mockImplementation(savedBy(() => dataOf()));
+    await run.handler.handler.run(task(), ctx);
+    expect(await measured(run)).toEqual([['analysis_review', {}]]);
+  });
+
   it('the model is called under the operation of the regeneration (its budget, its snapshot of models), not under the operation of the run', async () => {
     const s = setup(ready);
     s.fields.read.mockResolvedValue(dataOf({ items: [item({ regen })] }));

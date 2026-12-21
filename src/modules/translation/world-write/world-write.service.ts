@@ -11,7 +11,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { BOOK_ANALYSIS_SELECT, readStoredAnalysis } from '../../book-analysis/book-analysis-data';
 import { moneyUsd } from '../../llm/dto/llm-money';
 import { LlmBudgetService } from '../../llm/llm-budget.service';
-import { LlmService } from '../../llm/llm.service';
+import { LlmService, StageCallEstimator } from '../../llm/llm.service';
 import { toOperationDto } from '../../llm-worker/llm-operation.mapper';
 import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { httpCode, llmTaskConflict } from '../../llm-worker/llm-worker.errors';
@@ -27,6 +27,7 @@ import { withChapterText } from '../content-draft/content-draft.text';
 import { startConflict } from '../content-draft/start-conflict';
 import { AutostartLink, assertNoLiveRun } from '../autostart/content-autostart.start';
 import { DOSSIER_TOO_LONG } from '../dossier/dossier.constants';
+import { regenReview } from '../draft-quality/regen-review';
 import {
   acceptInTurn,
   cancelRegens,
@@ -56,6 +57,7 @@ import {
   WORLD_ITEM_UNKNOWN,
   WORLD_LANGUAGE_UNSUPPORTED,
   WORLD_REGEN_IN_PROGRESS,
+  WORLD_REVIEW_STAGE,
   isWorldWriteLanguage,
   WORLD_WRITE_NOT_READY,
 } from './world-write.constants';
@@ -76,7 +78,13 @@ import {
 } from './world-write.data';
 import { BOOK_WORLD_LIMITS } from '../../book-world/dto/book-world-blocks.dto';
 import { hasWorldPairExample } from './examples';
-import { upperKnownEvents, worldEstimators } from './world-estimate';
+import {
+  upperKnownEvents,
+  WORLD_AUTHOR_STAGES,
+  worldEstimators,
+  WorldAuthorEstimators,
+  worldAuthorEstimators,
+} from './world-estimate';
 import { eventStepsUpperBound } from './world-write.events';
 import { worldReadyGate, WorldWriteFields } from './world-write.fields';
 import { WorldGeoPass } from '../../book-world/world-geo.service';
@@ -282,16 +290,18 @@ export class WorldWriteService {
       );
     }
     this.llm.assertEnabled();
-    const usd = await this.regenUsd(row, data, item, remark);
+    const { usd, models } = await this.regenUsd(row, data, item, remark);
     if (await this.budget.ceilingReached()) {
       throw llmTaskConflict('LLM_CEILING_REACHED', 'LLM spending ceiling is reached');
     }
+    // Синхронная модель проверки - не из настроек этапа: без неё в снимке у вызова нет цены (`T252`).
     const opData = await this.llm.operationData({
       kind: 'draft',
       bookVersionId: row.bookVersionId,
       limitUsd: usd.mul(DRAFT_LIMIT_FACTOR),
       createdById,
       contentKind: KIND,
+      models,
     });
     const saved = await this.fields.mutate(row, worldReadyGate, async (current, tx) => {
       const fresh = current.items[index];
@@ -429,18 +439,38 @@ export class WorldWriteService {
     return item;
   }
 
-  /** Оценка перегенерации: шаг пункта на главах героя, автор и проверяющая × 2 прохода. */
+  /**
+   * Оценка перегенерации: шаг пункта на главах героя, автор и проверяющая × 2 прохода. Проверка -
+   * синхронной моделью перегенерации (`regenReview`, `T252`); её цепочка - для снимка операции.
+   */
   private async regenUsd(
     row: ContentDraft,
     data: WorldWriteData,
     item: WorldItem,
     remark: string | null,
+  ): Promise<{ usd: Prisma.Decimal; models: string[] }> {
+    // Автор пункта известен только внутри ветки оценки: проверка - верхней границей по всем авторам
+    // шагов, которые пишут блоки (`WORLD_AUTHOR_STAGES`).
+    const [calls, review] = await Promise.all([
+      worldAuthorEstimators(this.llm),
+      regenReview(this.llm, WORLD_REVIEW_STAGE, WORLD_AUTHOR_STAGES),
+    ]);
+    const usd = await this.regenCost(row, data, item, remark, calls, review.estimator);
+    return { usd, models: review.models };
+  }
+
+  private async regenCost(
+    row: ContentDraft,
+    data: WorldWriteData,
+    item: WorldItem,
+    remark: string | null,
+    calls: WorldAuthorEstimators,
+    review: StageCallEstimator,
   ): Promise<Prisma.Decimal> {
     const dossier = row.dossierId
       ? await this.prisma.bookDossier.findUnique({ where: { id: row.dossierId } })
       : null;
     if (!dossier) throw llmTaskConflict(DRAFT_DOSSIER_MISSING, 'The run dossier is gone');
-    const calls = await worldEstimators(this.llm);
     const spec = { block: item.block, current: item.value, remark };
     const pair = data.pairs?.find((p) => p.key === item.key);
     if (pair) {
@@ -451,7 +481,7 @@ export class WorldWriteService {
       const members = { a, b };
       return worldStepUsd(
         calls.pair,
-        calls.review,
+        review,
         pairInput(
           context,
           pair,
@@ -480,13 +510,13 @@ export class WorldWriteService {
       return type === 'place'
         ? worldStepUsd(
             calls.page,
-            calls.review,
+            review,
             placeInput(context, entry, new Map(), book, spec, seo),
             0,
           )
         : worldStepUsd(
             calls.page,
-            calls.review,
+            review,
             objectInput(context, type, entry, new Map(), book, spec, seo),
             0,
           );
@@ -497,7 +527,7 @@ export class WorldWriteService {
     if (stepOfData(data, item.step)?.kind === 'external') {
       return worldStepUsd(
         calls.external,
-        calls.review,
+        review,
         externalInput(context, candidate, null, spec),
         calls.page.maxTokens,
       );
@@ -511,7 +541,7 @@ export class WorldWriteService {
     );
     return worldStepUsd(
       calls.page,
-      calls.review,
+      review,
       pageInput(context, candidate, new Map(), pageBook(context, candidate, null), spec, seo),
       0,
     );

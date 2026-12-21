@@ -441,7 +441,7 @@ describe('LlmService', () => {
 
   // Перегенерацию одного блока ждёт редактор (`T247`, решение арбитра `T247 | поправка (б)`):
   // синхронная `X` той же модели - перед своей `X:batch`, если она в каталоге с ценой; `X:batch`
-  // без синхронной замены - в конец (`T247 | code-review-круг-1`).
+  // без синхронной замены остаётся на своём месте (`T247 | code-review-круг-3`).
   describe('interactiveStageModels (T247)', () => {
     const batchOf = (id: string, price = true): LlmModelInfo => ({
       id,
@@ -478,16 +478,17 @@ describe('LlmService', () => {
 
     // Батч без синхронной замены не уходит в хвост: первой стала бы запасная без вердикта
     // (deepseek, LEGACY-480) - решение арбитра `T247 | code-review-круг-3`.
-    it('keeps X:batch without a synchronous X in its place: X not in the catalog, without a price, or served by a batch only', async () => {
+    it.each([
+      ['not in the catalog', 'y/glm:batch'],
+      ['without a price', 'n/noprice:batch'],
+      ['served by a batch only', 'o/onlybatch:batch'],
+    ])('keeps X:batch in its place when X is %s', async (_reason, batch) => {
       await expect(
         service.interactiveStageModels('jev', {
-          model: 'y/glm:batch',
-          fallbacks: ['n/noprice:batch', 'o/onlybatch:batch', 'b/second'],
+          model: 'a/priced',
+          fallbacks: [batch, 'b/second'],
         }),
-      ).resolves.toEqual({
-        model: 'y/glm:batch',
-        fallbacks: ['n/noprice:batch', 'o/onlybatch:batch', 'b/second'],
-      });
+      ).resolves.toEqual({ model: 'a/priced', fallbacks: [batch, 'b/second'] });
     });
 
     it('a stage of glm:batch and a fallback keeps glm:batch first', async () => {

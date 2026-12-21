@@ -328,16 +328,18 @@ export class AnalysisWriteService {
       );
     }
     this.llm.assertEnabled();
-    const usd = await this.regenUsd(row, data, item, remark);
+    const { usd, models } = await this.regenUsd(row, data, item, remark);
     if (await this.budget.ceilingReached()) {
       throw llmTaskConflict('LLM_CEILING_REACHED', 'LLM spending ceiling is reached');
     }
+    // Синхронная модель проверки - не из настроек этапа: без неё в снимке у вызова нет цены (`T252`).
     const opData = await this.llm.operationData({
       kind: 'draft',
       bookVersionId: row.bookVersionId,
       limitUsd: usd.mul(DRAFT_LIMIT_FACTOR),
       createdById,
       contentKind: KIND,
+      models,
     });
     const saved = await this.fields.mutate(row, analysisReadyGate, async (current, tx) => {
       const fresh = current.items[index];
@@ -519,7 +521,7 @@ export class AnalysisWriteService {
     data: AnalysisWriteData,
     item: AnalysisItem,
     remark: string | null,
-  ): Promise<Prisma.Decimal> {
+  ): Promise<{ usd: Prisma.Decimal; models: string[] }> {
     const dossier = row.dossierId
       ? await this.prisma.bookDossier.findUnique({ where: { id: row.dossierId } })
       : null;
@@ -531,7 +533,7 @@ export class AnalysisWriteService {
       current: regenBase(item, context.stored),
       remark,
     });
-    return stepUsd(author, review, input, 0);
+    return { usd: stepUsd(author, review.estimator, input, 0), models: review.models };
   }
 
   /**

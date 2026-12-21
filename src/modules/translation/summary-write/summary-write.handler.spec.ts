@@ -3,6 +3,7 @@ import type { PrismaService } from '../../../prisma/prisma.service';
 import type { LlmTaskContext } from '../../llm-worker/llm-task.types';
 import type { DraftGate, SummaryWriteFields } from './summary-write.fields';
 import { SummaryWriteHandler } from './summary-write.handler';
+import * as qualityLoop from '../draft-quality/quality-loop';
 import * as parts from './summary-write.parts';
 
 afterEach(() => jest.restoreAllMocks());
@@ -45,4 +46,59 @@ it('a step settles all waiting texts of the run by one call', async () => {
   expect(gate.allows(row as never, {} as never)).toBe(true);
   expect(gate.allows({ ...row, operationId: 'op2' } as never, {} as never)).toBe(false);
   expect(fields.settle).not.toHaveBeenCalled();
+});
+
+/**
+ * Перегенерацию ждёт редактор (`T252`, как у анализа `T247`): проверка - синхронной цепочкой
+ * снимка (`stepReviewModels`), автор - моделями снимка; часть хода - проверка моделями снимка.
+ */
+it.each([
+  ['a regeneration', true, { model: 'openai/luna', fallbacks: ['openai/luna:batch'] }],
+  ['a step of the run', false, { model: 'openai/luna:batch', fallbacks: [] }],
+])('%s: the review models of a part', async (_name, regen, review) => {
+  const spec = jest.spyOn(parts, 'loopSpec').mockReturnValue({} as never);
+  const stop = new Error('stop at the loop');
+  jest.spyOn(qualityLoop, 'runQualityLoop').mockRejectedValue(stop);
+  const snapshot = {
+    stages: [
+      { stage: 'summary_review', model: 'openai/luna:batch', fallbacks: [] },
+      { stage: 'summary_full_write', model: 'qwen/author:batch', fallbacks: [] },
+    ],
+  };
+  const llm = {
+    stageFit: jest.fn().mockResolvedValue({ fits: true }),
+    interactiveStageModels: jest
+      .fn()
+      .mockResolvedValue({ model: 'openai/luna', fallbacks: ['openai/luna:batch'] }),
+  };
+  const handler = new SummaryWriteHandler(
+    {
+      llmOperation: { findUnique: jest.fn().mockResolvedValue({ settingsSnapshot: snapshot }) },
+    } as unknown as PrismaService,
+    llm as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    { read: jest.fn().mockResolvedValue({ items: [] }) } as unknown as SummaryWriteFields,
+  );
+  const loop = (handler as unknown as { loop: (...a: unknown[]) => Promise<unknown> }).loop.bind(
+    handler,
+  );
+  const part = { target: 'full', number: null, author: () => ({ messages: [] }) };
+  const gate = { allows: () => true, regen };
+  const slot = { read: () => null, write: (d: unknown) => d };
+  await expect(loop({ id: 'd1' }, gate, slot, part, 'op1', {})).rejects.toBe(stop);
+  expect(spec).toHaveBeenCalledTimes(1);
+  expect(spec).toHaveBeenCalledWith(part, {
+    author: { model: 'qwen/author:batch', fallbacks: [] },
+    review,
+  });
+  expect(llm.interactiveStageModels).toHaveBeenCalledTimes(regen ? 1 : 0);
+  if (regen) {
+    // Цепочка проверки Summary из снимка операции, а не чужого этапа и не живая настройка.
+    expect(llm.interactiveStageModels).toHaveBeenCalledWith('summary_review', {
+      model: 'openai/luna:batch',
+      fallbacks: [],
+    });
+  }
 });

@@ -28,10 +28,11 @@ import {
   runTaskPayload,
 } from '../draft-quality/run-regen';
 import { indexChapters } from '../draft-quality/quote-check';
+import { stepReviewModels } from '../draft-quality/regen-review';
 import { DraftRemark } from '../draft-quality/text-checks';
 import { failRun, finishRun, RunGone, stepGone } from '../draft-quality/run-steps';
 import { pauseOnFailure } from '../pause-by-failure';
-import { runStageModels } from '../run/run-models';
+import { runStageModels, StageModels } from '../run/run-models';
 import { blockOfPath, stepDroppedQuotes } from './analysis-checks';
 import {
   ANALYSIS_REVIEW_STAGE,
@@ -432,8 +433,10 @@ export class AnalysisWriteHandler {
     context: StepContext,
     quotes: ReturnType<typeof indexChapters>,
     regen: StepRegen | null,
+    review: StageModels,
   ): Promise<{ input: StepInput; source: StepSource } | null> {
-    return fitStepInput(step, context, quotes, (input) => stepInputFits(this.llm, input), regen);
+    const fits = (input: StepInput) => stepInputFits(this.llm, input, review);
+    return fitStepInput(step, context, quotes, fits, regen);
   }
 
   /** Шаг: цикл качества и итог; `null` - ход больше не принимает шаг этой операции. */
@@ -449,8 +452,6 @@ export class AnalysisWriteHandler {
     const quotes = indexChapters(
       new Map(context.chapters.map((c) => [c.number, htmlToParagraphs(c.content)])),
     );
-    const fit = await this.fittingInput(step, context, quotes, regen?.spec ?? null);
-    if (fit === null) return failedRecord(step, DRAFT_TOO_LONG, null);
     // Вызовы и снимок моделей - операции задачи: у перегенерации она своя, не операция хода.
     const owner = gate.operationId ?? row.operationId;
     const op = await this.prisma.llmOperation.findUnique({
@@ -458,6 +459,15 @@ export class AnalysisWriteHandler {
       select: { settingsSnapshot: true },
     });
     const snapshot = op?.settingsSnapshot ?? null;
+    // Перегенерацию одного блока ждёт редактор: проверка идёт сначала той же моделью синхронно; при
+    // её отказе (нет провайдера, 429, 5xx и таймаут после повторов) - батчем той же модели, и тогда
+    // ждёт часами, как до `T247` (`T247 | code-review-круг-1`, `-круг-3`). Ответ автора оборван
+    // лимитом - клиент `X:batch` пропускает (`batch_after_truncation`) и идёт к запасной этапа, а у неё
+    // может не быть вердикта (`LEGACY-480`). Автор перегенерации и ход целиком - на моделях снимка
+    // (`T247 | code-review-круг-2`). Вход меряется той же цепочкой проверки, что её позовёт (`T252`).
+    const review = await stepReviewModels(this.llm, ANALYSIS_REVIEW_STAGE, snapshot, !!regen);
+    const fit = await this.fittingInput(step, context, quotes, regen?.spec ?? null, review.measure);
+    if (fit === null) return failedRecord(step, DRAFT_TOO_LONG, null);
     // Перегенерация держит оплаченный текст в своём блоке, ход - в данных хода.
     const key = regen ? `regen:${regen.index}` : stepKey(step);
     const keep = async (resume: PendingStep['resume']) => {
@@ -469,20 +479,12 @@ export class AnalysisWriteHandler {
       });
       if (saved === null) throw new RunGone();
     };
-    // Перегенерацию одного блока ждёт редактор: проверка идёт сначала той же моделью синхронно; при
-    // её отказе (нет провайдера, 429, 5xx и таймаут после повторов) - батчем той же модели, и тогда
-    // ждёт часами, как до `T247` (`T247 | code-review-круг-1`, `-круг-3`). Автор перегенерации и ход
-    // целиком - на моделях снимка (`T247 | code-review-круг-2`).
-    const snapshotReview = runStageModels(snapshot, null, ANALYSIS_REVIEW_STAGE);
-    const review = regen
-      ? await this.llm.interactiveStageModels(ANALYSIS_REVIEW_STAGE, snapshotReview)
-      : snapshotReview;
     let result: QualityLoopResult<StepDraft>;
     try {
       result = await runQualityLoop(this.llm, owner, ctx, {
         ...stepLoopSpec(fit.input, {
           author: runStageModels(snapshot, null, STEP_STAGES[step]),
-          review,
+          review: review.call,
         }),
         onAuthored: (a) => keep({ draft: a.draft, attempt: a.attempt, authorModel: a.authorModel }),
         onBeforeRedo: (first) =>
