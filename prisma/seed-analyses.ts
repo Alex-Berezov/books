@@ -23,7 +23,9 @@ import {
  * - `no-core` - анализ без ядра: на `en` одна тема из двух, на `ru` нет главной мысли;
  *   у обеих версий есть пересказ, чтобы проверить отсутствие кнопки и на странице пересказа;
  * - `two-langs` - версии `en`, `es`, `fr`, анализ только на `en` и `fr`;
- * - `no-chapters` - версия без глав, а в анализе ссылки на главы.
+ * - `no-chapters` - версия без глав, а в анализе ссылки на главы;
+ * - `dense-map` - только `en`, ядро и двенадцать героев (4 главных + 8 второстепенных) с длинными
+ *   именами и 28 линиями: плотная карта отношений (`T255`, замер наездов в `books-front/e2e`).
  *
  * `hasCore` записан литералом: функция ядра живёт в `src/`, а `src/` в образе сиду недоступен.
  * Сверку литерала с `computeAnalysisCore` и формы с DTO (`PUT ?dryRun=true`) держит
@@ -72,6 +74,7 @@ export const ANALYSIS_ACCEPTANCE = {
   noCore: 'analysis-acceptance-no-core',
   twoLangs: 'analysis-acceptance-two-langs',
   noChapters: 'analysis-acceptance-no-chapters',
+  denseMap: 'analysis-acceptance-dense-map',
 } as const;
 
 /** Страна, где читалка `en` полной книги закрыта гео-правилом (анализ открыт, D7). */
@@ -336,6 +339,43 @@ function full(words: Words): Blocks {
   };
 }
 
+/**
+ * Плотная карта: двенадцать героев - предел узлов карты (`RELATION_MAP_MAX_NODES`
+ * в `books-front/lib/book-analysis/relation-map.ts`), длинные имена. Каждый связан со следующими
+ * двумя по кругу, главные - ещё и с третьим: 24 + 4 = 28 линий, верхняя колонка таблицы плотности
+ * `features/F03-book-analysis/product.md` §10 (состав 4 + 8). Встречных связей нет: каждая пара -
+ * одна связь, число линий карты равно числу связей. Число 28 ждёт `books-front/e2e/book-analysis.spec.ts`
+ * (тест плотной карты): меняешь связи - меняй и там.
+ */
+const DENSE_HEROES = [
+  'Anna Keeper of the Lamp',
+  'Boris Walker of the Road',
+  'Vera Lamp the Younger',
+  'Gleb Bridge Builder',
+  'Dmitry Post Rider',
+  'Elena Silent Harbour',
+  'Fyodor Long Shadow',
+  'Galina Cold Window',
+  'Ilya Northern Gate',
+  'Julia Salt Meadow',
+  'Kirill Iron Ferry',
+  'Larisa Quiet Orchard',
+];
+
+function denseCharacters(words: Words): unknown[] {
+  const keys = DENSE_HEROES.map((_, i) => `hero${i + 1}`);
+  return DENSE_HEROES.map((name, i) => ({
+    key: keys[i],
+    name,
+    role: i < 4 ? 'main' : 'secondary',
+    description: text(words, name),
+    relations: (i < 4 ? [1, 2, 3] : [1, 2]).map((step) => ({
+      to: keys[(i + step) % keys.length],
+      label: words.label[step % words.label.length],
+    })),
+  }));
+}
+
 interface AcceptanceVersion {
   language: Language;
   /** Номера глав версии; пусто - версия без глав. */
@@ -416,6 +456,16 @@ export function analysisAcceptanceBooks(): AcceptanceBook[] {
       slug: ANALYSIS_ACCEPTANCE.noChapters,
       versions: [
         { language: Language.en, chapters: [], analysis: { blocks: full(en), hasCore: true } },
+      ],
+    },
+    {
+      slug: ANALYSIS_ACCEPTANCE.denseMap,
+      versions: [
+        {
+          language: Language.en,
+          chapters: [1, 2, 3],
+          analysis: { blocks: { ...core(en), characters: denseCharacters(en) }, hasCore: true },
+        },
       ],
     },
   ];
