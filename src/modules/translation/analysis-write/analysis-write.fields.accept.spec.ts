@@ -981,6 +981,24 @@ describe('regeneration of a block: the gate and the decision (F07-1b)', () => {
       await h.fields.accept(ROW, 1);
       expect(h.db.stored.keyQuotes).toEqual([QUOTE, { text: 'Gone.' }]);
     });
+
+    // `T256`: итог перегенерации героев до решения (`waiting`) держит говорящего при любом отпечатке.
+    it('the characters wait as a regeneration result: the quotations first - 409', async () => {
+      const stored = { ...EMPTY_BOOK_ANALYSIS, characters: [ANNA] };
+      const data = runData(
+        [
+          item('characters', {
+            outcome: 'waiting',
+            hash: blockPrint([BORIS]),
+            value: [ANNA, BORIS],
+          }),
+          item('keyQuotes', { hash: blockPrint(null), value }),
+        ],
+        null,
+      );
+      const h = harness(data, stored, checkRefs);
+      expect((await h.codeOf(h.fields.accept(ROW, 1))).code).toBe('ANALYSIS_WRITE_REFUSED');
+    });
   });
 
   it('a published version: «Accept» of the quotations writes what the editor saw, the speaker included', async () => {

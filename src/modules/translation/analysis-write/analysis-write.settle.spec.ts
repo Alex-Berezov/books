@@ -443,6 +443,34 @@ describe('AnalysisWriteFields.settleStep', () => {
   });
 });
 
+// Принудительный план (все предложения) после отказа: блок, который настоящий план записал бы,
+// несёт ошибки отказа (К4).
+describe('forced settle after a refusal (К4)', () => {
+  it('a refusal, then the blocks change on every attempt: the block the real plan would write carries the errors of the refusal', async () => {
+    const STYLE = [{ device: 'd', explanation: 'e' }];
+    const h = harness(
+      withStep(startData(EMPTY_BOOK_ANALYSIS), record(2, { keyQuotes: [QUOTE], style: STYLE })),
+      EMPTY_BOOK_ANALYSIS,
+      (db, call) => {
+        if (call === 1) throw new BadRequestException(['keyQuotes.0.speakerKey: unknown']);
+        db.stored = { ...db.stored, style: [{ device: `${call}`, explanation: 'e' }] };
+      },
+    );
+    h.tx.bookAnalysis.findUnique.mockImplementation(() =>
+      Promise.resolve({ ...EMPTY_BOOK_ANALYSIS }),
+    );
+    await expect(h.settle(2)).resolves.toBe('settled');
+    const run = h.run();
+    expect(outcomes(run)).toEqual([
+      ['keyQuotes', 'proposed'],
+      ['style', 'proposed'],
+    ]);
+    expect(run.items[1].remarks.map((r) => [r.code, r.where])).toEqual([
+      ['IMPORT_INVALID', 'keyQuotes.0.speakerKey'],
+    ]);
+  });
+});
+
 describe('IMPORT_INVALID on facts (А2)', () => {
   const FACTS = {
     settingPlace: 'Town',

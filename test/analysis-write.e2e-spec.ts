@@ -242,6 +242,8 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
   });
   let sourceServer: Server;
   let sourcePort = 0;
+  /** Заголовки `Host` всех запросов, принятых сервером страниц: тест «запроса нет» считает их. */
+  const sourceHosts: string[] = [];
 
   let app: INestApplication;
   let prisma: PrismaService;
@@ -425,6 +427,7 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
     // Фетчер источников ходит по `https.request`, а не через `fetch`: страницы отдаёт локальный
     // HTTPS-сервер, резолвер тестовой сборки сводит любое имя на него (`tech.md` §8).
     sourceServer = createServer({ key: TEST_TLS_KEY, cert: TEST_TLS_CERT }, (req, res) => {
+      sourceHosts.push(req.headers.host ?? '');
       const host = (req.headers.host ?? '').split(':')[0];
       if (host === 'missing.test') {
         res.writeHead(404, { 'Content-Type': 'text/html' }).end('<p>Not found</p>');
@@ -774,15 +777,21 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
 
   it('a source with an address the fetcher refuses (an IP literal): no request is made, the block is not written', async () => {
     const versionId = await sourceWithDossier();
+    // Порт - тот, что фетчер пропускает (`allowPort`): отбить адрес может только запрет
+    // IP-литерала (`isIP` в `source-fetch-url.ts`). Резолвер для литерала не зовётся, поэтому
+    // без запрета запрос дошёл бы до сервера страниц теста и попал бы в `sourceHosts`.
+    const literal = `127.0.0.1:${sourcePort}`;
     answer = (name) =>
       name === 'analysis_external_write'
         ? {
             ...external(),
-            sources: [{ title: 'Local', url: 'https://127.0.0.1/admin' }],
+            sources: [{ title: 'Local', url: `https://${literal}/admin` }],
           }
         : defaultAnswer(name);
+    sourceHosts.length = 0;
     await start(versionId).expect(202);
     await drain();
+    expect(sourceHosts.filter((host) => host === literal)).toEqual([]);
     const analysis = await analysisOf(versionId);
     expect(analysis?.context ?? null).toBeNull();
     expect(analysis?.sources ?? null).toBeNull();
@@ -1703,7 +1712,7 @@ describe('Analysis run «Write Analysis» (e2e)', () => {
       (q) => q.speakerKey,
     );
 
-  // Решение арбитра `T251 | qa-круг-1`: говорящих цитат хода снимает сама запись новых героев.
+  // Решение арбитра `T251`: говорящих цитат хода снимает сама запись новых героев.
   it('Regenerate drops a character the quotations of the run point at: «Accept» writes the characters and removes the speaker, the quotation stays', async () => {
     const versionId = await sourceWithDossier();
     await start(versionId).expect(202);

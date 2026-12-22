@@ -829,7 +829,20 @@ export function withRegenTaken(
   };
 }
 
-/** Правки кода шага `step` (`steps[].dropped`): новые заменяют прежние с тем же кодом и путём. */
+/**
+ * Путь говорящего цитаты - номер в том блоке цитат, с которым сверялись: снятие говорящего записью
+ * героев и перегенерация цитат нумеруют разные блоки, и замена по коду и пути затёрла бы причину о
+ * другой цитате под тем же номером (`T256`). Такие причины добавляются.
+ */
+const SPEAKER_PATH = /^keyQuotes\.\d+\.speakerKey$/;
+
+/** Путь говорящего цитаты `index` - тот, что пишет проверка ссылок (`book-analysis-refs.ts`). */
+export const speakerPath = (index: number): string => `keyQuotes.${index}.speakerKey`;
+
+/**
+ * Правки кода шага `step` (`steps[].dropped`): новые заменяют прежние с тем же кодом и путём;
+ * причины о говорящем (`SPEAKER_PATH`) добавляются, совпавшая целиком не повторяется.
+ */
 export function withStepFixes(
   steps: AnalysisWriteData['steps'],
   step: AnalysisStepNumber,
@@ -837,10 +850,18 @@ export function withStepFixes(
 ): AnalysisWriteData['steps'] {
   if (fixes.length === 0) return steps;
   const key = (fix: StepFix) => `${fix.code}\u0000${fix.path}`;
-  const fresh = new Set(fixes.map(key));
+  const full = (fix: StepFix) => `${key(fix)}\u0000${fix.note}`;
+  const fresh = new Set(fixes.filter((fix) => !SPEAKER_PATH.test(fix.path)).map(key));
+  const added = new Set(fixes.map(full));
   return steps.map((s) =>
     s.step === step
-      ? { ...s, dropped: [...s.dropped.filter((f) => !fresh.has(key(f))), ...fixes] }
+      ? {
+          ...s,
+          dropped: [
+            ...s.dropped.filter((f) => !fresh.has(key(f)) && !added.has(full(f))),
+            ...fixes,
+          ],
+        }
       : s,
   );
 }

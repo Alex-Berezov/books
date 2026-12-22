@@ -1,3 +1,4 @@
+import { checkAnalysisRefs } from '../../book-analysis/book-analysis-refs';
 import { EMPTY_BOOK_ANALYSIS, StoredBookAnalysis } from '../../book-analysis/book-analysis-data';
 import {
   ANALYSIS_TARGETS,
@@ -245,6 +246,57 @@ describe('planStep', () => {
     const { plan } = settle(data, 3, current);
     expect(plan.dto?.themes).toBeUndefined();
     expect(plan.dto?.characters).toEqual([{ ...ANNA, themeKeys: ['old'] }]);
+  });
+
+  // Решение арбитра `T256 | (а)-(в)`, Q1 B: связи шага 3 читаются на темы ответа и сохранённые;
+  // записанные темы заменяют блок, и связь на прежнюю тему отрезается записью, а не теряет блок.
+  it('themes are written: the link to a saved theme the answer dropped is cut by the write, the rest is written', () => {
+    const stored = { ...EMPTY_BOOK_ANALYSIS, themes: [{ key: 'old', title: 'Old' }] };
+    let data = withStep(startData(stored), record(1, { characters: [ANNA] }));
+    data = { ...data, owns: { ...data.owns, themes: true } };
+    let current: StoredBookAnalysis = stored;
+    ({ data, saved: current } = settle(data, 1, current));
+    const themes = [{ key: 'loss', title: 'Loss', interpretation: 'i' }];
+    data = withStep(data, {
+      ...record(3, { themes }),
+      draft: {
+        blocks: { themes },
+        themeLinks: { characters: { anna: ['loss', 'old'] }, keyQuotes: {} },
+        droppedQuotes: [],
+        fixes: [],
+      },
+    });
+    const { plan, saved } = settle(data, 3, current);
+    expect(plan.dto?.themes).toEqual(themes);
+    expect(plan.dto?.characters).toEqual([{ ...ANNA, themeKeys: ['loss'] }]);
+    expect(checkAnalysisRefs(saved)).toEqual([]);
+  });
+
+  // `/qa T256` круг 1: проверка героев шага хода (`T256` г) не касается предложения связей - его
+  // ключи указывают на темы, записанные этим же шагом, а не на сохранённые.
+  it("themes are written, the characters are the editor's: the links proposal has no false IMPORT_INVALID", () => {
+    const stored = {
+      ...EMPTY_BOOK_ANALYSIS,
+      characters: [ANNA],
+      themes: [{ key: 'old', title: 'Old' }],
+    };
+    let data = startData(stored);
+    data = { ...data, owns: { ...data.owns, themes: true } };
+    const themes = [{ key: 'loss', title: 'Loss', interpretation: 'i' }];
+    data = withStep(data, {
+      ...record(3, { themes }),
+      draft: {
+        blocks: { themes },
+        themeLinks: { characters: { anna: ['loss'] }, keyQuotes: {} },
+        droppedQuotes: [],
+        fixes: [],
+      },
+    });
+    const { plan, data: after } = settle(data, 3, stored);
+    expect(plan.dto?.themes).toEqual(themes);
+    const links = after.items.filter((i) => i.target === 'characters' && i.links);
+    expect(links.map((i) => i.outcome)).toEqual(['proposed']);
+    expect(links[0].remarks).toEqual([]);
   });
 });
 

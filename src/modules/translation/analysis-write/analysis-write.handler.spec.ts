@@ -653,6 +653,28 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
     },
   );
 
+  // `T256` (ж), решение арбитра `T256 | qa-круг-2` Q2 B: причины о говорящем перегенерации цитат
+  // добавляются к причинам шага - отказ перегенерации прежнюю не снимает, полный повтор не копится.
+  it('Regenerate of the quotations adds its speaker reasons: the old one stays, the same one is not repeated (T256)', async () => {
+    const quotes = item({ target: 'keyQuotes', step: 2, regen });
+    const old = { code: 'IMPORT_INVALID' as const, path: 'keyQuotes.1.speakerKey', note: 'old' };
+    const fresh = { code: 'IMPORT_INVALID' as const, path: 'keyQuotes.1.speakerKey', note: 'new' };
+    const before = () =>
+      dataOf({ items: [quotes], steps: [{ ...stepRow(2), dropped: [old, fresh] }] });
+    const s = regenSetup([quotes]);
+    s.fields.read.mockResolvedValue(before());
+    s.produce.mockResolvedValue(
+      record({
+        step: { ...stepRow(2), dropped: [fresh] },
+        draft: { blocks: {}, themeLinks: null, droppedQuotes: [], fixes: [] },
+      }),
+    );
+    s.fields.mutate.mockImplementation(savedBy(before));
+    await s.handler.handler.run(regenTask, ctx);
+    const kept = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+    expect(kept.data.steps[0].dropped).toEqual([old, fresh]);
+  });
+
   it('the run is gone while paying (the saving of the text found no mark): the operation is closed, no decision', async () => {
     const s = regenSetup([item({ regen })]);
     s.produce.mockResolvedValue(null);

@@ -1,3 +1,4 @@
+import { checkAnalysisRefs } from '../../book-analysis/book-analysis-refs';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import { stableJson } from '../../../shared/json/stable-json';
 import {
@@ -18,6 +19,8 @@ import {
   sourceKey,
   withSources,
   withRegenDropped,
+  speakerPath,
+  withStepFixes,
 } from './analysis-write.data';
 
 /**
@@ -372,6 +375,59 @@ describe('the reasons of a regeneration in the run (F07-2b, decision F07 | F07-2
     expect(twice.steps[0].dropped).toHaveLength(once.steps[0].dropped.length);
     expect(twice.steps[0].dropped).toEqual(expect.arrayContaining(once.steps[0].dropped));
     expect(twice.droppedSources).toEqual(dropped);
+  });
+});
+
+// `T256` (ж): путь говорящего - номер в том блоке цитат, с которым сверялись; вторая замена героев
+// говорит о другой цитате под тем же номером и не затирает причину первой.
+describe('withStepFixes: the reasons about a speaker are added, not replaced (T256)', () => {
+  const step1 = {
+    step: 1 as const,
+    verdict: 'ok' as const,
+    remarks: [],
+    attempt: 1 as const,
+    outcome: 'done' as const,
+    failedReason: null,
+    authorModel: 'm',
+    review: null,
+    source: 'text' as const,
+    dropped: [
+      { code: 'IMPORT_INVALID' as const, path: 'keyQuotes.2.speakerKey', note: '"boris" is gone' },
+      { code: 'LIMIT_OUT' as const, path: 'characters', note: 'old' },
+    ],
+  };
+  const steps = [step1];
+
+  it('a reason about another quotation under the same number stays; other reasons are replaced by code and path', () => {
+    const next = withStepFixes(steps, 1, [
+      { code: 'IMPORT_INVALID', path: 'keyQuotes.2.speakerKey', note: '"anna" is gone' },
+      { code: 'LIMIT_OUT', path: 'characters', note: 'new' },
+    ]);
+    expect(next[0].dropped).toEqual([
+      { code: 'IMPORT_INVALID', path: 'keyQuotes.2.speakerKey', note: '"boris" is gone' },
+      { code: 'IMPORT_INVALID', path: 'keyQuotes.2.speakerKey', note: '"anna" is gone' },
+      { code: 'LIMIT_OUT', path: 'characters', note: 'new' },
+    ]);
+  });
+
+  it('the speaker path is the one the refs check writes', () => {
+    const errors = checkAnalysisRefs({
+      ...EMPTY_BOOK_ANALYSIS,
+      keyQuotes: [
+        { text: 'a', chapter: 1 },
+        { text: 'b', chapter: 1, speakerKey: 'ghost' },
+      ],
+    });
+    expect(errors.map((e) => e.path)).toEqual([speakerPath(1)]);
+    const next = withStepFixes(steps, 1, [
+      { ...step1.dropped[0], path: speakerPath(2), note: 'x' },
+    ]);
+    expect(next[0].dropped).toHaveLength(3);
+  });
+
+  it('the same reason again is not repeated', () => {
+    const next = withStepFixes(steps, 1, [step1.dropped[0]]);
+    expect(next[0].dropped).toEqual([step1.dropped[1], step1.dropped[0]]);
   });
 });
 

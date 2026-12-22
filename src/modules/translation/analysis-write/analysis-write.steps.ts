@@ -389,6 +389,8 @@ function readLinks(
   fixes: StepFix[],
 ): ThemeLinks {
   const links = rec(rec(value).themeLinks);
+  // Темы ответа и сохранённые: темы шага могут уйти в предложение, тогда связи применятся к
+  // сохранённым; лишние отрежет запись по фактическому блоку тем (`T256 | (а)-(в)` Q1 B).
   const themeKeys = new Set([...themes.map((th) => th.key), ...targets.storedThemeKeys]);
   const pick = (
     raw: unknown,
@@ -739,7 +741,13 @@ function mergedWithCast(context: StepContext, cast: Cast): StepBlocks {
   };
 }
 
-/** Ключевые цитаты хода и сохранённые с отпечатком - вход шага 3. */
+/**
+ * Ключевые цитаты хода и сохранённые с отпечатком - вход шага 3. Объединение, а не блок хода: цитаты
+ * хода могли уйти в предложение, и судьба их не решена. Связь хранится по отпечатку и при записи
+ * применяется только к цитатам, которые в анализе есть; лишняя отрезается (`plan.cut`) без потери
+ * записанного - то же правило, что у героев (`promptCast`; решения арбитра `T251 | qa-круг-1` Q1 B,
+ * `T256 | (а)-(в)` Q1 B).
+ */
 function quotesOf(context: StepContext): Array<{ id: string; text: string }> {
   const all = [...(context.merged.keyQuotes ?? []), ...(context.stored.keyQuotes ?? [])];
   const seen = new Set<string>();

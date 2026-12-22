@@ -116,27 +116,31 @@ function knownChapters(
 const SHARED_KEY_PATH = /^characters\.\d+\.key$/;
 
 /**
- * Герои без повторов ключа: остаётся первый (`IMPORT_INVALID` правкой кода, `T251`). Повтор того же
- * героя - путь элемента; другой человек под тем же ключом - путь ключа (`SHARED_KEY_PATH`). Ключа
- * или имени в ответе может не быть (`readCast` убирает пустые поля): героев без ключа судит импорт.
+ * Элементы блока без повторов ключа: остаётся первый (`IMPORT_INVALID` правкой кода; герои - `T251`,
+ * темы - `T256`): импорт отбил бы повтором весь блок (`duplicate key`). Повтор того же элемента -
+ * путь элемента; другой элемент под тем же ключом (имя `label` не совпало) - путь ключа (у героев
+ * его ловит `SHARED_KEY_PATH`). Ключа или имени в ответе может не быть (читатели шагов убирают
+ * пустые поля): элементы без ключа судит импорт.
  */
-function uniqueCharacters<T extends { key?: string; name?: string }>(
-  characters: readonly T[],
+function uniqueByKey<T extends { key?: string }>(
+  items: readonly T[],
+  block: 'characters' | 'themes',
+  label: (item: T) => string | undefined,
   fixes: StepFix[],
 ): T[] {
   const first = new Map<string, T>();
-  return characters.filter((c, i) => {
-    if (!c.key) return true;
-    const kept = first.get(c.key);
+  return items.filter((item, i) => {
+    if (!item.key) return true;
+    const kept = first.get(item.key);
     if (!kept) {
-      first.set(c.key, c);
+      first.set(item.key, item);
       return true;
     }
-    const isRepeat = foldTitle(kept.name ?? '') === foldTitle(c.name ?? '');
+    const [keptName, name] = [label(kept) ?? '', label(item) ?? ''];
     fixes.push({
       code: 'IMPORT_INVALID',
-      path: isRepeat ? `characters.${i}` : `characters.${i}.key`,
-      note: `duplicate key "${c.key}": "${kept.name ?? ''}" is kept, "${c.name ?? ''}" is dropped`,
+      path: foldTitle(keptName) === foldTitle(name) ? `${block}.${i}` : `${block}.${i}.key`,
+      note: `duplicate key "${item.key}": "${keptName}" is kept, "${name}" is dropped`,
     });
     return false;
   });
@@ -211,7 +215,7 @@ export function fixDraft(
     // Сначала предел героев, потом ссылки на них, потом предел связей (решение арбитра
     // `T246 | qa-круг-4`): связь на отрезанного героя выброшена, хорошие связи не режет предел.
     // Повтор ключа снимается до предела: импорт отбил бы им весь блок (`duplicate key`, `T251`).
-    const unique = uniqueCharacters(blocks.characters, fixes);
+    const unique = uniqueByKey(blocks.characters, 'characters', (c) => c.name, fixes);
     const kept = limited(unique, LIMITS.characters, 'characters', fixes);
     const keys = new Set(kept.map((c) => c.key));
     const cut = new Set(unique.slice(LIMITS.characters).map((c) => c.key));
@@ -270,8 +274,10 @@ export function fixDraft(
       return quote ? [{ i, quote: { ...q, ...quote } }] : [];
     });
     // Говорящий сверяется после предела цитат: правка не говорит о цитате, которую срежет предел.
+    // Путь говорящего - по месту цитаты в блоке, который запишется (`T256`): выброшенная выше
+    // цитата сдвигает номера, и сырой номер указал бы на соседнюю.
     const kept = limited(verified, LIMITS.keyQuotes, 'keyQuotes', fixes);
-    out.keyQuotes = kept.map(({ i, quote }) => withKnownSpeaker(quote, i, speakers, fixes));
+    out.keyQuotes = kept.map(({ quote }, k) => withKnownSpeaker(quote, k, speakers, fixes));
   }
 
   if (blocks.style) {
@@ -288,7 +294,9 @@ export function fixDraft(
   }
 
   if (blocks.themes) {
-    const themes = blocks.themes.map((theme) => {
+    // Повтор ключа темы снимается до правок и предела, как у героев (`T256`).
+    const unique = uniqueByKey(blocks.themes, 'themes', (theme) => theme.title, fixes);
+    const themes = unique.map((theme) => {
       const next = { ...theme };
       const known = knownChapters(theme.chapters, chapters, `themes.${theme.key}.chapters`, fixes);
       if (known)

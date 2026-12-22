@@ -273,6 +273,34 @@ describe('fixDraft: references to characters (T246)', () => {
     expect(paths(fixes)).toEqual([]);
   });
 
+  it('the speaker path is the place of the quotation in the written block, not in the raw answer (T256)', () => {
+    const gone = { text: 'Not a line of this book at all', chapter: 1, speakerKey: 'henry' };
+    const { blocks, droppedQuotes, fixes } = fixDraft(
+      { keyQuotes: [gone, q('henry'), q('nobody')] },
+      ch,
+      cast,
+    );
+    expect(droppedQuotes.map((d) => d.path)).toEqual(['keyQuotes.0']);
+    expect(blocks.keyQuotes).toEqual([q('henry'), q()]);
+    expect(paths(fixes)).toEqual(['keyQuotes.1.speakerKey']);
+  });
+
+  it('a repeated theme key: the first theme is kept, the block passes the import (T256)', () => {
+    const themes = [
+      { key: 'loss', title: 'Loss' },
+      { key: 'art', title: 'Art' },
+      { key: 'loss', title: ' loss ' },
+      { key: 'art', title: 'Beauty' },
+    ];
+    const { blocks, fixes } = fixDraft({ themes }, ch, []);
+    expect(blocks.themes).toEqual(themes.slice(0, 2));
+    expect(fixes.map((f) => [f.code, f.path])).toEqual([
+      ['IMPORT_INVALID', 'themes.2'],
+      ['IMPORT_INVALID', 'themes.3.key'],
+    ]);
+    expect(importRemarks('en', EMPTY_BOOK_ANALYSIS, {}, blocks)).toEqual([]);
+  });
+
   it('no cast at all (step 1 wrote no characters): every speaker is dropped, no quotation is lost', () => {
     const { blocks, fixes } = fixDraft({ keyQuotes: [q('henry')] }, ch, []);
     expect(blocks.keyQuotes).toEqual([{ text: 'Line', chapter: 1 }]);
