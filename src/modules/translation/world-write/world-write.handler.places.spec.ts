@@ -452,7 +452,12 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     mentions: { chapters: [1, 2], perChapter: {} },
   };
   const data = { ...emptyWorldData(), candidates: [anna], pairs: [], places: [garret] };
-  const run = async (step: number, rows: unknown[], regen: unknown = null) => {
+  const run = async (
+    step: number,
+    rows: unknown[],
+    regen: unknown = null,
+    snapshot: unknown = null,
+  ) => {
     const llm = {
       stageFit: jest.fn().mockResolvedValue({ fits: true }),
       stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
@@ -462,7 +467,10 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
       getStageSetting: jest.fn().mockResolvedValue({}),
     };
     const findMany = jest.fn().mockResolvedValue(rows);
-    const handler = worldWriteHandler({ llm, prisma: { seoKeyword: { findMany } } });
+    const llmOperation = {
+      findUnique: jest.fn().mockResolvedValue(snapshot ? { settingsSnapshot: snapshot } : null),
+    };
+    const handler = worldWriteHandler({ llm, prisma: { seoKeyword: { findMany }, llmOperation } });
     const inner = handler as unknown as {
       loop: jest.Mock;
       produceStep: (...a: unknown[]) => Promise<unknown>;
@@ -481,9 +489,35 @@ describe('WorldWriteHandler: SEO keywords of the entity on the page step (F09-5)
     const input = inner.loop.mock.calls[0][2] as {
       author: (redo: null) => { messages: unknown };
     };
-    return { findMany, sent: JSON.stringify(input.author(null).messages) };
+    return { findMany, sent: JSON.stringify(input.author(null).messages), llm, loop: inner.loop };
   };
   const keyword = { id: 'k1', phrase: 'garret room meaning', volume: 10, tier: null };
+
+  // `T257` (в): страница героя и места через `produceStep` - перегенерация меряет вход синхронной
+  // цепочкой проверки, той же, что уходит в цикл; ход - живой настройкой (`{}`), а зовёт проверку
+  // моделями снимка (в снимке своя модель проверки - замер и вызов различимы).
+  it.each([
+    [1, true],
+    [1, false],
+    [3, true],
+    [3, false],
+  ])(
+    'step %i, regeneration %s: the review chain of the measure and of the loop',
+    async (step, re) => {
+      const regen = re ? { spec: { block: 'short', current: null, remark: null }, index: 0 } : null;
+      const own = { model: 'openai/snap:batch', fallbacks: [] };
+      const snapshot = { stages: [{ stage: 'world_review', ...own }] };
+      const { llm, loop } = await run(step, [], regen, snapshot);
+      const chain = re ? { model: 'openai/review', fallbacks: [] } : {};
+      const measured = (llm.stageInputCeiling.mock.calls as unknown[][]).map(([, m]) => m);
+      expect(measured.length).toBeGreaterThan(0);
+      expect(measured).toEqual(measured.map(() => chain));
+      expect(loop).toHaveBeenCalledTimes(1);
+      const models = (loop.mock.calls[0] as unknown[])[7] as { review: unknown };
+      expect(models.review).toEqual({ call: re ? chain : own, measure: chain });
+      if (re) expect(llm.interactiveStageModels).toHaveBeenCalledWith('world_review', own);
+    },
+  );
 
   it.each([
     [1, 'anna'],

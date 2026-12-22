@@ -16,10 +16,10 @@ import type {
   BookAnalysisThemeDto,
 } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import type { LlmService, StageCallEstimator } from '../../llm/llm.service';
-import { ANSWER_CHARS_PER_TOKEN, estimateInputTokens } from '../../llm/openrouter.client';
 import { FILLABLE_FACTS } from './analysis-import';
 import { chaptersText } from '../content-draft/content-draft.text';
 import { ShapedRequest } from '../dossier/dossier.prompts';
+import { reviewInputFits } from '../draft-quality/input-fits';
 import { QualityLoopSpec } from '../draft-quality/quality-loop';
 import { ChapterIndex, normalizeQuote } from '../draft-quality/quote-check';
 import { StageModels } from '../run/run-models';
@@ -659,15 +659,13 @@ export async function stepInputFits(
   /** Цепочка проверки, которую позовёт вызов (`stepReviewModels`, `T252`); без неё - живая настройка. */
   reviewModels: StageModels = {},
 ): Promise<boolean> {
-  const stage = STEP_STAGES[input.step];
-  if (!(await llm.stageFit(stage, input.author(null))).fits) return false;
-  const [{ maxInputChars }, author] = await Promise.all([
-    llm.stageInputCeiling(ANALYSIS_REVIEW_STAGE, reviewModels),
-    llm.getStageSetting(stage),
-  ]);
-  if (maxInputChars === null) return true;
-  const answer = author.maxTokens * ANSWER_CHARS_PER_TOKEN;
-  return estimateInputTokens(input.review(EMPTY_DRAFT)) + answer <= maxInputChars;
+  const fit = {
+    authorStage: STEP_STAGES[input.step],
+    reviewStage: ANALYSIS_REVIEW_STAGE,
+    author: input.author(null),
+    review: input.review(EMPTY_DRAFT),
+  };
+  return reviewInputFits(llm, fit, reviewModels);
 }
 
 /** Досье без глав (их краткое содержание - в книге шага, когда текст не влез). */

@@ -10,6 +10,7 @@ import { LlmTaskContext, LlmTaskHandler, LlmTaskStepResult } from '../../llm-wor
 import { chapterPages } from '../chapter-pages';
 import { DossierDemandService } from '../dossier/dossier-demand.service';
 import { runQualityLoop } from '../draft-quality/quality-loop';
+import { reviewInputFits } from '../draft-quality/input-fits';
 import { stepReviewModels } from '../draft-quality/regen-review';
 import {
   clearRegenMarkOf,
@@ -436,19 +437,33 @@ export class SummaryWriteHandler {
     ctx: LlmTaskContext,
   ): Promise<WriteItem | null> {
     const base = itemBase(part);
-    // Не влезает во вход - «не удалось» до вызова (решение арбитра `F06 | F06-2`, Р4).
-    if (!(await this.llm.stageFit(AUTHOR_STAGE[part.target], part.author(null))).fits) {
-      return { ...base, verdict: 'failed', outcome: 'none', failedReason: DRAFT_TOO_LONG };
-    }
     const op = await this.prisma.llmOperation.findUnique({
       where: { id: operationId },
       select: { settingsSnapshot: true },
     });
     const snapshot = op?.settingsSnapshot ?? null;
+    // Перегенерацию ждёт редактор: проверка - синхронной моделью перед батчем (`T252`, как у анализа).
+    const review = await stepReviewModels(this.llm, SUMMARY_REVIEW_STAGE, snapshot, gate.regen);
     const key = partKey(part.target, base.number);
     const current = await this.fields.read(row, gate);
     if (!current) return null;
     const pending = slot.read(current);
+    const resume =
+      pending && pending.key === key && pending.operationId === operationId
+        ? pending.resume
+        : undefined;
+    // Не влезает во вход автора или проверяющей - «не удалось» до вызова (решение арбитра
+    // `F06 | F06-2`, Р4; вход проверяющей - `T257`, как `stepInputFits` анализа). Оплаченный текст
+    // части уже сохранён (обрыв после вызова) - не меряется: смена настроек за паузу его не бросает.
+    const fit = {
+      authorStage: AUTHOR_STAGE[part.target],
+      reviewStage: SUMMARY_REVIEW_STAGE,
+      author: part.author(null),
+      review: part.review(''),
+    };
+    if (!resume && !(await reviewInputFits(this.llm, fit, review.measure))) {
+      return { ...base, verdict: 'failed', outcome: 'none', failedReason: DRAFT_TOO_LONG };
+    }
     // Строку отбросили или перегенерацию сняли посреди цикла: дальше ни одного платного вызова
     // (решение арбитра, круг 3) - цикл обрывается, шаг кончается.
     const keep = async (resume: PendingText['resume']) => {
@@ -459,14 +474,7 @@ export class SummaryWriteHandler {
     };
     let result: Awaited<ReturnType<typeof runQualityLoop<string>>>;
     try {
-      // Перегенерацию ждёт редактор: проверка - синхронной моделью перед батчем (`T252`, как у анализа).
-      const { call: review } = await stepReviewModels(
-        this.llm,
-        SUMMARY_REVIEW_STAGE,
-        snapshot,
-        gate.regen,
-      );
-      result = await this.runLoop(operationId, ctx, part, snapshot, review, keep, pending, key);
+      result = await this.runLoop(operationId, ctx, part, snapshot, review.call, keep, resume);
     } catch (error) {
       if (error instanceof RunGone) return null;
       throw error;
@@ -484,8 +492,7 @@ export class SummaryWriteHandler {
     snapshot: Prisma.JsonValue | null,
     review: StageModels,
     keep: (resume: PendingText['resume']) => Promise<void>,
-    pending: PendingText | null,
-    key: string,
+    resume: PendingText['resume'] | undefined,
   ) {
     return runQualityLoop(this.llm, operationId, ctx, {
       ...loopSpec(part, {
@@ -500,10 +507,7 @@ export class SummaryWriteHandler {
           authorModel: first.authorModel,
           checked: { remarks: first.remarks, review: first.review },
         }),
-      resume:
-        pending && pending.key === key && pending.operationId === operationId
-          ? pending.resume
-          : undefined,
+      resume,
     });
   }
 

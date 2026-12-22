@@ -67,6 +67,8 @@ it.each([
   };
   const llm = {
     stageFit: jest.fn().mockResolvedValue({ fits: true }),
+    stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars: null }),
+    getStageSetting: jest.fn().mockResolvedValue({ maxTokens: 100 }),
     interactiveStageModels: jest
       .fn()
       .mockResolvedValue({ model: 'openai/luna', fallbacks: ['openai/luna:batch'] }),
@@ -84,10 +86,18 @@ it.each([
   const loop = (handler as unknown as { loop: (...a: unknown[]) => Promise<unknown> }).loop.bind(
     handler,
   );
-  const part = { target: 'full', number: null, author: () => ({ messages: [] }) };
+  const part = {
+    target: 'full',
+    number: null,
+    author: () => ({ messages: [] }),
+    review: () => ({ messages: [] }),
+  };
   const gate = { allows: () => true, regen };
   const slot = { read: () => null, write: (d: unknown) => d };
   await expect(loop({ id: 'd1' }, gate, slot, part, 'op1', {})).rejects.toBe(stop);
+  // Вход проверяющей меряется той цепочкой, что её позовёт; ход - живой настройкой (`T257`).
+  expect(llm.stageInputCeiling).toHaveBeenCalledTimes(1);
+  expect(llm.stageInputCeiling).toHaveBeenCalledWith('summary_review', regen ? review : {});
   expect(spec).toHaveBeenCalledTimes(1);
   expect(spec).toHaveBeenCalledWith(part, {
     author: { model: 'qwen/author:batch', fallbacks: [] },
@@ -101,4 +111,82 @@ it.each([
       fallbacks: [],
     });
   }
+});
+
+/** Обработчик Summary с подставками цикла части (`T257`). */
+function partLoop(llm: object, slotPending: unknown = null): Promise<unknown> {
+  const handler = new SummaryWriteHandler(
+    {
+      llmOperation: { findUnique: jest.fn().mockResolvedValue({ settingsSnapshot: null }) },
+    } as unknown as PrismaService,
+    llm as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    { read: jest.fn().mockResolvedValue({ items: [] }) } as unknown as SummaryWriteFields,
+  );
+  const inner = handler as unknown as { loop: (...a: unknown[]) => Promise<unknown> };
+  const part = {
+    target: 'full',
+    number: null,
+    author: () => ({ messages: [{ role: 'user', content: 'a' }] }),
+    // Запрос проверяющей больше границы, ответ автора (1 токен) - нет: исход задаёт сам запрос.
+    review: () => ({ messages: [{ role: 'user', content: 'r'.repeat(2_000) }] }),
+  };
+  const gate = { allows: () => true, regen: false };
+  const slot = { read: () => slotPending, write: (d: unknown) => d };
+  return inner.loop({ id: 'd1' }, gate, slot, part, 'op1', {});
+}
+
+const fitLlm = (maxInputChars: number) => ({
+  stageFit: jest.fn().mockResolvedValue({ fits: true }),
+  stageInputCeiling: jest.fn().mockResolvedValue({ maxInputChars }),
+  getStageSetting: jest.fn().mockResolvedValue({ maxTokens: 1 }),
+  interactiveStageModels: jest.fn(),
+});
+
+/**
+ * `T257` (г): вход автора влезает, запрос проверяющей - нет: «не удалось» до вызова, без платного
+ * шага автора, который проверяющая потом отвергла бы `too_long`.
+ */
+it.each([
+  ['the review input is too long', 1_000, 'failed'],
+  ['the review input fits', 10_000, 'loop'],
+])('%s: a part before the call', async (_name, maxInputChars, outcome) => {
+  jest.spyOn(parts, 'loopSpec').mockReturnValue({} as never);
+  const stop = new Error('stop at the loop');
+  const run = jest.spyOn(qualityLoop, 'runQualityLoop').mockRejectedValue(stop);
+  const llm = fitLlm(maxInputChars);
+  const result = partLoop(llm);
+  if (outcome === 'failed') {
+    await expect(result).resolves.toMatchObject({
+      verdict: 'failed',
+      outcome: 'none',
+      failedReason: 'DRAFT_TOO_LONG',
+    });
+    expect(run).not.toHaveBeenCalled();
+  } else {
+    await expect(result).rejects.toBe(stop);
+    expect(run).toHaveBeenCalledTimes(1);
+  }
+  expect(llm.getStageSetting).toHaveBeenCalledTimes(1);
+  expect(llm.getStageSetting).toHaveBeenCalledWith('summary_full_write');
+});
+
+/**
+ * `T257`, /qa круг 1 (code-review): оплаченный текст части уже сохранён (обрыв после вызова) - вход
+ * не меряется: смена настроек за паузу не бросает его `DRAFT_TOO_LONG`, цикл продолжает с него.
+ */
+it('the paid text of the part is kept: no measure, the loop resumes from it', async () => {
+  jest.spyOn(parts, 'loopSpec').mockReturnValue({} as never);
+  const stop = new Error('stop at the loop');
+  const run = jest.spyOn(qualityLoop, 'runQualityLoop').mockRejectedValue(stop);
+  const llm = fitLlm(1_000);
+  const resume = { draft: 'Paid.', attempt: 1, authorModel: 'qwen/author' };
+  const pending = { key: 'full', operationId: 'op1', resume };
+  await expect(partLoop(llm, pending)).rejects.toBe(stop);
+  expect(llm.stageFit).not.toHaveBeenCalled();
+  expect(llm.stageInputCeiling).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run.mock.calls[0][3]).toMatchObject({ resume });
 });

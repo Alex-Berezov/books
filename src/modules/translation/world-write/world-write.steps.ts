@@ -7,7 +7,6 @@ import {
 } from '../../book-world/book-world-data';
 import { BOOK_WORLD_LIMITS } from '../../book-world/dto/book-world-blocks.dto';
 import { characterKeyRefused, worldPairKey } from '../../book-world/world-refs';
-import { ANSWER_CHARS_PER_TOKEN, estimateInputTokens } from '../../llm/openrouter.client';
 import type { LlmService, StageCallEstimator } from '../../llm/llm.service';
 import { chaptersText, htmlToParagraphs } from '../content-draft/content-draft.text';
 import { LANGUAGE_NAMES, ShapedRequest } from '../dossier/dossier.prompts';
@@ -17,6 +16,7 @@ import {
   glossaryText,
   PartContext,
 } from '../draft-quality/draft-context';
+import { reviewInputFits } from '../draft-quality/input-fits';
 import { QualityLoopSpec } from '../draft-quality/quality-loop';
 import { ChapterIndex, indexChapters } from '../draft-quality/quote-check';
 import { DraftRemark } from '../draft-quality/text-checks';
@@ -889,17 +889,13 @@ export async function worldInputFits<T>(
   /** Цепочка проверки, которую позовёт вызов (`stepReviewModels`, `T252`); без неё - живая настройка. */
   reviewModels: StageModels = {},
 ): Promise<boolean> {
-  const stage = WORLD_STEP_STAGES[input.kind];
-  if (!(await llm.stageFit(stage, input.author(null))).fits) return false;
-  const [{ maxInputChars }, author] = await Promise.all([
-    llm.stageInputCeiling(WORLD_REVIEW_STAGE, reviewModels),
-    llm.getStageSetting(stage),
-  ]);
-  if (maxInputChars === null) return true;
-  return (
-    estimateInputTokens(input.review(input.empty)) + author.maxTokens * ANSWER_CHARS_PER_TOKEN <=
-    maxInputChars
-  );
+  const fit = {
+    authorStage: WORLD_STEP_STAGES[input.kind],
+    reviewStage: WORLD_REVIEW_STAGE,
+    author: input.author(null),
+    review: input.review(input.empty),
+  };
+  return reviewInputFits(llm, fit, reviewModels);
 }
 
 /**
