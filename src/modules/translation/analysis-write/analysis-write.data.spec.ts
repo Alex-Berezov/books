@@ -312,6 +312,57 @@ describe('the result of a regeneration in the data of the run (F07-1b, /fix 1 bl
   });
 });
 
+describe('the snapshot of the input of a regeneration (T261)', () => {
+  const stored = {
+    ...EMPTY_BOOK_ANALYSIS,
+    characters: [{ key: 'anna', name: 'Anna', role: 'main' as const }],
+    mainIdea: 'idea',
+  };
+  const input = {
+    stored,
+    base: [{ key: 'anna' }],
+  };
+  const item = (patch: Partial<AnalysisItem> = {}): AnalysisItem => ({
+    target: 'keyQuotes',
+    step: 2,
+    verdict: 'ok',
+    remarks: [],
+    review: null,
+    outcome: 'written',
+    hash: null,
+    value: [],
+    failedReason: null,
+    links: false,
+    regen: { operationId: 'op2', remark: null, pending: null, input, previous: null },
+    regenFailedReason: null,
+    ...patch,
+  });
+  const withItems = (items: AnalysisItem[]): AnalysisWriteData => ({
+    ...emptyAnalysisData({}, {}),
+    items,
+  });
+
+  it('survives the round trip through the stored data; a record before T261 reads without it', () => {
+    const read = readAnalysisData(
+      JSON.parse(JSON.stringify(analysisDataJson(withItems([item()])))),
+    );
+    expect(read.items[0].regen?.input).toEqual(input);
+    const old = item({
+      regen: { operationId: 'op2', remark: null, pending: null, previous: null },
+    });
+    const back = readAnalysisData(JSON.parse(JSON.stringify(analysisDataJson(withItems([old])))));
+    expect(back.items[0].regen).not.toHaveProperty('input');
+  });
+
+  it('a snapshot of the wrong shape is no snapshot', () => {
+    for (const bad of [null, 'x', { base: 1 }, { stored: 'x', base: 1 }]) {
+      const raw = JSON.parse(JSON.stringify(analysisDataJson(withItems([item()]))));
+      raw.items[0].regen.input = bad;
+      expect(readAnalysisData(raw).items[0].regen).not.toHaveProperty('input');
+    }
+  });
+});
+
 describe('the address of a source (F07-2b)', () => {
   it('one address in different forms is one source: scheme, case of the host, final slash', () => {
     expect(sourceKey('http://En.Wikipedia.org/wiki/X/')).toBe(

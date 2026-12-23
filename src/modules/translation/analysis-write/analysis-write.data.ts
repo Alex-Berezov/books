@@ -6,6 +6,7 @@ import { isRecord } from '../../../shared/prisma/json-record.util';
 import { type SeoCoverage, seoCoverageField } from '../../seo-core/seo-coverage';
 import {
   BOOK_ANALYSIS_BLOCK_KEYS,
+  readStoredAnalysis,
   type StoredBookAnalysis,
 } from '../../book-analysis/book-analysis-data';
 import { FillableFact } from './analysis-import';
@@ -304,10 +305,28 @@ export interface AnalysisRegen {
   remark: string | null;
   pending: PendingStep | null;
   /**
+   * Снимок входа шага перегенерации (`T261`): пишется до вызова автора и держит вход тем же, пока
+   * операция жива. Нет - запись до `T261` (вход живой, как был).
+   */
+  input?: RegenInput;
+  /**
    * Блок до итога перегенерации: итог ждёт решения (`waiting`), а отмена или сбой между записью
    * итога и решением возвращают блок как был, а не оставляют его ждущим навсегда.
    */
   previous: AnalysisItem | null;
+}
+
+/**
+ * Вход шага перегенерации на начало операции (`T261`): сохранённый анализ, основа блока для
+ * промпта (`regenBase`). Автор и проверка
+ * ищутся в батче по телу запроса, а правка анализа редактором, пока шаг ждёт очереди, меняет тело и
+ * оплачивает вторую проверку или второго автора: вход шага берётся отсюда, а не из живого анализа.
+ * Запись и «Accept» сверяют живой анализ, как раньше. Снимком не покрыты итоги хода (`merged`),
+ * глоссарий, главы, ключи другого языка и SEO-ключи: они читаются живыми (`T260`, остаток).
+ */
+export interface RegenInput {
+  stored: StoredBookAnalysis;
+  base: unknown;
 }
 
 /**
@@ -705,12 +724,19 @@ function regenOf(v: unknown): AnalysisRegen | null {
   const operationId = stringOf(v.operationId);
   if (operationId === null) return null;
   const previous = isRecord(v.previous) ? itemOf(v.previous) : null;
+  const input = regenInputOf(v.input);
   return {
     operationId,
     remark: stringOf(v.remark),
     pending: pendingOf(v.pending),
+    ...(input ? { input } : {}),
     previous: previous && !('broken' in previous) ? { ...previous, regen: null } : null,
   };
+}
+
+function regenInputOf(v: unknown): RegenInput | null {
+  if (!isRecord(v) || !isRecord(v.stored) || !('base' in v)) return null;
+  return { stored: readStoredAnalysis(v.stored), base: v.base };
 }
 
 /** Блоки шага из одной единицы записи: блок или подполе `facts`; нет значения - пусто. */
@@ -753,6 +779,16 @@ export function regenBase(item: AnalysisItem, stored: StoredBookAnalysis): unkno
   if (item.outcome === 'written' || item.outcome === 'accepted') return saved;
   return item.value ?? saved;
 }
+
+/** Предложения героев хода (не связей), по которым редактор ещё не решил: ждут или предложены. */
+export const pendingCastItems = (data: AnalysisWriteData): AnalysisItem[] =>
+  data.items.filter(
+    (item) =>
+      item.target === 'characters' &&
+      !item.links &&
+      (item.outcome === 'proposed' || item.outcome === 'waiting') &&
+      Array.isArray(item.value),
+  );
 
 /** Итог перегенерации блока: содержимое, флаги блока и выброшенные цитаты. */
 export interface RegenResult {

@@ -48,6 +48,7 @@ import {
   CAST_STEP,
   factField,
   isSpeakerPath,
+  pendingCastItems,
   proposalPrint,
   readAnalysisData,
   speakerPathIndex,
@@ -719,16 +720,6 @@ function acceptPlanOne(
     pair: null,
   };
 }
-
-/** Предложения героев хода (не связей), по которым редактор ещё не решил: ждут или предложены. */
-const pendingCastItems = (data: AnalysisWriteData): AnalysisItem[] =>
-  data.items.filter(
-    (item) =>
-      item.target === 'characters' &&
-      !item.links &&
-      (item.outcome === 'proposed' || item.outcome === 'waiting') &&
-      Array.isArray(item.value),
-  );
 
 /**
  * Герои предложений хода, по которым редактор ещё не решил (`pendingCastItems`): снятие говорящего

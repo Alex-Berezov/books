@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { ContentDraft, LlmOperation, LlmTask, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { lockBookAnalysis } from '../../book-analysis/book-analysis-lock';
+import type { StoredBookAnalysis } from '../../book-analysis/book-analysis-data';
 import { LlmService } from '../../llm/llm.service';
 import { keywordsForTarget } from '../../seo-core/prompt-keywords';
 import { SourceFetcherService } from '../../source-fetch/source-fetcher.service';
@@ -63,6 +64,7 @@ import {
   DroppedSource,
   mergeSteps,
   CastSnapshot,
+  RegenInput,
   isSpeakerFix,
   PendingStep,
   regenBase,
@@ -315,11 +317,15 @@ export class AnalysisWriteHandler {
       : null;
     if (!dossier) return this.finishRegen(task.operationId, DRAFT_INPUT_MISSING);
     try {
-      const resumed = resumableOf(item.regen.pending, `regen:${index}`, task.operationId);
-      const context = await this.contextOf(row, dossier.data, data, resumed?.cast);
+      // Вход шага - снимок на начало операции (`T261`), пишется до вызова автора: батч ищется по
+      // телу запроса, а правка анализа редактором за время ожидания сменила бы тело.
+      const input =
+        item.regen.input ?? (await this.snapshotRegen(row, gate, index, task.operationId));
+      if (input === null) return await this.finishRegen(task.operationId);
+      const context = await this.contextOf(row, dossier.data, data, undefined, input);
       const spec: StepRegen = {
         target: item.target,
-        current: regenBase(item, context.stored),
+        current: input.base,
         remark: item.regen.remark,
       };
       const record = await this.produceStep(
@@ -443,6 +449,34 @@ export class AnalysisWriteHandler {
     return fitStepInput(step, context, quotes, fits, regen);
   }
 
+  /**
+   * Снимок входа перегенерации (`T261`): сохранённый анализ и основа блока - по состоянию на сейчас; пишется один раз. Другая попытка успела раньше - берётся её снимок.
+   * `null` - блок или операция ушли.
+   */
+  private async snapshotRegen(
+    row: ContentDraft,
+    gate: AnalysisGate,
+    index: number,
+    operationId: string,
+  ): Promise<RegenInput | null> {
+    const saved = await this.fields.mutate(row, gate, async (current, tx) => {
+      const item = current.items[index];
+      if (!item?.regen) return null;
+      if (item.regen.input) return null;
+      // Сохранённый анализ - под замком хода, через `tx`: соединения пула сверх транзакции не берутся.
+      const state = await this.fields.state(tx, row.bookVersionId);
+      // Оплаченный текст до `T261` несёт снимок героев (`PendingStep.cast`): шаг идёт по нему.
+      const resumed = resumableOf(item.regen.pending, `regen:${index}`, operationId);
+      const stored = storedWith(state.stored, resumed?.cast);
+      const input: RegenInput = {
+        stored,
+        base: regenBase(item, stored),
+      };
+      return withItem(current, index, { regen: { ...item.regen, input } });
+    });
+    return saved?.data.items[index]?.regen?.input ?? null;
+  }
+
   /** Шаг: цикл качества и итог; `null` - ход больше не принимает шаг этой операции. */
   private async produceStep(
     row: ContentDraft,
@@ -554,13 +588,15 @@ export class AnalysisWriteHandler {
   /**
    * Досье, глоссарий, главы, сохранённый анализ, ключи другого языка и SEO-ключи - вход шага.
    * `cast` - снимок героев возобновляемого шага (`PendingStep.cast`, `T258`): сохранённые герои - из
-   * него, а не из живого анализа; запись и «Accept» сверяют живой.
+   * него, а не из живого анализа; запись и «Accept» сверяют живой. `input` - снимок входа
+   * перегенерации (`RegenInput`, `T261`): весь сохранённый анализ - из него.
    */
   async contextOf(
     row: ContentDraft,
     dossier: unknown,
     data: AnalysisWriteData,
     cast?: CastSnapshot,
+    input?: RegenInput,
   ): Promise<StepContext> {
     const [version, glossary, chapters, state, otherKeys, versions, seo] = await Promise.all([
       this.prisma.bookVersion.findUnique({
@@ -589,9 +625,7 @@ export class AnalysisWriteHandler {
       glossary: glossary?.data ?? null,
       bookTitle: version?.title ?? '',
       author: version?.author ?? '',
-      stored: cast
-        ? { ...state.stored, characters: cast.stored.length > 0 ? [...cast.stored] : null }
-        : state.stored,
+      stored: input ? input.stored : storedWith(state.stored, cast),
       merged: data.merged,
       chapters: withChapterText(chapters),
       otherKeys,
@@ -832,6 +866,15 @@ function regenResult(record: StepRecord, target: AnalysisItem, value: unknown): 
     sources: target.step === EXTERNAL_STEP ? (record.draft?.blocks.sources ?? null) : null,
     speakers: target.target === 'keyQuotes' ? record.step.dropped.filter(isSpeakerFix) : null,
   };
+}
+
+/** Сохранённый анализ с героями снимка оплаченного текста (`PendingStep.cast`); нет снимка - как есть. */
+function storedWith(
+  stored: StoredBookAnalysis,
+  cast: CastSnapshot | undefined,
+): StoredBookAnalysis {
+  if (!cast) return stored;
+  return { ...stored, characters: cast.stored.length > 0 ? [...cast.stored] : null };
 }
 
 /** Оплаченный текст той же единицы и операции - шаг возобновляется с него; иначе `null`. */

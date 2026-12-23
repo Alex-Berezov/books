@@ -145,6 +145,7 @@ function setup(row: ContentDraft | null = rowOf()) {
     read: jest.fn(),
     settleStep: jest.fn().mockResolvedValue('settled'),
     mutate: jest.fn(),
+    state: jest.fn().mockResolvedValue({ stored: EMPTY_BOOK_ANALYSIS }),
     markCore: jest.fn().mockResolvedValue(true),
   };
   const llm = {
@@ -166,11 +167,24 @@ function setup(row: ContentDraft | null = rowOf()) {
   return { handler, prisma, tx, tasks, fields, llm };
 }
 
+/** Транзакция записи: чтение под замком идёт через неё, а не через клиент пула. */
+const TX = { tx: true };
+
 /** Запись `mutate`: правка данных ходом `make()`, как под замком настоящей записи. */
 const savedBy =
   (make: () => AnalysisWriteData | null) =>
-  (_row: unknown, _gate: unknown, fn: (d: AnalysisWriteData) => AnalysisWriteData | null) =>
-    Promise.resolve({ data: fn(make() ?? dataOf()), written: true });
+  (
+    _row: unknown,
+    _gate: unknown,
+    fn: (
+      d: AnalysisWriteData,
+      tx: unknown,
+    ) => AnalysisWriteData | null | Promise<AnalysisWriteData | null>,
+  ) =>
+    Promise.resolve(fn(make() ?? dataOf(), TX)).then((data) => ({ data, written: true }));
+
+/** Снимок входа перегенерации: пуст, как анализ без сохранённого (`T261`). */
+const INPUT = { stored: EMPTY_BOOK_ANALYSIS, base: null };
 
 const mocked = <T extends (...args: never[]) => unknown>(fn: T) => fn as unknown as jest.Mock;
 
@@ -458,7 +472,13 @@ describe('analysisWriteTaskInput', () => {
 
 describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
   const REGEN_OP = 'op2';
-  const regen = { operationId: REGEN_OP, remark: 'shorter', pending: null, previous: null };
+  const regen = {
+    operationId: REGEN_OP,
+    remark: 'shorter',
+    pending: null,
+    input: INPUT,
+    previous: null,
+  };
   const ready = rowOf({ status: 'ready' });
   const regenTask = task({ draftId: 'd1', index: 0 }, REGEN_OP);
   const record = (patch: Partial<StepRecord> = {}): StepRecord => ({
@@ -621,8 +641,10 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
   });
 
   it('the result is saved as waiting and decided for this block alone (the index goes to the decision), then the mark is cleared', async () => {
-    const s = regenSetup([item({ regen })]);
-    s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [item({ regen })] })));
+    // Основа блока - из снимка входа (`T261`), а не из живого анализа.
+    const snap = { ...regen, input: { ...INPUT, base: [{ key: 'anna' }] } };
+    const s = regenSetup([item({ regen: snap })]);
+    s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [item({ regen: snap })] })));
     await s.handler.handler.run(regenTask, ctx);
     const saved = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
     expect(saved.data.items[0]).toMatchObject({
@@ -758,26 +780,147 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
     expect(next.data.items[0].pendingSpeakers).toBeNull();
   });
 
-  // `T258` (и): перегенерация, ждущая батч проверки, собирает вход по снимку своего оплаченного текста.
-  it('a resumed regeneration gets its context from the cast of its paid text; a text of another operation does not', async () => {
-    const resume = {
-      draft: { blocks: {}, themeLinks: null, droppedQuotes: [], fixes: [] },
-      attempt: 1 as const,
-      authorModel: 'm',
+  // `T261`: вход шага - снимок на начало операции, пишется до вызова автора и один раз.
+  describe('the snapshot of the input of a regeneration (T261)', () => {
+    const live = {
+      ...EMPTY_BOOK_ANALYSIS,
+      characters: [{ key: 'anna', name: 'Anna', role: 'main' as const }],
+      keyQuotes: [{ text: 'Q', chapter: 1 }],
     };
-    const cast = { stored: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }] };
-    for (const [operationId, expected] of [
-      [REGEN_OP, cast],
-      ['op-old', undefined],
-    ] as const) {
-      const pending = { key: 'regen:0', operationId, resume, cast };
-      const s = regenSetup([item({ target: 'keyQuotes', step: 2, regen: { ...regen, pending } })]);
+    const pendingHeroes = [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }];
+
+    it('the first pass writes the snapshot before the author is called: the live analysis, the base of the block', async () => {
+      const proposal = item({
+        target: 'characters',
+        step: 1,
+        outcome: 'proposed',
+        value: pendingHeroes,
+      });
+      const quotes = item({ target: 'keyQuotes', step: 2, regen: { ...regen, input: undefined } });
+      const s = regenSetup([quotes, proposal]);
+      s.fields.state.mockResolvedValue({ stored: live });
+      s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [quotes, proposal] })));
+      await s.handler.handler.run(regenTask, ctx);
+      // Первая запись - снимок, вторая - итог шага.
+      expect(s.fields.mutate).toHaveBeenCalledTimes(2);
+      const saved = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+      expect(saved.data.items[0].regen?.input).toEqual({
+        stored: live,
+        base: [{ key: 'anna' }],
+      });
+      // Автор зовётся после снимка и по нему: основа - из снимка.
+      expect(s.produce.mock.invocationCallOrder[0]).toBeGreaterThan(
+        s.fields.mutate.mock.invocationCallOrder[0],
+      );
+      expect((s.produce.mock.calls[0] as unknown[])[6]).toMatchObject({
+        spec: { current: [{ key: 'anna' }] },
+      });
+    });
+
+    it('a block that is in the analysis: the base is the saved content, not the content of the run', async () => {
+      const written = item({
+        target: 'keyQuotes',
+        step: 2,
+        outcome: 'written',
+        regen: { ...regen, input: undefined },
+      });
+      const s = regenSetup([written]);
+      s.fields.state.mockResolvedValue({ stored: live });
+      s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [written] })));
+      await s.handler.handler.run(regenTask, ctx);
+      const saved = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+      expect(saved.data.items[0].regen?.input?.base).toEqual(live.keyQuotes);
+    });
+
+    it('the saved analysis is read inside the write, through its transaction: no read of the pool before the lock', async () => {
+      const it0 = item({ target: 'keyQuotes', step: 2, regen: { ...regen, input: undefined } });
+      const s = regenSetup([it0]);
+      s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [it0] })));
       s.produce.mockResolvedValue(null);
       await s.handler.handler.run(regenTask, ctx);
+      expect(s.fields.state).toHaveBeenCalledTimes(1);
+      expect(s.fields.state).toHaveBeenCalledWith(TX, 'v1');
+      expect(s.fields.state.mock.invocationCallOrder[0]).toBeGreaterThan(
+        s.fields.mutate.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('a snapshot is written once: the next pass (the author waits in a batch) does not write it again and builds the context from it', async () => {
+      const input = { stored: live, base: 'kept' };
+      const s = regenSetup([item({ target: 'keyQuotes', step: 2, regen: { ...regen, input } })]);
       const contextOf = jest.spyOn(s.handler, 'contextOf');
+      s.produce.mockResolvedValue(null);
+      await s.handler.handler.run(regenTask, ctx);
+      expect(s.fields.mutate).not.toHaveBeenCalled();
       expect(contextOf).toHaveBeenCalledTimes(1);
-      expect(contextOf.mock.calls[0][3]).toEqual(expected);
-    }
+      expect(contextOf.mock.calls[0][4]).toEqual(input);
+      expect((s.produce.mock.calls[0] as unknown[])[6]).toMatchObject({
+        spec: { current: 'kept' },
+      });
+    });
+
+    it('an item of the run that was before the snapshot: the cast of its paid text goes to the snapshot, a text of another operation does not', async () => {
+      const resume = {
+        draft: { blocks: {}, themeLinks: null, droppedQuotes: [], fixes: [] },
+        attempt: 1 as const,
+        authorModel: 'm',
+      };
+      const cast = { stored: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }] };
+      for (const [operationId, expected] of [
+        [REGEN_OP, cast.stored],
+        ['op-old', [{ key: 'live' }]],
+      ] as const) {
+        const pending = { key: 'regen:0', operationId, resume, cast };
+        const it0 = item({
+          target: 'keyQuotes',
+          step: 2,
+          regen: { ...regen, input: undefined, pending },
+        });
+        const s = regenSetup([it0]);
+        s.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [it0] })));
+        s.produce.mockResolvedValue(null);
+        s.fields.state.mockResolvedValue({
+          stored: { ...EMPTY_BOOK_ANALYSIS, characters: [{ key: 'live' }] },
+        });
+        await s.handler.handler.run(regenTask, ctx);
+        const saved = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+        expect(saved.data.items[0].regen?.input?.stored.characters).toEqual(expected);
+      }
+    });
+
+    it('another attempt wrote its snapshot meanwhile: it is kept, the paid input follows it', async () => {
+      const other = { stored: live, base: 'other' };
+      const seen = item({ target: 'keyQuotes', step: 2, regen: { ...regen, input: undefined } });
+      const written = item({ target: 'keyQuotes', step: 2, regen: { ...regen, input: other } });
+      const s = regenSetup([seen]);
+      s.fields.mutate.mockImplementationOnce(
+        async (
+          _row: unknown,
+          _gate: unknown,
+          fn: (d: AnalysisWriteData, tx: unknown) => Promise<AnalysisWriteData | null>,
+        ) => {
+          const current = dataOf({ items: [written] });
+          const next = await fn(current, TX);
+          return { data: next ?? current, written: next !== null };
+        },
+      );
+      s.produce.mockResolvedValue(null);
+      await s.handler.handler.run(regenTask, ctx);
+      const saved = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+      expect(saved.data.items[0].regen?.input).toBe(other);
+      expect((s.produce.mock.calls[0] as unknown[])[6]).toMatchObject({
+        spec: { current: 'other' },
+      });
+    });
+
+    it('the snapshot of another attempt wins: the mark of the block is gone - the operation is closed, nothing is paid', async () => {
+      const it0 = item({ regen: { ...regen, input: undefined } });
+      const s = regenSetup([it0]);
+      s.fields.mutate.mockResolvedValue(null);
+      await s.handler.handler.run(regenTask, ctx);
+      expect(s.produce).not.toHaveBeenCalled();
+      expect(s.tasks.completeOperation).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('the run is gone while paying (the saving of the text found no mark): the operation is closed, no decision', async () => {
@@ -839,7 +982,15 @@ describe('the gate of a regeneration', () => {
         row,
         dataOf({
           items: [
-            item({ regen: { operationId: 'op2', remark: null, pending: null, previous: null } }),
+            item({
+              regen: {
+                operationId: 'op2',
+                remark: null,
+                pending: null,
+                input: INPUT,
+                previous: null,
+              },
+            }),
           ],
         }),
       ),
@@ -857,7 +1008,7 @@ describe('AnalysisWriteHandler: F07-2b', () => {
   it('the result of a regeneration is already decided but the operation is open (a break before its end) - only closed, nothing is paid again', async () => {
     const s = setup(ready);
     const previous = item();
-    const regen = { operationId: REGEN_OP, remark: null, pending: null, previous };
+    const regen = { operationId: REGEN_OP, remark: null, pending: null, input: INPUT, previous };
     s.fields.read.mockResolvedValue(dataOf({ items: [item({ outcome: 'proposed', regen })] }));
     const produce = jest.spyOn(
       s.handler as unknown as { produceStep: () => Promise<StepRecord | null> },
@@ -940,6 +1091,7 @@ describe('AnalysisWriteHandler: F07-2b', () => {
       operationId: REGEN_OP,
       remark: null,
       pending: { key: 'regen:0', operationId: REGEN_OP, resume } as never,
+      input: INPUT,
       previous: null,
     };
     s.fields.read.mockResolvedValue(
@@ -1034,7 +1186,13 @@ describe('AnalysisWriteHandler: the limit of the saved sources at a regeneration
         fixes: [],
       },
     } as never);
-    const regen = { operationId: REGEN_OP, remark: null, pending: null, previous: null };
+    const regen = {
+      operationId: REGEN_OP,
+      remark: null,
+      pending: null,
+      input: INPUT,
+      previous: null,
+    };
     const data = () =>
       dataOf({
         steps: [stepRow(1), stepRow(2), stepRow(3), stepRow(4), stepRow(5)],
@@ -1067,7 +1225,7 @@ describe('AnalysisWriteHandler: the limit of the saved sources at a regeneration
       item({
         target: 'context',
         step: 5,
-        regen: { operationId: REGEN_OP, remark: null, pending: null, previous: null },
+        regen: { operationId: REGEN_OP, remark: null, pending: null, input: INPUT, previous: null },
       }),
     );
     expect(kept.data.steps.find((x) => x.step === 5)?.dropped).toEqual(
@@ -1088,7 +1246,13 @@ describe('AnalysisWriteHandler: the limit of the saved sources at a regeneration
             item({
               target: 'context',
               step: 5,
-              regen: { operationId: REGEN_OP, remark: null, pending: null, previous: null },
+              regen: {
+                operationId: REGEN_OP,
+                remark: null,
+                pending: null,
+                input: INPUT,
+                previous: null,
+              },
             }),
           ],
         }),
@@ -1147,7 +1311,13 @@ describe('AnalysisWriteHandler: the reasons of a regeneration are recorded at on
         fixes: [],
       },
     } as never);
-    const regen = { operationId: REGEN_OP, remark: null, pending: null, previous: null };
+    const regen = {
+      operationId: REGEN_OP,
+      remark: null,
+      pending: null,
+      input: INPUT,
+      previous: null,
+    };
     const data = () =>
       dataOf({
         steps: [stepRow(1), stepRow(2), stepRow(3), stepRow(4), stepRow(5)],
@@ -1177,7 +1347,13 @@ describe('AnalysisWriteHandler: the remark of a linked theme reaches the regener
 
   it('the code remark on the link of a hero is kept with the themes; a remark of another block is not', async () => {
     const s = setup(ready);
-    const regen = { operationId: REGEN_OP, remark: null, pending: null, previous: null };
+    const regen = {
+      operationId: REGEN_OP,
+      remark: null,
+      pending: null,
+      input: INPUT,
+      previous: null,
+    };
     const data = () => dataOf({ items: [item({ target: 'themes', step: 3, regen })] });
     s.fields.read.mockResolvedValue(data());
     s.fields.mutate.mockImplementation(savedBy(data));

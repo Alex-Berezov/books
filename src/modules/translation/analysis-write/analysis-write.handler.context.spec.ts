@@ -150,3 +150,54 @@ describe('AnalysisWriteHandler.contextOf - the cast snapshot of a resumed step (
     expect(none.stored.characters).toBeNull();
   });
 });
+
+/**
+ * Снимок входа перегенерации (`RegenInput`, `T261`): сохранённый анализ и ждущие герои - из него, а не
+ * из живого анализа, который редактор мог изменить, пока шаг ждал батч.
+ */
+describe('AnalysisWriteHandler.contextOf - the snapshot of a regeneration (T261)', () => {
+  const row = { bookVersionId: 'v1', language: 'ru', glossaryId: null } as unknown as ContentDraft;
+  const live = { mainIdea: 'live', characters: [{ key: 'live' }] };
+  const handler = () => {
+    const db = {
+      bookVersion: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ title: 'T', author: 'A', originalLanguage: 'en' }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      bookGlossary: { findUnique: jest.fn() },
+      seoKeyword: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const fields = { state: jest.fn().mockResolvedValue({ stored: live }) };
+    return new AnalysisWriteHandler(
+      db as unknown as PrismaService,
+      {} as LlmService,
+      {} as LlmTaskService,
+      {} as DossierDemandService,
+      {} as ContentDraftService,
+      fields as unknown as AnalysisWriteFields,
+      {} as SourceFetcherService,
+    );
+  };
+
+  it('with a snapshot the saved analysis is its; without one - the live analysis', async () => {
+    const stored = { mainIdea: 'snapshot' } as never;
+    const data = emptyAnalysisData({}, {});
+    const withInput = await handler().contextOf(row, {}, data, undefined, {
+      stored,
+      base: null,
+    });
+    expect(withInput.stored).toBe(stored);
+    const both = await handler().contextOf(
+      row,
+      {},
+      data,
+      { stored: [{ key: 'old', name: 'Old', role: 'minor' as const }] },
+      { stored, base: null },
+    );
+    expect(both.stored).toBe(stored);
+    const without = await handler().contextOf(row, {}, data);
+    expect(without.stored).toBe(live);
+  });
+});
