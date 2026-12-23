@@ -17,8 +17,10 @@ import type { ContentDraftService } from '../content-draft/content-draft.service
 import {
   AnalysisItem,
   AnalysisTarget,
+  AnalysisWriteData,
   analysisDataJson,
   emptyAnalysisData,
+  readAnalysisData,
 } from './analysis-write.data';
 import { SOURCES_FULL_ERROR } from './analysis-write.constants';
 import { DRAFT_LIMIT_FACTOR } from '../content-draft/content-draft.constants';
@@ -317,8 +319,26 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     const { service, fields } = setup(rowOf([item('themes'), item('characters')]));
     await service.acceptAll('d1');
     expect(fields.accept).toHaveBeenCalledTimes(2);
-    expect(fields.accept).toHaveBeenNthCalledWith(1, expect.anything(), 0, {}, { noteSeo: false });
-    expect(fields.accept).toHaveBeenNthCalledWith(2, expect.anything(), 1, {}, { noteSeo: false });
+    expect(fields.accept).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      0,
+      {},
+      {
+        noteSeo: false,
+        pair: expect.any(Function),
+      },
+    );
+    expect(fields.accept).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      1,
+      {},
+      {
+        noteSeo: false,
+        pair: expect.any(Function),
+      },
+    );
     expect(fields.noteSeo).toHaveBeenCalledTimes(1);
     expect(fields.noteSeo).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'd1' }),
@@ -327,6 +347,51 @@ describe('AnalysisWriteService.acceptAll (F07-1b)', () => {
     expect(fields.noteSeo.mock.invocationCallOrder[0]).toBeGreaterThan(
       fields.accept.mock.invocationCallOrder[1],
     );
+  });
+
+  // `T259` (з): цитаты идут парой с героями только если редактор их видел.
+  it('the pair callback hands over the quotations only when they were shown', async () => {
+    const s = setup(rowOf([item('characters'), item('keyQuotes')]));
+    const items = [{ index: 0, print: 'a' }];
+    await s.service.acceptAll('d1', { items, readerId: 'u1' });
+    const { pair } = s.fields.accept.mock.calls[0][3] as { pair: (i: number) => unknown };
+    expect(pair(0)).toEqual({ expectedPrint: 'a', readerId: 'u1' });
+    expect(pair(1)).toBeNull();
+  });
+
+  it('the quotations written together with the characters lose their earlier skip reason', async () => {
+    const ready = rowOf([
+      item('themes'),
+      item('characters'),
+      item('keyQuotes'),
+      item('style', { step: 4 }),
+    ]);
+    const s = setup(ready);
+    const taken = (indexes: number[]) => {
+      const data = readAnalysisData(ready.data);
+      ready.data = analysisDataJson({
+        ...data,
+        items: data.items.map((it, i) =>
+          indexes.includes(i) ? { ...it, outcome: 'accepted' } : it,
+        ),
+      } as AnalysisWriteData);
+    };
+    let refused = 0;
+    s.fields.accept.mockImplementation((_row: unknown, index: number) => {
+      if (index === 0 || index === 3) {
+        taken([index]);
+        return Promise.resolve();
+      }
+      // Герои (1) и цитаты (2) отбиты 409; после записи стиля герои уходят в повтор и пишутся парой.
+      if (refused < 2) {
+        refused += 1;
+        return Promise.reject(llmTaskConflict('ANALYSIS_WRITE_REFUSED', 'refused'));
+      }
+      taken([1, 2]);
+      return Promise.resolve(2);
+    });
+    const answer = await s.service.acceptAll('d1');
+    expect(answer.skipped).toEqual([]);
   });
 
   it('SEO after a broken pass - by what is written; nothing written - no SEO', async () => {

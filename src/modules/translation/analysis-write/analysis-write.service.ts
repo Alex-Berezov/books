@@ -457,9 +457,14 @@ export class AnalysisWriteService {
       },
       async (index) => {
         try {
-          await this.fields.accept(row, index, shown.of(index), { noteSeo: false });
+          // Герои и цитаты, отбивающие друг друга, принимаются одной записью (`T259` (з)).
+          const paired = await this.fields.accept(row, index, shown.of(index), {
+            noteSeo: false,
+            pair: (other) => (shown.has(other) ? shown.of(other) : null),
+          });
           taken += 1;
           setReason(reasons, index);
+          if (typeof paired === 'number') setReason(reasons, paired);
           onWrite();
           return true;
         } catch (error) {

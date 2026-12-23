@@ -890,8 +890,33 @@ function withSpeakersTaken(
   );
 }
 
+/** Путь говорящего цитаты (`keyQuotes.N.speakerKey`) - у ошибки проверки ссылок и у причины шага. */
+export const isSpeakerPath = (path: string): boolean => SPEAKER_PATH.test(path);
+
+/** Номер цитаты в пути говорящего (`keyQuotes.N.speakerKey`); не путь говорящего - `null`. */
+export const speakerPathIndex = (path: string): number | null => {
+  const match = /^keyQuotes\.(\d+)\.speakerKey$/.exec(path);
+  return match ? Number(match[1]) : null;
+};
+
 /** Причина о говорящем цитаты (`SPEAKER_PATH`). */
-export const isSpeakerFix = (fix: StepFix): boolean => SPEAKER_PATH.test(fix.path);
+export const isSpeakerFix = (fix: StepFix): boolean => isSpeakerPath(fix.path);
+
+/**
+ * Взятый итог перегенерации цитат заменил нумерацию и в шаге героев: причины `keyQuotes.N.speakerKey`
+ * записи героев (`CAST_STEP`) описывают прежний блок цитат и снимаются (`T259`, пункт (п) шага 1).
+ * Звать **до** добавления причин самой записи (`withWriteFixes`), иначе свежие причины снялись бы
+ * вместе с прежними. Итог цитат без своих причин (`pendingSpeakers`, запись до `T258`) ничего не снимает.
+ */
+export function withCastSpeakersCleared(
+  steps: AnalysisWriteData['steps'],
+  item: AnalysisItem,
+): AnalysisWriteData['steps'] {
+  if (item.target !== 'keyQuotes' || !item.pendingSpeakers) return steps;
+  return steps.map((s) =>
+    s.step === CAST_STEP ? { ...s, dropped: s.dropped.filter((f) => !isSpeakerFix(f)) } : s,
+  );
+}
 
 /** Причина целиком (код, путь, текст) - ключ «совпала целиком, не повторять». */
 const fullFixKey = (fix: StepFix): string => `${fix.code}\u0000${fix.path}\u0000${fix.note}`;

@@ -47,8 +47,10 @@ import {
   blockPrint,
   CAST_STEP,
   factField,
+  isSpeakerPath,
   proposalPrint,
   readAnalysisData,
+  speakerPathIndex,
   StepFix,
   targetValue,
   THEMES_STEP,
@@ -59,6 +61,7 @@ import {
   withRegenTaken,
   withSources,
   withStepFixes,
+  withCastSpeakersCleared,
   withoutTarget,
   type StepBlocks,
 } from './analysis-write.data';
@@ -512,8 +515,15 @@ export function planStep(
       const block = blockOfTarget(item.target);
       const own = refusal.errors.filter((error) => blockOfPath(error) === block);
       // Перегенерация (`F07-1b`): ссылка повисла в чужом блоке (герой пропал из ответа, а цитаты на
-      // него остались) - предложение несёт путь этой ссылки, а не молчит; шаг хода (К4) - прежний.
-      plan.refused.set(index, only !== undefined && own.length === 0 ? [...refusal.errors] : own);
+      // него остались) - предложение несёт путь этой ссылки (говорящего или героя), а не молчит и не
+      // собирает чужие ошибки (`facts.*`, `T259` (г)); шаг хода (К4) - прежний.
+      const base =
+        only !== undefined && own.length === 0 ? refusalFor(refusal, true, item.target) : own;
+      // Говорящих цитат держит одно принимаемое предложение героев - флага нет (`T259` (в)).
+      const errors = withoutHeldSpeakers(data, state, base, value);
+      if (errors.length > 0 || (base.length === 0 && only === undefined)) {
+        plan.refused.set(index, errors);
+      }
     }
   }
   if (plan.writes.length === 0) return plan;
@@ -599,6 +609,8 @@ interface AcceptPlan {
   foreignSources: { before: string; added: AnalysisSource[] } | null;
   /** Опубликованная версия: новые связи тем не вливаются в принятое, а остаются предложением (`T196`). */
   published: boolean;
+  /** Цитаты, принятые той же записью, что и герои («Accept all», `quotesPairedWith`, `T259` (з)). */
+  pair: { index: number; plan: AcceptPlan } | null;
 }
 
 /**
@@ -612,6 +624,20 @@ interface AcceptPlan {
  * связи, которые уже на сайте у того же героя или той же цитаты, остаются (`keptThemeKeys`).
  */
 function acceptPlan(
+  data: AnalysisWriteData,
+  item: AnalysisItem,
+  state: BlockState,
+  language: Language,
+  pairIndex: number | null = null,
+): AcceptPlan {
+  const plan = acceptPlanOne(data, item, state, language);
+  if (pairIndex === null) return plan;
+  const pair = acceptPlanOne(data, data.items[pairIndex], state, language);
+  const dto = { ...plan.dto, keyQuotes: pair.dto.keyQuotes };
+  return { ...plan, dto, pair: { index: pairIndex, plan: pair } };
+}
+
+function acceptPlanOne(
   data: AnalysisWriteData,
   item: AnalysisItem,
   state: BlockState,
@@ -690,19 +716,113 @@ function acceptPlan(
           }
         : null,
     published: state.published,
+    pair: null,
   };
 }
 
-/** Герои предложений хода, по которым редактор ещё не решил. */
-const pendingCharacters = (data: AnalysisWriteData): Array<{ key: string }> =>
-  data.items.flatMap((item) =>
-    item.target === 'characters' &&
-    !item.links &&
-    (item.outcome === 'proposed' || item.outcome === 'waiting') &&
-    Array.isArray(item.value)
-      ? (item.value as Array<{ key: string }>)
-      : [],
+/** Предложения героев хода (не связей), по которым редактор ещё не решил: ждут или предложены. */
+const pendingCastItems = (data: AnalysisWriteData): AnalysisItem[] =>
+  data.items.filter(
+    (item) =>
+      item.target === 'characters' &&
+      !item.links &&
+      (item.outcome === 'proposed' || item.outcome === 'waiting') &&
+      Array.isArray(item.value),
   );
+
+/**
+ * Герои предложений хода, по которым редактор ещё не решил (`pendingCastItems`): снятие говорящего
+ * («Accept» цитат, `acceptPlan`). Флаг цитат (`withoutHeldSpeakers`) берёт те же предложения, но
+ * сужает: одно, `proposed`, свежий отпечаток, без `IMPORT_INVALID`. Устаревшее предложение
+ * говорящего **держит** от снятия: его «Accept» - 409 `ANALYSIS_BLOCK_CHANGED`, а потерянный
+ * говорящий не возвращается (решение арбитра `T251 | qa-круг-2` Q1 A); флага оно не снимает.
+ */
+const pendingCharacters = (data: AnalysisWriteData): Array<{ key: string }> =>
+  pendingCastItems(data).flatMap((item) => item.value as Array<{ key: string }>);
+
+/**
+ * Цитаты, которые «Accept all» принимает вместе с героями (`T259` (з)): замена героев убирает
+ * говорящего у цитат редактора, а предложение цитат говорит новым героем - порознь они отбивают друг
+ * друга 409 (отдельный «Accept» остаётся 409 с обратимым выходом, `T251 | qa-круг-2` Q1 A). Парой
+ * записываются только цитаты, которые без героев отбили бы запись, предложение цитат свежее (отпечаток
+ * блока) и все его говорящие есть среди новых героев; версия не опубликована.
+ */
+function quotesPairedWith(
+  data: AnalysisWriteData,
+  item: AnalysisItem,
+  state: BlockState,
+): number | null {
+  if (item.target !== 'characters' || item.links || !Array.isArray(item.value)) return null;
+  if (state.published || writable(data, 'keyQuotes', state)) return null;
+  const cast = new Set((item.value as Array<{ key: string }>).map((hero) => hero.key));
+  const stored = state.stored.keyQuotes ?? [];
+  if (!stored.some((quote) => quote.speakerKey && !cast.has(quote.speakerKey))) return null;
+  const index = data.items.findIndex(
+    (other) =>
+      other.target === 'keyQuotes' &&
+      !other.links &&
+      other.outcome === 'proposed' &&
+      !other.regen &&
+      other.hash === blockPrint(targetValue(state.stored, 'keyQuotes')) &&
+      Array.isArray(other.value) &&
+      (other.value as Array<{ speakerKey?: string | null }>).every(
+        (quote) => !quote.speakerKey || cast.has(quote.speakerKey),
+      ),
+  );
+  return index < 0 ? null : index;
+}
+
+/** Ошибка отказа о ссылке героя или говорящего - то, что несёт предложение героев перегенерации. */
+const isCastLinkError = (error: string): boolean =>
+  blockOfPath(error) === 'characters' || isSpeakerPath(error.split(':', 1)[0]);
+
+/**
+ * Ошибки отказа, которые несёт предложение блока `target`: перегенерация - свои ошибки блока и ссылки
+ * героев и говорящих (чужие блоки ей не принадлежат), шаг хода - все ошибки отказа (К4).
+ */
+const refusalFor = (refusal: Refusal, regen: boolean, target: AnalysisTarget): string[] =>
+  regen
+    ? refusal.errors.filter(
+        (error) => blockOfPath(error) === blockOfTarget(target) || isCastLinkError(error),
+      )
+    : [...refusal.errors];
+
+/**
+ * Ошибки отказа блока цитат без «неизвестных говорящих», которых держит предложение героев: флаг
+ * `IMPORT_INVALID` на цитатах, пока их говорящий ждёт решения, ложный - сначала «Accept» героев
+ * (`T256 | (а)-(в)` Q2 B, `T259` (в)). Держит только **одно** принимаемое предложение героев
+ * (`proposed`, без `regen`, без `IMPORT_INVALID`) с верным отпечатком сохранённых героев и только если
+ * оно держит **всех** говорящих блока; иначе - все ошибки как есть.
+ */
+function withoutHeldSpeakers(
+  data: AnalysisWriteData,
+  state: BlockState,
+  errors: readonly string[],
+  quotes: unknown,
+): string[] {
+  // Говорящий - у цитаты по номеру из пути ошибки, а не из текста сообщения проверки ссылок.
+  const speakerOf = (error: string): string | null | undefined => {
+    const index = speakerPathIndex(error.split(':', 1)[0]);
+    if (index === null || !Array.isArray(quotes)) return undefined;
+    return (quotes[index] as { speakerKey?: string | null } | undefined)?.speakerKey ?? null;
+  };
+  const speakers = errors.map(speakerOf);
+  if (!speakers.some((key) => typeof key === 'string')) return [...errors];
+  const holders = pendingCastItems(data);
+  const [holder] = holders;
+  if (
+    holders.length !== 1 ||
+    holder.outcome !== 'proposed' ||
+    holder.regen ||
+    holder.hash !== blockPrint(targetValue(state.stored, 'characters')) ||
+    holder.remarks.some((remark) => remark.code === 'IMPORT_INVALID')
+  ) {
+    return [...errors];
+  }
+  const cast = new Set((holder.value as Array<{ key: string }>).map((hero) => hero.key));
+  const held = speakers.every((key) => typeof key !== 'string' || cast.has(key));
+  return held ? errors.filter((_, i) => typeof speakers[i] !== 'string') : [...errors];
+}
 
 /**
  * Запись героев заменяет блок целиком: сохранённые цитаты с говорящим, которого среди новых героев
@@ -881,6 +1001,16 @@ function applyAccept(
   plan: AcceptPlan,
   saved: StoredBookAnalysis,
 ): AnalysisWriteData {
+  const first = applyAcceptOne(data, index, plan, saved);
+  return plan.pair ? applyAcceptOne(first, plan.pair.index, plan.pair.plan, saved) : first;
+}
+
+function applyAcceptOne(
+  data: AnalysisWriteData,
+  index: number,
+  plan: AcceptPlan,
+  saved: StoredBookAnalysis,
+): AnalysisWriteData {
   const item = data.items[index];
   const accepted = withRegenTaken(
     withItem(data, index, { outcome: 'accepted' }),
@@ -892,7 +1022,7 @@ function applyAccept(
   let next: AnalysisWriteData = {
     ...accepted,
     written,
-    steps: withWriteFixes(accepted.steps, plan, item.step),
+    steps: withWriteFixes(withCastSpeakersCleared(accepted.steps, item), plan, item.step),
   };
   // `sources` записаны «Accept» блока шага 5 или самого `sources`: соседи сверяют записанное.
   if (plan.sourcesOwned) next = afterSourcesWrite(next, saved, index);
@@ -1163,13 +1293,21 @@ export class AnalysisWriteFields {
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
     index: number,
     confirm: AcceptConfirm = {},
-    { noteSeo }: { noteSeo: boolean } = { noteSeo: true },
-  ): Promise<void> {
+    {
+      noteSeo,
+      pair,
+    }: {
+      noteSeo: boolean;
+      /** «Accept all»: подтверждение показанного предложения цитат, которое идёт парой с героями. */
+      pair?: (index: number) => AcceptConfirm | null;
+    } = { noteSeo: true },
+  ): Promise<number | undefined> {
     const { expectedPrint } = confirm;
     const gate = analysisReadyGate;
     // Предложение уже не то, что видел редактор (`T174`, п.2): `hash` - про блок, а не про него.
-    const seen = (candidate: AnalysisItem) =>
-      expectedPrint === undefined || proposalPrint(candidate) === expectedPrint;
+    const seenAs = (candidate: AnalysisItem, print: string | undefined) =>
+      print === undefined || proposalPrint(candidate) === print;
+    const seen = (candidate: AnalysisItem) => seenAs(candidate, expectedPrint);
     for (let attempt = 0; attempt < PLAN_ATTEMPTS; attempt++) {
       const data = await this.read(row, gate);
       const item = data?.items[index];
@@ -1183,7 +1321,16 @@ export class AnalysisWriteFields {
       // Предел по факту (решение арбитра `F07 | F07-2b`, круг 3, B): источники изменились до замка -
       // тело (`dto.sources`) разошлось, решение пересобирается и снова приходит сюда.
       if (!sourcesOf(item, state.stored).fits) throw sourcesFull();
-      const plan = acceptPlan(data, item, state, row.language);
+      const pairIndex = pair ? quotesPairedWith(data, item, state) : null;
+      const pairConfirm = pairIndex !== null && pair ? pair(pairIndex) : null;
+      // Цитаты, не те же, что видел редактор, парой не идут: герои принимаются сами (409 по цитатам).
+      const pairing =
+        pairIndex !== null &&
+        pairConfirm !== null &&
+        seenAs(data.items[pairIndex], pairConfirm.expectedPrint)
+          ? pairIndex
+          : null;
+      const plan = acceptPlan(data, item, state, row.language, pairing);
       const dto = plan.dto;
       const again = { retry: false };
       let readerId: string | null = null;
@@ -1209,11 +1356,26 @@ export class AnalysisWriteFields {
             // изменились - пересобрать.
             const published = (await this.state(tx, row.bookVersionId, true)).published;
             readerId = await acceptReader(tx, row.bookVersionId, 'analysis', published, confirm);
+            // Парные цитаты остались теми же предложениями и тем же блоком: нет - решение без пары.
+            if (pairing !== null) {
+              const other = current.items[pairing];
+              if (
+                other?.outcome !== 'proposed' ||
+                other.regen ||
+                other.hash !== data.items[pairing].hash ||
+                !seenAs(other, pairConfirm?.expectedPrint) ||
+                blockPrint(targetValue(before, 'keyQuotes')) !== other.hash
+              ) {
+                again.retry = true;
+                return false;
+              }
+            }
             const replanned = acceptPlan(
               current,
               proposal,
               { stored: before, published },
               row.language,
+              pairing,
             );
             if (stableJson(replanned.dto) !== stableJson(dto)) {
               again.retry = true;
@@ -1230,7 +1392,7 @@ export class AnalysisWriteFields {
         if (written) {
           // «Accept all» зовёт с `noteSeo: false` и отмечает SEO один раз после прохода.
           if (noteSeo) await this.noteSeo(row, gate);
-          return;
+          return pairing ?? undefined;
         }
       } catch (error) {
         if (error instanceof AnalysisRunGone) throw notProposed();
@@ -1448,8 +1610,28 @@ export class AnalysisWriteFields {
           kind === 'force'
             ? planStep(current, step, { ...state, published: true }, row.language, refusal, only)
             : real;
-        if (kind === 'force' && refusal !== null) {
-          for (const index of real.writes) all.refused.set(index, [...refusal.errors]);
+        if (kind === 'force') {
+          const regen = only !== undefined;
+          for (const index of real.writes) {
+            const target = current.items[index].target;
+            if (refusal !== null) all.refused.set(index, refusalFor(refusal, regen, target));
+          }
+          if (regen) {
+            // Принудительный план считает блоки опубликованными: `speakerWrites` в нём молчит, и
+            // ошибки сирот у предложений перегенерации - ложные (`T259` (г)). Записываемый блок
+            // теряет только их (говорящих снимет сама запись), прочие ошибки остаются; остальные
+            // предложения берут флаги настоящего плана.
+            const fixed = real.linked.includes('keyQuotes');
+            for (const index of all.proposals) {
+              const flags = real.writes.includes(index)
+                ? (all.refused.get(index) ?? []).filter(
+                    (error) => !(fixed && isSpeakerPath(error.split(':', 1)[0])),
+                  )
+                : (real.refused.get(index) ?? []);
+              if (flags.length > 0) all.refused.set(index, flags);
+              else all.refused.delete(index);
+            }
+          }
         }
         await this.save(tx, row.id, gate, applyPlan(current, all, state.stored, null));
         return 'settled';
@@ -1549,7 +1731,12 @@ export function applyPlan(
   }
   for (const index of plan.empty) patch(index, { outcome: 'none', value: null });
   // Отрезанные `themeKeys` - всегда ключи тем: правка шага тем, а не шага блока (`F07-2b`, хвост г).
-  const steps = withWriteFixes(data.steps, plan, CAST_STEP);
+  // Взятый итог цитат снимает прежние причины о говорящих шага героев до причин самой записи (`T259`).
+  const taken = plan.writes.reduce(
+    (acc, index) => withCastSpeakersCleared(acc, items[index]),
+    data.steps,
+  );
+  const steps = withWriteFixes(taken, plan, CAST_STEP);
   if (saved) {
     for (const block of plan.linked) written[block] = blockPrint(targetValue(saved, block));
   }

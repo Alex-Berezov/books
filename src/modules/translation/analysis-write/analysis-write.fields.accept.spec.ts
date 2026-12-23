@@ -2397,3 +2397,284 @@ describe('LEGACY-514: «Accept all» after the links of the run were filtered (T
     expect(h.db.stored.characters?.[0].themeKeys).toEqual(['gone', 'loss']);
   });
 });
+
+// `T259`: «Accept all» героев и цитат одной записью, ложный флаг цитат, снятие причин шага героев.
+describe('heroes and quotations that refuse each other (T259)', () => {
+  const CARL = { key: 'carl', name: 'Carl', role: 'secondary' as const, description: 'd' };
+  const OLD = [{ ...QUOTE, speakerKey: 'boris' }];
+  const NEXT = [{ text: 'Carl spoke.', chapter: 2, interpretation: 'i', speakerKey: 'carl' }];
+  const stored: StoredBookAnalysis = {
+    ...EMPTY_BOOK_ANALYSIS,
+    characters: [ANNA, BORIS],
+    keyQuotes: OLD,
+  };
+  const pairData = (quotes: unknown[] = NEXT, quotesHash: string = blockPrint(OLD)) =>
+    runData(
+      [
+        item('characters', { hash: blockPrint(stored.characters), value: [ANNA, CARL] }),
+        item('keyQuotes', { hash: quotesHash, value: quotes as AnalysisItem['value'] }),
+      ],
+      null,
+      { characters: true, keyQuotes: false },
+      { characters: blockPrint(stored.characters), keyQuotes: blockPrint(OLD) },
+    );
+  const shown = () => ({ noteSeo: false, pair: () => ({}) });
+
+  it('«Accept» of the characters alone: the quotations of the editor keep the old speaker - 409', async () => {
+    const h = harness(pairData(), stored, checkRefs);
+    expect((await h.codeOf(h.fields.accept(ROW, 0))).code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('«Accept all»: the characters and the quotations of the new speaker are one write', async () => {
+    const h = harness(pairData(), stored, checkRefs);
+    await expect(h.fields.accept(ROW, 0, {}, shown())).resolves.toBe(1);
+    expect(h.saveGuarded).toHaveBeenCalledTimes(1);
+    expect(h.db.stored.characters).toEqual([ANNA, CARL]);
+    expect(h.db.stored.keyQuotes).toEqual(NEXT);
+    expect(checkAnalysisRefs(h.db.stored)).toEqual([]);
+    expect(h.run().items.map((i) => i.outcome)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('the quotations are not shown to the editor: no pair, 409', async () => {
+    const h = harness(pairData(), stored, checkRefs);
+    const refused = await h.codeOf(
+      h.fields.accept(ROW, 0, {}, { noteSeo: false, pair: () => null }),
+    );
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('a speaker of the quotations is not among the new characters: no pair, 409', async () => {
+    const ghost = [{ ...NEXT[0], speakerKey: 'ghost' }];
+    const h = harness(pairData(ghost), stored, checkRefs);
+    const refused = await h.codeOf(h.fields.accept(ROW, 0, {}, shown()));
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('the quotations proposal is stale (the block changed after it): no pair, 409', async () => {
+    const h = harness(pairData(NEXT, blockPrint([QUOTE])), stored, checkRefs);
+    const refused = await h.codeOf(h.fields.accept(ROW, 0, {}, shown()));
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('a published version: no pair, the characters alone - 409, nothing is written', async () => {
+    const h = harness(pairData(), stored, checkRefs);
+    h.db.published = true;
+    const confirm = { expectedPrint: proposalPrint(h.run().items[0]), readerId: 'editor' };
+    const refused = await h.codeOf(
+      h.fields.accept(ROW, 0, confirm, { noteSeo: false, pair: () => ({ readerId: 'editor' }) }),
+    );
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('the print of the quotations the editor saw differs: the characters go alone - 409 by the references, not "changed"', async () => {
+    const h = harness(pairData(), stored, checkRefs);
+    const refused = await h.codeOf(
+      h.fields.accept(ROW, 0, {}, { noteSeo: false, pair: () => ({ expectedPrint: 'other' }) }),
+    );
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('the print of the quotations matches: paired; they change between the read and the lock: replanned without the pair', async () => {
+    const print = proposalPrint(harness(pairData(), stored).run().items[1]);
+    const ok = harness(pairData(), stored, checkRefs);
+    await expect(
+      ok.fields.accept(ROW, 0, {}, { noteSeo: false, pair: () => ({ expectedPrint: print }) }),
+    ).resolves.toBe(1);
+
+    const h = harness(pairData(), stored, (db, call, dto) => {
+      checkRefs(db, call, dto);
+      if (call !== 1) return;
+      const data = readAnalysisData(db.row.data);
+      db.row.data = JSON.parse(
+        JSON.stringify(
+          analysisDataJson(
+            withItem(data, 1, {
+              pendingSources: [{ url: 'https://x.test/a', title: 'a' }] as never,
+            }),
+          ),
+        ),
+      ) as unknown;
+    });
+    const refused = await h.codeOf(
+      h.fields.accept(ROW, 0, {}, { noteSeo: false, pair: () => ({ expectedPrint: print }) }),
+    );
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('the editor changed the quotations between the read and the lock: the pair is dropped, the characters are accepted alone, the quotations of the editor stay', async () => {
+    const edited = [{ ...QUOTE, interpretation: 'e' }];
+    const h = harness(pairData(), stored, (db, call) => {
+      if (call === 1) db.stored = { ...db.stored, keyQuotes: edited };
+    });
+    await expect(h.fields.accept(ROW, 0, {}, shown())).resolves.toBeUndefined();
+    expect(h.db.stored.keyQuotes).toEqual(edited);
+    expect(h.db.stored.characters).toEqual([ANNA, CARL]);
+    expect(h.run().items.map((i) => i.outcome)).toEqual(['accepted', 'proposed']);
+  });
+
+  // (л): одно определение ждущих героев - устаревшее предложение говорящего держит (409 обратим).
+  it('a stale proposal of the characters still holds the speaker of the quotations', async () => {
+    const saved = [ANNA];
+    const value = [{ ...QUOTE, speakerKey: 'boris' }];
+    const data = runData(
+      [
+        item('characters', { hash: blockPrint([BORIS]), value: [ANNA, BORIS] }),
+        item('keyQuotes', { hash: blockPrint(null), value }),
+      ],
+      null,
+    );
+    const h = harness(data, { ...EMPTY_BOOK_ANALYSIS, characters: saved }, checkRefs);
+    expect((await h.codeOf(h.fields.accept(ROW, 1))).code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored.keyQuotes).toBeNull();
+  });
+
+  describe('the flag of the quotations whose speaker waits for the editor (в)', () => {
+    const state = { stored: { ...EMPTY_BOOK_ANALYSIS, characters: [ANNA] }, published: false };
+    const SPEAKER = 'keyQuotes.0.speakerKey: unknown character key "boris"';
+    const refusal = (...errors: string[]) => ({ blocks: new Set(['keyQuotes']), errors });
+    const flagged = (items: AnalysisItem[], errors: string[]) => {
+      const data = runData(
+        [
+          ...items,
+          item('keyQuotes', {
+            outcome: 'waiting',
+            value: [{ ...QUOTE, speakerKey: 'boris' }] as AnalysisItem['value'],
+          }),
+        ],
+        null,
+        { keyQuotes: true },
+        { keyQuotes: blockPrint(null) },
+      );
+      const plan = planStep(data, 2, state, 'en', refusal(...errors));
+      return plan.refused.get(data.items.length - 1);
+    };
+    const heroes = (patch: Partial<AnalysisItem> = {}) =>
+      item('characters', { hash: blockPrint([ANNA]), value: [ANNA, BORIS], ...patch });
+
+    it('one fresh proposal of the characters holds the speaker: no flag', () => {
+      expect(flagged([heroes()], [SPEAKER])).toBeUndefined();
+    });
+
+    it('the other errors of the block stay when the speaker is held', () => {
+      expect(flagged([heroes()], [SPEAKER, 'keyQuotes.1.text: bad'])).toEqual([
+        'keyQuotes.1.text: bad',
+      ]);
+    });
+
+    it.each([
+      ['waiting', [heroes({ outcome: 'waiting' })]],
+      [
+        'regenerating',
+        [heroes({ regen: { operationId: 'op2', remark: null, pending: null, previous: null } })],
+      ],
+    ])(
+      'a proposal of the characters that is %s cannot be accepted: it holds nobody - the flag stays',
+      (_name, items) => {
+        expect(flagged(items, [SPEAKER])).toEqual([SPEAKER]);
+      },
+    );
+
+    it('a speaker is read from the quotation by the path of the error, not from the message', () => {
+      expect(flagged([heroes()], ['keyQuotes.0.speakerKey: any wording at all'])).toBeUndefined();
+    });
+
+    it.each([
+      ['stale', [heroes({ hash: blockPrint([BORIS]) })]],
+      [
+        'with an import flag',
+        [heroes({ remarks: [codeRemark('IMPORT_INVALID', 'characters.0', 'x')] })],
+      ],
+      ['two proposals', [heroes(), heroes()]],
+      ['not holding the speaker', [heroes({ value: [ANNA] })]],
+      ['no proposal', []],
+    ])('%s: the flag stays', (_name, items) => {
+      expect(flagged(items, [SPEAKER])).toEqual([SPEAKER]);
+    });
+  });
+
+  // (г): перегенерация героев несёт только ссылки героев и говорящих, не чужие ошибки отказа.
+  it('a regenerated characters proposal takes only the hero and speaker errors of the refusal', () => {
+    const regen = { operationId: 'op2', remark: null, pending: null, previous: null };
+    const data = runData(
+      [item('characters', { outcome: 'waiting', value: [ANNA], regen })],
+      null,
+      { characters: true },
+      { characters: blockPrint([ANNA, BORIS]) },
+    );
+    const speaker = 'keyQuotes.0.speakerKey: unknown character key "boris"';
+    const plan = planStep(
+      data,
+      1,
+      { stored: { ...EMPTY_BOOK_ANALYSIS, characters: [ANNA, BORIS] }, published: false },
+      'en',
+      { blocks: new Set(['characters']), errors: ['facts.narrator: too long', speaker] },
+      0,
+    );
+    expect(plan.refused.get(0)).toEqual([speaker]);
+  });
+
+  it('a regenerated quotations proposal keeps the errors of its own block', () => {
+    const regen = { operationId: 'op2', remark: null, pending: null, previous: null };
+    const data = runData(
+      [item('keyQuotes', { outcome: 'waiting', value: NEXT as AnalysisItem['value'], regen })],
+      null,
+      { keyQuotes: true },
+      { keyQuotes: blockPrint(OLD) },
+    );
+    const plan = planStep(
+      data,
+      2,
+      { stored, published: false },
+      'en',
+      { blocks: new Set(['keyQuotes']), errors: ['keyQuotes.0.text: too long'] },
+      0,
+    );
+    expect(plan.refused.get(0)).toEqual(['keyQuotes.0.text: too long']);
+  });
+
+  // (п) шага 1: итог цитат со своими причинами заменил нумерацию - прежние причины записи героев сняты.
+  describe('reasons of the characters step about speakers after the quotations are taken', () => {
+    const fix = (path: string) => ({ code: 'IMPORT_INVALID' as const, path, note: 'n' });
+    const step = (n: 1 | 2, dropped: ReturnType<typeof fix>[]) => ({
+      step: n,
+      verdict: 'ok' as const,
+      remarks: [],
+      attempt: 1 as const,
+      outcome: 'done' as const,
+      failedReason: null,
+      authorModel: 'a',
+      review: { kind: 'answered' as const, model: 'r' },
+      source: 'text' as const,
+      dropped,
+    });
+    const accept = async (pendingSpeakers: ReturnType<typeof fix>[] | null) => {
+      const keyQuotes = [QUOTE];
+      const data = {
+        ...runData(
+          [item('keyQuotes', { hash: blockPrint(keyQuotes), value: [{ ...QUOTE, text: 'N' }] })],
+          null,
+        ),
+        steps: [step(1, [fix('keyQuotes.4.speakerKey'), fix('characters.0.name')]), step(2, [])],
+      };
+      data.items[0] = { ...data.items[0], pendingSpeakers };
+      const h = harness(data, { ...EMPTY_BOOK_ANALYSIS, keyQuotes });
+      await h.fields.accept(ROW, 0);
+      return h.run().steps[0].dropped.map((f) => f.path);
+    };
+
+    it('the result carries its own reasons: the old speaker reasons of step 1 go, other reasons stay', async () => {
+      expect(await accept([fix('keyQuotes.0.speakerKey')])).toEqual(['characters.0.name']);
+    });
+
+    it('the result without its own reasons (a record before T258): nothing is taken away', async () => {
+      expect(await accept(null)).toEqual(['keyQuotes.4.speakerKey', 'characters.0.name']);
+    });
+  });
+});

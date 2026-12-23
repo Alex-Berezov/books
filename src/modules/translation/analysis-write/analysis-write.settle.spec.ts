@@ -16,7 +16,12 @@ import {
   readAnalysisData,
   targetValue,
 } from './analysis-write.data';
-import { analysisRunGate, AnalysisWriteFields, PLAN_ATTEMPTS } from './analysis-write.fields';
+import {
+  analysisRegenGate,
+  analysisRunGate,
+  AnalysisWriteFields,
+  PLAN_ATTEMPTS,
+} from './analysis-write.fields';
 import { StepRecord, withoutInvalid, withStep } from './analysis-write.handler';
 import type { SeoCoverage } from '../../seo-core/seo-coverage';
 import { analysisPage } from '../../seo-core/seo-pages';
@@ -707,5 +712,96 @@ describe('SEO after a step is written (F09-5)', () => {
     expect(h.usage.warn).toHaveBeenCalledWith(
       'SEO usage of analysis run d1 not updated: Error: current transaction is aborted',
     );
+  });
+});
+
+// `T259` (г): принудительный план считает блоки опубликованными и не снимает сирот - предложение
+// перегенерации не получает ложного флага, которого настоящее состояние не даёт.
+describe('the forced plan after the attempts are spent (T259)', () => {
+  it('a regenerated characters block that the run writes is a clean proposal: no false orphan flag', async () => {
+    const BORIS_QUOTE = { ...QUOTE, speakerKey: 'boris' };
+    const stored: StoredBookAnalysis = { ...EMPTY_BOOK_ANALYSIS, keyQuotes: [BORIS_QUOTE] };
+    const regen = { operationId: 'op2', remark: null, pending: null, previous: null };
+    const base = startData(stored);
+    const data: AnalysisWriteData = {
+      ...base,
+      owns: { ...base.owns, characters: true, keyQuotes: false },
+      items: [
+        {
+          target: 'characters',
+          step: 1,
+          verdict: 'ok',
+          remarks: [],
+          review: null,
+          outcome: 'waiting',
+          hash: null,
+          value: [ANNA],
+          failedReason: null,
+          links: false,
+          regen,
+          regenFailedReason: null,
+        } as unknown as AnalysisWriteData['items'][number],
+      ],
+    };
+    // Право хода на цитаты чередуется между решением и замком: решение каждый раз расходится.
+    const h = harness(data, stored, (db, call) => {
+      const current = readAnalysisData(db.row.data);
+      db.row.data = JSON.parse(
+        JSON.stringify(
+          analysisDataJson({ ...current, owns: { ...current.owns, keyQuotes: call % 2 === 1 } }),
+        ),
+      ) as unknown;
+    });
+    h.db.row.status = 'ready';
+    const row = { id: 'd1', bookVersionId: 'v1', language: 'en' as const };
+    await expect(h.fields.settleStep(row, analysisRegenGate('op2', 0), 1, 0)).resolves.toBe(
+      'settled',
+    );
+    expect(h.saveGuarded).toHaveBeenCalledTimes(PLAN_ATTEMPTS);
+    expect(h.run().items[0]).toMatchObject({ outcome: 'proposed', verdict: 'ok', remarks: [] });
+    expect(h.db.stored).toEqual(stored);
+  });
+});
+
+// `T259` (п) шага 1 на пути хода: итог цитат со своими причинами записан в пустой блок.
+describe('speaker reasons of the characters step when a regenerated quotations result is written (T259)', () => {
+  it('the old speaker reasons of step 1 go, the other reasons stay', async () => {
+    const regen = { operationId: 'op2', remark: null, pending: null, previous: null };
+    const fix = (path: string) => ({ code: 'IMPORT_INVALID' as const, path, note: 'n' });
+    const base = startData(EMPTY_BOOK_ANALYSIS);
+    const record1 = record(1, {}).step;
+    const record2 = record(2, {}).step;
+    const data: AnalysisWriteData = {
+      ...base,
+      steps: [
+        { ...record1, dropped: [fix('keyQuotes.4.speakerKey'), fix('characters.0.name')] },
+        record2,
+      ],
+      items: [
+        {
+          target: 'keyQuotes',
+          step: 2,
+          verdict: 'ok',
+          remarks: [],
+          review: null,
+          outcome: 'waiting',
+          hash: null,
+          value: [QUOTE],
+          failedReason: null,
+          links: false,
+          regen,
+          regenFailedReason: null,
+          pendingSpeakers: [fix('keyQuotes.0.speakerKey')],
+        } as unknown as AnalysisWriteData['items'][number],
+      ],
+    };
+    const h = harness(data);
+    h.db.row.status = 'ready';
+    const row = { id: 'd1', bookVersionId: 'v1', language: 'en' as const };
+    await expect(h.fields.settleStep(row, analysisRegenGate('op2', 0), 2, 0)).resolves.toBe(
+      'settled',
+    );
+    expect(h.run().items[0].outcome).toBe('written');
+    expect(h.run().steps[0].dropped.map((f) => f.path)).toEqual(['characters.0.name']);
   });
 });
