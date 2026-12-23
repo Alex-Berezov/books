@@ -306,7 +306,8 @@ export interface AnalysisRegen {
   pending: PendingStep | null;
   /**
    * Снимок входа шага перегенерации (`T261`): пишется до вызова автора и держит вход тем же, пока
-   * операция жива. Нет - запись до `T261` (вход живой, как был).
+   * операция жива. Нет - запись до `T261` (вход живой, как был); с `T261` снимок берётся при первом
+   * проходе шага, а не при постановке операции.
    */
   input?: RegenInput;
   /**
@@ -902,7 +903,7 @@ export function withRegenTaken(
  * героев и перегенерация цитат нумеруют разные блоки, и замена по коду и пути затёрла бы причину о
  * другой цитате под тем же номером (`T256`). Такие причины добавляются.
  */
-const SPEAKER_PATH = /^keyQuotes\.\d+\.speakerKey$/;
+const SPEAKER_PATH = /^keyQuotes\.(\d+)\.speakerKey$/;
 
 /**
  * Взятый итог перегенерации цитат заменил блок: прежние причины шага о говорящих описывают прежнюю
@@ -931,9 +932,12 @@ export const isSpeakerPath = (path: string): boolean => SPEAKER_PATH.test(path);
 
 /** Номер цитаты в пути говорящего (`keyQuotes.N.speakerKey`); не путь говорящего - `null`. */
 export const speakerPathIndex = (path: string): number | null => {
-  const match = /^keyQuotes\.(\d+)\.speakerKey$/.exec(path);
+  const match = SPEAKER_PATH.exec(path);
   return match ? Number(match[1]) : null;
 };
+
+/** Путь из ошибки или причины вида `path: сообщение` (до первого двоеточия). */
+export const errorPath = (text: string): string => text.split(':', 1)[0];
 
 /** Причина о говорящем цитаты (`SPEAKER_PATH`). */
 export const isSpeakerFix = (fix: StepFix): boolean => isSpeakerPath(fix.path);

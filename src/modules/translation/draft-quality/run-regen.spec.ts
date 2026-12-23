@@ -44,6 +44,20 @@ describe('acceptInTurn', () => {
     });
   });
 
+  it('a paired item written by the same call counts as written (T260)', async () => {
+    const next = jest.fn().mockReturnValueOnce(0).mockReturnValueOnce(5).mockReturnValue(null);
+    const accept = jest
+      .fn()
+      .mockResolvedValueOnce({ paired: 1 })
+      .mockRejectedValueOnce(new ConflictException({ code: 'C' }));
+    const error = await failure(acceptInTurn(next, accept));
+    expect((error as ConflictException).getResponse()).toEqual({
+      code: 'C',
+      acceptedIndexes: [0, 1],
+      stoppedIndex: 5,
+    });
+  });
+
   it('the default (summary): 400 and 404 come out as they were - the same object, no acceptedIndexes', async () => {
     for (const refusal of [new BadRequestException({ code: 'B' }), new NotFoundException('gone')]) {
       const accept = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal);

@@ -82,6 +82,7 @@ import {
   StepSource,
   stepKey,
   BLOCK_NAMES,
+  errorPath,
 } from './analysis-write.data';
 import {
   analysisRegenGate,
@@ -143,7 +144,7 @@ export function remarksOfTarget(
     const block = blockOfPath(r.where);
     if (!BLOCK_NAMES.has(block)) return true;
     if (!target.startsWith('facts.')) return block === target;
-    const path = r.where.split(':', 1)[0];
+    const path = errorPath(r.where);
     return path === 'facts' || path === target || path.startsWith(`${target}.`);
   });
 }

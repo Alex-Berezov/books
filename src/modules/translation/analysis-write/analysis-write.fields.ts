@@ -52,6 +52,7 @@ import {
   proposalPrint,
   readAnalysisData,
   speakerPathIndex,
+  errorPath,
   StepFix,
   targetValue,
   THEMES_STEP,
@@ -765,7 +766,7 @@ function quotesPairedWith(
 
 /** Ошибка отказа о ссылке героя или говорящего - то, что несёт предложение героев перегенерации. */
 const isCastLinkError = (error: string): boolean =>
-  blockOfPath(error) === 'characters' || isSpeakerPath(error.split(':', 1)[0]);
+  blockOfPath(error) === 'characters' || isSpeakerPath(errorPath(error));
 
 /**
  * Ошибки отказа, которые несёт предложение блока `target`: перегенерация - свои ошибки блока и ссылки
@@ -793,7 +794,7 @@ function withoutHeldSpeakers(
 ): string[] {
   // Говорящий - у цитаты по номеру из пути ошибки, а не из текста сообщения проверки ссылок.
   const speakerOf = (error: string): string | null | undefined => {
-    const index = speakerPathIndex(error.split(':', 1)[0]);
+    const index = speakerPathIndex(errorPath(error));
     if (index === null || !Array.isArray(quotes)) return undefined;
     return (quotes[index] as { speakerKey?: string | null } | undefined)?.speakerKey ?? null;
   };
@@ -1351,6 +1352,7 @@ export class AnalysisWriteFields {
             if (pairing !== null) {
               const other = current.items[pairing];
               if (
+                published ||
                 other?.outcome !== 'proposed' ||
                 other.regen ||
                 other.hash !== data.items[pairing].hash ||
@@ -1616,7 +1618,7 @@ export class AnalysisWriteFields {
             for (const index of all.proposals) {
               const flags = real.writes.includes(index)
                 ? (all.refused.get(index) ?? []).filter(
-                    (error) => !(fixed && isSpeakerPath(error.split(':', 1)[0])),
+                    (error) => !(fixed && isSpeakerPath(errorPath(error))),
                   )
                 : (real.refused.get(index) ?? []);
               if (flags.length > 0) all.refused.set(index, flags);
@@ -1696,11 +1698,7 @@ export function applyPlan(
     const remarks = [
       ...item.remarks,
       ...(errors ?? []).map((error) =>
-        codeRemark(
-          'IMPORT_INVALID',
-          error.split(':', 1)[0],
-          `The analysis refused this write: ${error}`,
-        ),
+        codeRemark('IMPORT_INVALID', errorPath(error), `The analysis refused this write: ${error}`),
       ),
       ...(full
         ? [

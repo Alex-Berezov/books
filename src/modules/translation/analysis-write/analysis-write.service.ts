@@ -466,7 +466,7 @@ export class AnalysisWriteService {
           setReason(reasons, index);
           if (typeof paired === 'number') setReason(reasons, paired);
           onWrite();
-          return true;
+          return typeof paired === 'number' ? { paired } : true;
         } catch (error) {
           if (!(error instanceof ConflictException)) throw error;
           // 409 хода, а не пункта: ход отбросили или он больше не `ready`.

@@ -2471,6 +2471,20 @@ describe('heroes and quotations that refuse each other (T259)', () => {
     expect(h.db.stored).toEqual(stored);
   });
 
+  // `T260` (из `T259`): флаг публикации под замком - версию опубликовали между чтением и замком.
+  it('the version is published between the read and the lock: the pair is dropped, nothing is written', async () => {
+    const h = harness(pairData(), stored, (db, call, dto) => {
+      if (call === 1) db.published = true;
+      checkRefs(db, call, dto);
+    });
+    const confirm = { expectedPrint: proposalPrint(h.run().items[0]), readerId: 'editor' };
+    const refused = await h.codeOf(
+      h.fields.accept(ROW, 0, confirm, { noteSeo: false, pair: () => ({ readerId: 'editor' }) }),
+    );
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
   it('the print of the quotations the editor saw differs: the characters go alone - 409 by the references, not "changed"', async () => {
     const h = harness(pairData(), stored, checkRefs);
     const refused = await h.codeOf(

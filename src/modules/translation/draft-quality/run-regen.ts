@@ -203,12 +203,12 @@ export function regenFieldsOf(
  */
 export async function acceptInTurn(
   next: (accepted: readonly number[]) => Promise<number | null> | number | null,
-  accept: (index: number) => Promise<boolean | void>,
+  accept: (index: number) => Promise<boolean | void | { paired: number }>,
   options: { anyHttp?: boolean } = {},
 ): Promise<number[]> {
   const accepted: number[] = [];
   for (let index = await next(accepted); index !== null; index = await next(accepted)) {
-    let taken: boolean | void;
+    let taken: boolean | void | { paired: number };
     try {
       taken = await accept(index);
     } catch (error) {
@@ -231,6 +231,8 @@ export async function acceptInTurn(
     }
     // `false` - предложение пропущено (`next` его больше не выбирает), записанным оно не считается.
     if (taken !== false) accepted.push(index);
+    // Пара, записанная тем же вызовом («Accept all» героев с цитатами, `T259` (з)), - тоже записана.
+    if (typeof taken === 'object') accepted.push(taken.paired);
   }
   return accepted;
 }
