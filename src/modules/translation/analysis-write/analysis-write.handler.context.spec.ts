@@ -107,3 +107,46 @@ describe('AnalysisWriteHandler.contextOf - original titles (T182)', () => {
     );
   });
 });
+
+// `T258` (и), (м): возобновлённый шаг идёт по снимку героев, а не по живому анализу.
+describe('AnalysisWriteHandler.contextOf - the cast snapshot of a resumed step (T258)', () => {
+  const live = [{ key: 'sibyl', name: 'Sibyl edited', role: 'secondary' }];
+  const handlerWith = () => {
+    const prisma = {
+      bookVersion: {
+        findUnique: jest.fn().mockResolvedValue({ title: 'B', author: 'A', originalTitle: null }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      bookGlossary: { findUnique: jest.fn() },
+      seoKeyword: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const fields = {
+      state: jest.fn().mockResolvedValue({ stored: { characters: live, mainIdea: 'Idea.' } }),
+    };
+    return new AnalysisWriteHandler(
+      prisma as unknown as PrismaService,
+      {} as LlmService,
+      {} as LlmTaskService,
+      {} as DossierDemandService,
+      {} as ContentDraftService,
+      fields as unknown as AnalysisWriteFields,
+      {} as SourceFetcherService,
+    );
+  };
+  const row = { bookVersionId: 'v1', language: 'en', glossaryId: null } as unknown as ContentDraft;
+  const data = emptyAnalysisData({}, {});
+
+  it('no snapshot: the live saved characters', async () => {
+    const context = await handlerWith().contextOf(row, {}, data);
+    expect(context.stored.characters).toEqual(live);
+  });
+
+  it('a snapshot: its saved characters; the rest of the analysis is live', async () => {
+    const cast = { stored: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }] };
+    const context = await handlerWith().contextOf(row, {}, data, cast);
+    expect(context.stored.characters).toEqual(cast.stored);
+    expect(context.stored.mainIdea).toBe('Idea.');
+    const none = await handlerWith().contextOf(row, {}, data, { stored: [] });
+    expect(none.stored.characters).toBeNull();
+  });
+});

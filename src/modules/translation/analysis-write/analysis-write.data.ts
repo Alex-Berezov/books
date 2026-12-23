@@ -285,6 +285,12 @@ export interface AnalysisItem {
    * объединением с сохранёнными по адресу (решение арбитра `F07 | F07-2b`, п.1).
    */
   pendingSources?: AnalysisSource[] | null;
+  /**
+   * Причины снятия говорящих итога перегенерации цитат (`keyQuotes.N.speakerKey`) - нумерация его
+   * блока: записью или «Accept» итога прежние причины шага о говорящих снимаются, эти остаются
+   * (`withRegenTaken`, `T258`). Нет - блок не цитат или итог уже взят.
+   */
+  pendingSpeakers?: StepFix[] | null;
   /** Элемент не той формы - сохранён как был, место в `items` не сдвигается. */
   broken?: unknown;
 }
@@ -304,11 +310,23 @@ export interface AnalysisRegen {
   previous: AnalysisItem | null;
 }
 
+/**
+ * Сохранённые герои, которыми шаг писался (`T258`), - на момент первого оплаченного текста. Вход
+ * проверяющей ищется по телу запроса, а выбор «весь текст или краткие содержания» - по длине
+ * запроса автора: правка героев редактором, пока шаг ждёт батч, иначе сменила бы вход и оплатила
+ * вторую проверку.
+ */
+export interface CastSnapshot {
+  stored: NonNullable<StepBlocks['characters']>;
+}
+
 /** Оплаченный текст шага до итога (как `PendingText` хода пересказа, решение `F06 | F06-2`, Р3). */
 export interface PendingStep {
   key: string;
   operationId: string;
   resume: QualityLoopResume<StepDraft>;
+  /** Снимок героев шага; нет - запись до `T258`, шаг идёт по живому анализу. */
+  cast?: CastSnapshot;
 }
 
 export interface AnalysisWriteData {
@@ -547,6 +565,7 @@ function pendingOf(v: unknown): PendingStep | null {
   }
   const checked = isRecord(v.resume.checked) ? v.resume.checked : null;
   const review = checked ? reviewOf(checked.review) : null;
+  const cast = castSnapshotOf(v.cast);
   return {
     key,
     operationId,
@@ -556,7 +575,13 @@ function pendingOf(v: unknown): PendingStep | null {
       authorModel,
       ...(checked && review ? { checked: { remarks: remarksOf(checked.remarks), review } } : {}),
     },
+    ...(cast ? { cast } : {}),
   };
+}
+
+function castSnapshotOf(v: unknown): CastSnapshot | null {
+  if (!isRecord(v) || !Array.isArray(v.stored)) return null;
+  return { stored: blocksOf({ characters: v.stored }).characters ?? [] };
 }
 
 function stepRecordOf(v: unknown): AnalysisStep[] {
@@ -623,6 +648,7 @@ function itemOf(v: unknown): AnalysisItem {
     pendingDropped: Array.isArray(v.pendingDropped) ? droppedQuotesOf(v.pendingDropped) : null,
     pendingLinks: linksOf(v.pendingLinks),
     pendingSources: sourceListOf(v.pendingSources),
+    pendingSpeakers: Array.isArray(v.pendingSpeakers) ? fixesOf(v.pendingSpeakers) : null,
   };
 }
 
@@ -739,6 +765,8 @@ export interface RegenResult {
   links?: ThemeLinks | null;
   /** Проверенные источники блока шага 5, иначе `null`. */
   sources?: AnalysisSource[] | null;
+  /** Причины снятия говорящих итога перегенерации цитат (`AnalysisItem.pendingSpeakers`), иначе `null`. */
+  speakers?: StepFix[] | null;
 }
 
 /**
@@ -766,6 +794,7 @@ export function withRegenerated(
     pendingDropped: result.droppedQuotes,
     pendingLinks: result.links ?? null,
     pendingSources: result.sources ?? null,
+    pendingSpeakers: result.speakers ?? null,
     regen: current.regen
       ? { ...current.regen, pending: null, previous: { ...current, regen: null } }
       : null,
@@ -788,6 +817,7 @@ export function withoutRegen(
     ...restored,
     regen: null,
     pendingDropped: restored.pendingDropped ?? null,
+    pendingSpeakers: restored.pendingSpeakers ?? null,
     regenFailedReason: failedReason ?? restored.regenFailedReason,
   });
 }
@@ -809,7 +839,9 @@ export function withRegenTaken(
       pendingDropped: null,
       pendingLinks: null,
       pendingSources: null,
+      pendingSpeakers: null,
     }),
+    steps: withSpeakersTaken(data.steps, item),
     // Связи новых тем входят в связи хода только взятым итогом (решение арбитра `F07 | F07-2b`,
     // п.3) - слиянием по герою и цитате: пустой ответ о связях не стирает связи, на которых стоят
     // ещё не принятые предложения героев и цитат.
@@ -836,6 +868,34 @@ export function withRegenTaken(
  */
 const SPEAKER_PATH = /^keyQuotes\.\d+\.speakerKey$/;
 
+/**
+ * Взятый итог перегенерации цитат заменил блок: прежние причины шага о говорящих описывают прежнюю
+ * нумерацию и снимаются, остаются причины самого итога (решение арбитра `T256 | qa-круг-2`, Q2 B;
+ * `T258`). Причины, которые добавит сама запись, идут после (`withWriteFixes`).
+ */
+function withSpeakersTaken(
+  steps: AnalysisWriteData['steps'],
+  item: AnalysisItem,
+): AnalysisWriteData['steps'] {
+  const own = item.pendingSpeakers;
+  if (item.target !== 'keyQuotes' || !own) return steps;
+  const kept = new Set(own.map(fullFixKey));
+  return steps.map((s) =>
+    s.step === item.step
+      ? {
+          ...s,
+          dropped: s.dropped.filter((f) => !isSpeakerFix(f) || kept.has(fullFixKey(f))),
+        }
+      : s,
+  );
+}
+
+/** Причина о говорящем цитаты (`SPEAKER_PATH`). */
+export const isSpeakerFix = (fix: StepFix): boolean => SPEAKER_PATH.test(fix.path);
+
+/** Причина целиком (код, путь, текст) - ключ «совпала целиком, не повторять». */
+const fullFixKey = (fix: StepFix): string => `${fix.code}\u0000${fix.path}\u0000${fix.note}`;
+
 /** Путь говорящего цитаты `index` - тот, что пишет проверка ссылок (`book-analysis-refs.ts`). */
 export const speakerPath = (index: number): string => `keyQuotes.${index}.speakerKey`;
 
@@ -850,15 +910,14 @@ export function withStepFixes(
 ): AnalysisWriteData['steps'] {
   if (fixes.length === 0) return steps;
   const key = (fix: StepFix) => `${fix.code}\u0000${fix.path}`;
-  const full = (fix: StepFix) => `${key(fix)}\u0000${fix.note}`;
-  const fresh = new Set(fixes.filter((fix) => !SPEAKER_PATH.test(fix.path)).map(key));
-  const added = new Set(fixes.map(full));
+  const fresh = new Set(fixes.filter((fix) => !isSpeakerFix(fix)).map(key));
+  const added = new Set(fixes.map(fullFixKey));
   return steps.map((s) =>
     s.step === step
       ? {
           ...s,
           dropped: [
-            ...s.dropped.filter((f) => !fresh.has(key(f)) && !added.has(full(f))),
+            ...s.dropped.filter((f) => !fresh.has(key(f)) && !added.has(fullFixKey(f))),
             ...fixes,
           ],
         }
@@ -884,11 +943,10 @@ export function withRegenDropped(
   // замена по коду и пути затёрла бы причину хода о другом источнике. Такие причины добавляются,
   // совпавшая целиком не повторяется (решение арбитра `F07 | F07-2b`, круг 4).
   const bySource = (fix: StepFix) => /^sources(\.|$)/.test(fix.path);
-  const full = (fix: StepFix) => `${fix.code}\u0000${fix.path}\u0000${fix.note}`;
   const present = new Set(
-    data.steps.filter((s) => s.step === step).flatMap((s) => s.dropped.map(full)),
+    data.steps.filter((s) => s.step === step).flatMap((s) => s.dropped.map(fullFixKey)),
   );
-  const added = fixes.filter((fix) => bySource(fix) && !present.has(full(fix)));
+  const added = fixes.filter((fix) => bySource(fix) && !present.has(fullFixKey(fix)));
   const replaced = withStepFixes(
     data.steps,
     step,

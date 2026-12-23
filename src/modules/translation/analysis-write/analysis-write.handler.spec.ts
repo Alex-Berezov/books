@@ -283,6 +283,56 @@ describe('AnalysisWriteHandler: a step of the run (F07-1a)', () => {
     expect(mocked(runQualityLoop).mock.calls[0][3].resume).toBeUndefined();
   });
 
+  // `T258` (и), (м): снимок героев - в оплаченном тексте; возобновлённый шаг собирает вход по нему.
+  it('the paid text keeps the cast of the step; a resumed step gets its context from that cast, a text of another step does not', async () => {
+    const resume = {
+      draft: { blocks: {}, themeLinks: null, droppedQuotes: [], fixes: [] },
+      attempt: 1 as const,
+      authorModel: 'z-ai/glm-5.3',
+    };
+    const cast = {
+      stored: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }],
+    };
+    const { handler, fields } = setup();
+    const contextOf = jest.spyOn(handler, 'contextOf').mockResolvedValue({
+      chapters: [],
+      stored: { ...EMPTY_BOOK_ANALYSIS, characters: cast.stored },
+    } as never);
+    let kept: AnalysisWriteData | null = null;
+    fields.mutate.mockImplementation(
+      (_row: unknown, _gate: unknown, fn: (d: AnalysisWriteData) => AnalysisWriteData | null) => {
+        const next = fn(dataOf());
+        if (next?.pending) kept = next;
+        return Promise.resolve({ data: next ?? dataOf(), written: true });
+      },
+    );
+    mocked(runQualityLoop).mockImplementation(
+      async (
+        _llm: unknown,
+        _op: unknown,
+        _ctx: unknown,
+        spec: { onAuthored: (a: unknown) => Promise<void> },
+      ) => {
+        await spec.onAuthored({ draft: LOOP_OK.draft, attempt: 1, authorModel: 'm' });
+        return LOOP_OK;
+      },
+    );
+    fields.read.mockResolvedValue(
+      dataOf({ pending: { key: 'step:1', operationId: OP, resume, cast } }),
+    );
+    await handler.handler.run(task(), ctx);
+    expect(contextOf).toHaveBeenCalledTimes(1);
+    expect(contextOf.mock.calls[0][3]).toEqual(cast);
+    expect(kept!.pending?.cast).toEqual(cast);
+    contextOf.mockClear();
+    fields.read.mockResolvedValue(
+      dataOf({ pending: { key: 'step:2', operationId: OP, resume, cast } }),
+    );
+    await handler.handler.run(task(), ctx);
+    expect(contextOf).toHaveBeenCalledTimes(1);
+    expect(contextOf.mock.calls[0][3]).toBeUndefined();
+  });
+
   it('the run was discarded while the author was paid: the saving of the text says so (gone) and the step ends without a write', async () => {
     const { handler, fields, tasks } = setup();
     fields.read.mockResolvedValue(dataOf());
@@ -673,6 +723,61 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
     await s.handler.handler.run(regenTask, ctx);
     const kept = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
     expect(kept.data.steps[0].dropped).toEqual([old, fresh]);
+  });
+
+  // `T258` (п): причины о говорящих итога цитат идут с ним - их оставит взятие итога.
+  it('Regenerate of the quotations: the result carries its own speaker reasons; a block of another target carries none (T258)', async () => {
+    const quotes = item({ target: 'keyQuotes', step: 2, regen });
+    const own = { code: 'IMPORT_INVALID' as const, path: 'keyQuotes.0.speakerKey', note: 'new' };
+    const other = { code: 'LIMIT_OUT' as const, path: 'keyQuotes', note: 'limit' };
+    const before = () => dataOf({ items: [quotes], steps: [stepRow(1), stepRow(2)] });
+    const s = regenSetup([quotes]);
+    s.fields.read.mockResolvedValue(before());
+    s.produce.mockResolvedValue(
+      record({
+        step: { ...stepRow(2), dropped: [own, other] },
+        draft: {
+          blocks: { keyQuotes: [{ text: 'Line.', chapter: 1 }] } as never,
+          themeLinks: null,
+          droppedQuotes: [],
+          fixes: [],
+        },
+      }),
+    );
+    s.fields.mutate.mockImplementation(savedBy(before));
+    await s.handler.handler.run(regenTask, ctx);
+    const saved = (await s.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+    expect(saved.data.items[0]).toMatchObject({ outcome: 'waiting', pendingSpeakers: [own] });
+    const heroes = regenSetup([item({ regen })]);
+    heroes.produce.mockResolvedValue(
+      record({ step: { ...stepRow(1), dropped: [{ ...own, path: 'keyQuotes.3.speakerKey' }] } }),
+    );
+    heroes.fields.mutate.mockImplementation(savedBy(() => dataOf({ items: [item({ regen })] })));
+    await heroes.handler.handler.run(regenTask, ctx);
+    const next = (await heroes.fields.mutate.mock.results[0].value) as { data: AnalysisWriteData };
+    expect(next.data.items[0].pendingSpeakers).toBeNull();
+  });
+
+  // `T258` (и): перегенерация, ждущая батч проверки, собирает вход по снимку своего оплаченного текста.
+  it('a resumed regeneration gets its context from the cast of its paid text; a text of another operation does not', async () => {
+    const resume = {
+      draft: { blocks: {}, themeLinks: null, droppedQuotes: [], fixes: [] },
+      attempt: 1 as const,
+      authorModel: 'm',
+    };
+    const cast = { stored: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' as const }] };
+    for (const [operationId, expected] of [
+      [REGEN_OP, cast],
+      ['op-old', undefined],
+    ] as const) {
+      const pending = { key: 'regen:0', operationId, resume, cast };
+      const s = regenSetup([item({ target: 'keyQuotes', step: 2, regen: { ...regen, pending } })]);
+      s.produce.mockResolvedValue(null);
+      await s.handler.handler.run(regenTask, ctx);
+      const contextOf = jest.spyOn(s.handler, 'contextOf');
+      expect(contextOf).toHaveBeenCalledTimes(1);
+      expect(contextOf.mock.calls[0][3]).toEqual(expected);
+    }
   });
 
   it('the run is gone while paying (the saving of the text found no mark): the operation is closed, no decision', async () => {

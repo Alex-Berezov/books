@@ -451,3 +451,95 @@ describe('the SEO coverage in the run data (F09-5, /fix 1 p.5)', () => {
     expect(analysisDataJson(data)).not.toHaveProperty('seoCoverage');
   });
 });
+
+describe('the cast snapshot and the reasons of a regenerated quotation block (T258)', () => {
+  const base: AnalysisItem = {
+    target: 'keyQuotes',
+    step: 2,
+    verdict: 'ok',
+    remarks: [],
+    review: null,
+    outcome: 'written',
+    hash: null,
+    value: [],
+    failedReason: null,
+    links: false,
+    regen: null,
+    regenFailedReason: null,
+  };
+  const step2 = (dropped: AnalysisWriteData['steps'][number]['dropped']) => ({
+    step: 2 as const,
+    verdict: 'ok' as const,
+    remarks: [],
+    attempt: 1 as const,
+    outcome: 'done' as const,
+    failedReason: null,
+    authorModel: 'm',
+    review: null,
+    source: 'text' as const,
+    dropped,
+  });
+  const speaker = (n: number, note: string) => ({
+    code: 'IMPORT_INVALID' as const,
+    path: speakerPath(n),
+    note,
+  });
+  const other = { code: 'LIMIT_OUT' as const, path: 'keyQuotes', note: 'limit' };
+
+  it('a taken regenerated quotation block keeps only its own speaker reasons; other reasons and other blocks stay', () => {
+    const own = speaker(0, 'own');
+    const before: AnalysisWriteData = {
+      ...emptyAnalysisData({}, {}),
+      steps: [step2([speaker(0, 'stale'), speaker(3, 'stale'), other, own])],
+      items: [{ ...base, pendingDropped: [], pendingSpeakers: [own] }],
+    };
+    const taken = withRegenTaken(before, 0, []);
+    expect(taken.steps[0].dropped).toEqual([other, own]);
+    expect(taken.items[0].pendingSpeakers).toBeNull();
+    // Итог не цитат - причины говорящих как были.
+    const themes = {
+      ...before,
+      items: [{ ...before.items[0], target: 'characters' as const, step: 2 as const }],
+    };
+    expect(withRegenTaken(themes, 0, []).steps[0].dropped).toEqual(before.steps[0].dropped);
+    // Итог цитат без своих причин (записан до `T258`) - причины шага как были.
+    const old = { ...before, items: [{ ...before.items[0], pendingSpeakers: null }] };
+    expect(withRegenTaken(old, 0, []).steps[0].dropped).toEqual(before.steps[0].dropped);
+  });
+
+  it('the speaker reasons of a result go with it into the item and through the stored data', () => {
+    const own = speaker(1, 'own');
+    const data = withRegenerated(
+      {
+        ...emptyAnalysisData({}, {}),
+        items: [
+          { ...base, regen: { operationId: 'op', remark: null, pending: null, previous: null } },
+        ],
+      },
+      0,
+      { value: [], verdict: 'ok', remarks: [], review: null, droppedQuotes: [], speakers: [own] },
+    );
+    expect(data.items[0].pendingSpeakers).toEqual([own]);
+    const read = readAnalysisData(JSON.parse(JSON.stringify(analysisDataJson(data))));
+    expect(read.items[0].pendingSpeakers).toEqual([own]);
+    // Отмена до решения возвращает блок без причин итога.
+    expect(withoutRegen(data, 0, null).items[0].pendingSpeakers).toBeNull();
+  });
+
+  it('the snapshot of the cast survives the round trip of the pending text', () => {
+    const cast = { stored: [{ key: 'sibyl', name: 'Sibyl', role: 'secondary' }] };
+    const pending = {
+      key: 'step:2',
+      operationId: 'op',
+      resume: { draft: { blocks: {}, droppedQuotes: [], fixes: [] }, attempt: 1, authorModel: 'm' },
+      cast,
+    };
+    const read = readAnalysisData({ ...emptyAnalysisData({}, {}), pending });
+    expect(read.pending?.cast).toEqual(cast);
+    const old = readAnalysisData({
+      ...emptyAnalysisData({}, {}),
+      pending: { ...pending, cast: undefined },
+    });
+    expect(old.pending).not.toHaveProperty('cast');
+  });
+});

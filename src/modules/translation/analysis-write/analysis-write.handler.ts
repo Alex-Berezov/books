@@ -62,6 +62,8 @@ import {
   blocksValue,
   DroppedSource,
   mergeSteps,
+  CastSnapshot,
+  isSpeakerFix,
   PendingStep,
   regenBase,
   RegenResult,
@@ -313,7 +315,8 @@ export class AnalysisWriteHandler {
       : null;
     if (!dossier) return this.finishRegen(task.operationId, DRAFT_INPUT_MISSING);
     try {
-      const context = await this.contextOf(row, dossier.data, data);
+      const resumed = resumableOf(item.regen.pending, `regen:${index}`, task.operationId);
+      const context = await this.contextOf(row, dossier.data, data, resumed?.cast);
       const spec: StepRegen = {
         target: item.target,
         current: regenBase(item, context.stored),
@@ -401,7 +404,8 @@ export class AnalysisWriteHandler {
       return finishRun(this.tasks, row);
     }
     const n = step as AnalysisStepNumber;
-    const context = await this.contextOf(row, dossier, data);
+    const resumed = resumableOf(data.pending, stepKey(n), row.operationId);
+    const context = await this.contextOf(row, dossier, data, resumed?.cast);
     const record = await this.produceStep(row, gate, n, context, data.pending, ctx);
     if (record === null) return stepGone(this.tasks, row.operationId);
     await ctx.renewLease();
@@ -470,9 +474,11 @@ export class AnalysisWriteHandler {
     if (fit === null) return failedRecord(step, DRAFT_TOO_LONG, null);
     // Перегенерация держит оплаченный текст в своём блоке, ход - в данных хода.
     const key = regen ? `regen:${regen.index}` : stepKey(step);
+    // Снимок героев - тот, которым шаг писался: возобновлённый шаг уже идёт по нему (`contextOf`).
+    const cast: CastSnapshot = { stored: [...(context.stored.characters ?? [])] };
     const keep = async (resume: PendingStep['resume']) => {
       const saved = await this.fields.mutate(row, gate, (data) => {
-        const pending = { key, operationId: owner, resume };
+        const pending = { key, operationId: owner, resume, cast };
         if (!regen) return { ...data, pending };
         const current = data.items[regen.index]?.regen;
         return current ? withItem(data, regen.index, { regen: { ...current, pending } }) : null;
@@ -494,10 +500,7 @@ export class AnalysisWriteHandler {
             authorModel: first.authorModel,
             checked: { remarks: first.remarks, review: first.review },
           }),
-        resume:
-          pending && pending.key === key && pending.operationId === owner
-            ? pending.resume
-            : undefined,
+        resume: resumableOf(pending, key, owner)?.resume,
       });
     } catch (error) {
       if (error instanceof RunGone) return null;
@@ -548,11 +551,16 @@ export class AnalysisWriteHandler {
     });
   }
 
-  /** Досье, глоссарий, главы, сохранённый анализ, ключи другого языка и SEO-ключи - вход шага. */
+  /**
+   * Досье, глоссарий, главы, сохранённый анализ, ключи другого языка и SEO-ключи - вход шага.
+   * `cast` - снимок героев возобновляемого шага (`PendingStep.cast`, `T258`): сохранённые герои - из
+   * него, а не из живого анализа; запись и «Accept» сверяют живой.
+   */
   async contextOf(
     row: ContentDraft,
     dossier: unknown,
     data: AnalysisWriteData,
+    cast?: CastSnapshot,
   ): Promise<StepContext> {
     const [version, glossary, chapters, state, otherKeys, versions, seo] = await Promise.all([
       this.prisma.bookVersion.findUnique({
@@ -581,7 +589,9 @@ export class AnalysisWriteHandler {
       glossary: glossary?.data ?? null,
       bookTitle: version?.title ?? '',
       author: version?.author ?? '',
-      stored: state.stored,
+      stored: cast
+        ? { ...state.stored, characters: cast.stored.length > 0 ? [...cast.stored] : null }
+        : state.stored,
       merged: data.merged,
       chapters: withChapterText(chapters),
       otherKeys,
@@ -820,7 +830,13 @@ function regenResult(record: StepRecord, target: AnalysisItem, value: unknown): 
     // Связи новых тем и проверенные источники блока шага 5 - вместе с итогом (`F07-2b`).
     links: target.target === 'themes' ? (record.draft?.themeLinks ?? null) : null,
     sources: target.step === EXTERNAL_STEP ? (record.draft?.blocks.sources ?? null) : null,
+    speakers: target.target === 'keyQuotes' ? record.step.dropped.filter(isSpeakerFix) : null,
   };
+}
+
+/** Оплаченный текст той же единицы и операции - шаг возобновляется с него; иначе `null`. */
+function resumableOf(pending: PendingStep | null, key: string, owner: string): PendingStep | null {
+  return pending && pending.key === key && pending.operationId === owner ? pending : null;
 }
 
 function item(
