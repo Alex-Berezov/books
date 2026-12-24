@@ -232,7 +232,7 @@ export async function acceptInTurn(
     // `false` - предложение пропущено (`next` его больше не выбирает), записанным оно не считается.
     if (taken !== false) accepted.push(index);
     // Пара, записанная тем же вызовом («Accept all» героев с цитатами, `T259` (з)), - тоже записана.
-    if (typeof taken === 'object') accepted.push(taken.paired);
+    if (typeof taken === 'object' && taken !== null) accepted.push(taken.paired);
   }
   return accepted;
 }

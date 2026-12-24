@@ -58,6 +58,11 @@ describe('acceptInTurn', () => {
     });
   });
 
+  it('a null result from accept is not a paired item (T260)', async () => {
+    const accept = jest.fn().mockResolvedValueOnce(null);
+    await expect(acceptInTurn(order([0]), accept)).resolves.toEqual([0]);
+  });
+
   it('the default (summary): 400 and 404 come out as they were - the same object, no acceptedIndexes', async () => {
     for (const refusal of [new BadRequestException({ code: 'B' }), new NotFoundException('gone')]) {
       const accept = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal);

@@ -31,6 +31,7 @@ import {
   AnalysisTarget,
   blocksValue,
   DroppedQuote,
+  errorPath,
   pathInTarget,
   StepBlocks,
   STEP_TARGETS,
@@ -386,7 +387,7 @@ export function importRemarks(
   return analysisImportErrors(stored, importBody(language, stored, merged, blocks))
     .filter((error) => own.has(blockOfPath(error)))
     .map((error) => {
-      const path = error.slice(0, error.indexOf(':'));
+      const path = errorPath(error);
       return codeRemark(
         'IMPORT_INVALID',
         path,
