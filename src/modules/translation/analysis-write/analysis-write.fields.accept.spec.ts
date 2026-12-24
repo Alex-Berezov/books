@@ -2445,6 +2445,54 @@ describe('heroes and quotations that refuse each other (T259)', () => {
     expect(h.db.stored).toEqual(stored);
   });
 
+  // `T260`: каждая ветка отбора цитат для пары - не принимаемое предложение пару не образует.
+  it.each([
+    ['links', { links: true }],
+    [
+      'regeneration',
+      { regen: { operationId: 'op2', remark: null, pending: null, previous: null } },
+    ],
+    ['not proposed', { outcome: 'discarded' as const }],
+  ])('the quotations item is %s: no pair, the characters alone - 409', async (_name, patch) => {
+    const data = runData(
+      [
+        item('characters', { hash: blockPrint(stored.characters), value: [ANNA, CARL] }),
+        item('keyQuotes', {
+          hash: blockPrint(OLD),
+          value: NEXT as AnalysisItem['value'],
+          ...patch,
+        }),
+      ],
+      null,
+      { characters: true, keyQuotes: false },
+      { characters: blockPrint(stored.characters), keyQuotes: blockPrint(OLD) },
+    );
+    const h = harness(data, stored, checkRefs);
+    const refused = await h.codeOf(h.fields.accept(ROW, 0, {}, shown()));
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(h.db.stored).toEqual(stored);
+  });
+
+  it('no stored quotation loses its speaker: nothing to pair, the quotations stay proposed', async () => {
+    const kept = { ...stored, keyQuotes: [{ ...QUOTE, speakerKey: 'anna' }] };
+    const data = runData(
+      [
+        item('characters', { hash: blockPrint(kept.characters), value: [ANNA, CARL] }),
+        item('keyQuotes', {
+          hash: blockPrint(kept.keyQuotes),
+          value: NEXT as AnalysisItem['value'],
+        }),
+      ],
+      null,
+      { characters: true, keyQuotes: false },
+      { characters: blockPrint(kept.characters), keyQuotes: blockPrint(kept.keyQuotes) },
+    );
+    const h = harness(data, kept, checkRefs);
+    await expect(h.fields.accept(ROW, 0, {}, shown())).resolves.toBeUndefined();
+    expect(h.db.stored.keyQuotes).toEqual(kept.keyQuotes);
+    expect(h.run().items.map((i) => i.outcome)).toEqual(['accepted', 'proposed']);
+  });
+
   it('a speaker of the quotations is not among the new characters: no pair, 409', async () => {
     const ghost = [{ ...NEXT[0], speakerKey: 'ghost' }];
     const h = harness(pairData(ghost), stored, checkRefs);
