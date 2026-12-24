@@ -875,6 +875,25 @@ describe('LLM worker (e2e)', () => {
   });
 
   describe('stale call cleanup (Р21)', () => {
+    // Наборы идут в базе воркера друг за другом: открытая LlmCall, оставленная прошлым набором,
+    // попадает в чистку и сдвигает её счёт и бюджет (LEGACY-521). До теста её закрывает та же
+    // чистка - с учётом через settle. Строки старше 30 с сначала старятся за порог: иначе строка
+    // возрастом чуть меньше 61 с пересекла бы его посреди теста. Строки моложе 30 с за время теста
+    // порога не достигнут, и живые вызовы соседа по общей базе такого возраста не трогаются.
+    // При базе на воркер (`E2E_WORKERS` >= `maxWorkers`, как в CI) проверки ниже точные; при общей
+    // базе (раскладка по кругу) сосед пишет между снимками, и тест нестабилен, как до правки.
+    beforeEach(async () => {
+      await prisma.llmCall.updateMany({
+        where: {
+          reserveReleasedAt: null,
+          batchId: null,
+          startedAt: { lt: new Date(Date.now() - 30_000) },
+        },
+        data: { startedAt: new Date(Date.now() - 3600 * 1000) },
+      });
+      await budget.releaseStaleCalls(1_000);
+    });
+
     it('a call stuck for a month is closed too: its age does not overflow durationMs', async () => {
       const op = await operation();
       const { callId } = await budget.reserve({
