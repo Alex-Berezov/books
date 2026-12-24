@@ -203,12 +203,12 @@ export function regenFieldsOf(
  */
 export async function acceptInTurn(
   next: (accepted: readonly number[]) => Promise<number | null> | number | null,
-  accept: (index: number) => Promise<boolean | void | { paired: number }>,
+  accept: (index: number) => Promise<boolean | void | null | { paired: number }>,
   options: { anyHttp?: boolean } = {},
 ): Promise<number[]> {
   const accepted: number[] = [];
   for (let index = await next(accepted); index !== null; index = await next(accepted)) {
-    let taken: boolean | void | { paired: number };
+    let taken: boolean | void | null | { paired: number };
     try {
       taken = await accept(index);
     } catch (error) {

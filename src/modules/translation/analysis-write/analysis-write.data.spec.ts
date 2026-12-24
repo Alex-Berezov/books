@@ -8,6 +8,7 @@ import {
   AnalysisWriteData,
   blockPrint,
   emptyAnalysisData,
+  errorPath,
   pathInTarget,
   readAnalysisData,
   regenBase,
@@ -592,5 +593,11 @@ describe('the cast snapshot and the reasons of a regenerated quotation block (T2
       pending: { ...pending, cast: undefined },
     });
     expect(old.pending).not.toHaveProperty('cast');
+  });
+
+  it('errorPath cuts at the first colon and keeps a text without one whole (T260)', () => {
+    expect(errorPath('keyQuotes.2.speakerKey: unknown')).toBe('keyQuotes.2.speakerKey');
+    expect(errorPath('a: b: c')).toBe('a');
+    expect(errorPath('no colon here')).toBe('no colon here');
   });
 });
