@@ -2452,7 +2452,9 @@ describe('heroes and quotations that refuse each other (T259)', () => {
       'regeneration',
       { regen: { operationId: 'op2', remark: null, pending: null, previous: null } },
     ],
-    ['not proposed', { outcome: 'discarded' as const }],
+    ['discarded', { outcome: 'discarded' as const }],
+    ['waiting', { outcome: 'waiting' as const }],
+    ['accepted', { outcome: 'accepted' as const }],
   ])('the quotations item is %s: no pair, the characters alone - 409', async (_name, patch) => {
     const data = runData(
       [
@@ -2470,7 +2472,40 @@ describe('heroes and quotations that refuse each other (T259)', () => {
     const h = harness(data, stored, checkRefs);
     const refused = await h.codeOf(h.fields.accept(ROW, 0, {}, shown()));
     expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(refused.errors).toEqual([expect.stringContaining('keyQuotes.0.speakerKey')]);
     expect(h.db.stored).toEqual(stored);
+  });
+
+  it('the run owns the quotations block and nobody changed it: no pair, the run clears the speaker itself', async () => {
+    const data = pairData();
+    data.owns.keyQuotes = true;
+    data.written.keyQuotes = blockPrint(OLD);
+    const h = harness(data, stored, checkRefs);
+    await expect(h.fields.accept(ROW, 0, {}, shown())).resolves.toBeUndefined();
+    expect(h.db.stored.characters).toEqual([ANNA, CARL]);
+    expect(h.db.stored.keyQuotes).toEqual([QUOTE]);
+    expect(h.run().items.map((i) => i.outcome)).toEqual(['accepted', 'proposed']);
+  });
+
+  it('the run owns the quotations block, but the editor changed it: paired', async () => {
+    const data = pairData();
+    data.owns.keyQuotes = true;
+    data.written.keyQuotes = blockPrint([QUOTE]);
+    const h = harness(data, stored, checkRefs);
+    await expect(h.fields.accept(ROW, 0, {}, shown())).resolves.toBe(1);
+    expect(h.db.stored.keyQuotes).toEqual(NEXT);
+    expect(h.run().items.map((i) => i.outcome)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('the characters item has links: no pair, 409 by the speaker of the quotations', async () => {
+    const data = pairData();
+    data.items[0].links = true;
+    const h = harness(data, stored, checkRefs);
+    const refused = await h.codeOf(h.fields.accept(ROW, 0, {}, shown()));
+    expect(refused.code).toBe('ANALYSIS_WRITE_REFUSED');
+    expect(refused.errors).toEqual([expect.stringContaining('keyQuotes.0.speakerKey')]);
+    expect(h.db.stored).toEqual(stored);
+    expect(h.run().items.map((i) => i.outcome)).toEqual(['proposed', 'proposed']);
   });
 
   it('no stored quotation loses its speaker: nothing to pair, the quotations stay proposed', async () => {
