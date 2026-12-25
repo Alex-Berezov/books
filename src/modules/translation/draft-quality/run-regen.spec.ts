@@ -58,6 +58,17 @@ describe('acceptInTurn', () => {
     });
   });
 
+  it('next sees the paired item among the accepted ones (T260)', async () => {
+    const seen: number[][] = [];
+    const next = (accepted: readonly number[]) => {
+      seen.push([...accepted]);
+      return seen.length === 1 ? 0 : null;
+    };
+    const accept = jest.fn().mockResolvedValueOnce({ paired: 3 });
+    await expect(acceptInTurn(next, accept)).resolves.toEqual([0, 3]);
+    expect(seen).toEqual([[], [0, 3]]);
+  });
+
   it('a null result from accept is not a paired item (T260)', async () => {
     const accept = jest.fn().mockResolvedValueOnce(null);
     await expect(acceptInTurn(order([0]), accept)).resolves.toEqual([0]);

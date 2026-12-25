@@ -193,6 +193,9 @@ export function regenFieldsOf(
   };
 }
 
+/** Итог `accept` в `acceptInTurn`: `false` - пропущено, `{ paired }` - записана ещё и пара. */
+type AcceptResult = boolean | void | null | { paired: number };
+
 /**
  * «Accept all» по одному (`F06-2` `tech.md` §5, `F07-1b`). `next` выбирает следующее предложение по уже
  * принятым (`null` - больше нечего), `accept` его пишет и возвращает `false`, если пропустил. Отказ 409
@@ -200,15 +203,17 @@ export function regenFieldsOf(
  * «ничего не записано» от «неизвестно» (ревью `F06-3`; `api-contracts.md` - `acceptedIndexes` в 409). С
  * `anyHttp` (ход анализа; решение арбитра `F07 | F07-1b` по /fix 1, п.6) так же, своим статусом, уходит
  * любой отказ ручки; у пересказа 400 и 404 - как были. Прочие исключения - как есть.
+ * `accept` возвращает `false` (пропущено), `{ paired }` (записано вместе с парным предложением, его индекс
+ * тоже идёт в `acceptedIndexes`) или `true`/`undefined`/`null` (записано одно, `null` пары не несёт).
  */
 export async function acceptInTurn(
   next: (accepted: readonly number[]) => Promise<number | null> | number | null,
-  accept: (index: number) => Promise<boolean | void | null | { paired: number }>,
+  accept: (index: number) => Promise<AcceptResult>,
   options: { anyHttp?: boolean } = {},
 ): Promise<number[]> {
   const accepted: number[] = [];
   for (let index = await next(accepted); index !== null; index = await next(accepted)) {
-    let taken: boolean | void | null | { paired: number };
+    let taken: AcceptResult;
     try {
       taken = await accept(index);
     } catch (error) {
