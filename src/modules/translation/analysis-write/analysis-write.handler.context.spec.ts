@@ -12,7 +12,12 @@ import { AnalysisWriteHandler } from './analysis-write.handler';
 jest.mock('../chapter-pages', () => ({ allChapters: jest.fn().mockResolvedValue([]) }));
 jest.mock('./analysis-keys', () => ({ otherLanguageKeys: jest.fn().mockResolvedValue('') }));
 
-type VersionRow = { title: string; author: string; originalTitle: string | null };
+type VersionRow = {
+  title: string;
+  author: string;
+  originalTitle: string | null;
+  alternativeTitles?: string[];
+};
 
 /**
  * Контекст шага (`contextOf`, `T182`): оригинальные названия версий книги идут в
@@ -71,7 +76,13 @@ describe('AnalysisWriteHandler.contextOf - original titles (T182)', () => {
     expect(db.bookVersion.findUnique).toHaveBeenCalledTimes(1);
     expect(db.bookVersion.findUnique).toHaveBeenCalledWith({
       where: { id: 'v1' },
-      select: { title: true, author: true, originalLanguage: true, originalTitle: true },
+      select: {
+        title: true,
+        author: true,
+        originalLanguage: true,
+        originalTitle: true,
+        alternativeTitles: true,
+      },
     });
     expect(db.bookVersion.findMany).toHaveBeenCalledTimes(1);
     expect(db.bookVersion.findMany).toHaveBeenCalledWith({
@@ -88,6 +99,22 @@ describe('AnalysisWriteHandler.contextOf - original titles (T182)', () => {
     );
     const context = await handler.contextOf(row, {}, emptyAnalysisData({}, {}));
     expect(context.originalTitles).toEqual(['The Sound and the Fury']);
+  });
+
+  // Альтернативные названия версии - разбор ключей ядра шага 3 (`seoRuleNames`; решение арбитра
+  // `F09 | F09-9 п.7a` 26.12.2026, круг 4); нет - null.
+  it('carries the alternative titles of the version into the step context', async () => {
+    const titled = handlerWith(
+      { title: 'T', author: 'A', originalTitle: null, alternativeTitles: ['T Quotes'] },
+      [],
+    );
+    expect(
+      (await titled.handler.contextOf(row, {}, emptyAnalysisData({}, {}))).alternativeTitles,
+    ).toEqual(['T Quotes']);
+    const bare = handlerWith({ title: 'T', author: 'A', originalTitle: null }, []);
+    expect(
+      (await bare.handler.contextOf(row, {}, emptyAnalysisData({}, {}))).alternativeTitles,
+    ).toBeNull();
   });
 
   it('SEO keywords of the analysis section: read once per step context, none - null (F09-5)', async () => {

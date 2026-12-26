@@ -14,7 +14,14 @@ import {
 import { FENCE_RULE } from '../fenced-data';
 import { ANALYSIS_TARGETS, EMPTY_DRAFT, StepDraft } from './analysis-write.data';
 import { ANALYSIS_REVIEW_STAGE } from './analysis-write.constants';
-import { ANALYSIS_KEY_PLACES, StepRedo, StepRegen } from './analysis-write.prompts';
+import {
+  ANALYSIS_KEY_PLACES,
+  meaningKeys,
+  QUOTE_PRIMARY_RULE,
+  QUOTES_KEY_PLACES,
+  StepRedo,
+  StepRegen,
+} from './analysis-write.prompts';
 import {
   AnalysisEstimators,
   analysisPipelineUsd,
@@ -170,23 +177,29 @@ const author = (
 const leadOf = (messages: LlmChatMessage[]) => messages[1].content.split('\n\n<<<', 1)[0];
 
 describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
+  // Шаг цитат (2) получает PRIMARY «по месту»: без «главный в заголовке или первом абзаце», с правилом
+  // цитатного главного (круг 2 `F09-9` п.7a, решение арбитра 26.12.2026); шаги 1 и 4 - как прежде.
   it.each([
-    [1, asSecondary(SEO), false],
-    [2, asSecondary(SEO), false],
-    [3, SEO, true],
-    [4, asSecondary(SEO), false],
+    [1, asSecondary(SEO), false, false],
+    [2, SEO, false, true],
+    [3, SEO, true, false],
+    [4, asSecondary(SEO), false, false],
   ] as const)(
-    'step %i: the SEO_KEYWORDS block and the rule right before the fence rule (PRIMARY only at step 3, D7)',
-    (step, keys, primary) => {
+    'step %i: the SEO_KEYWORDS block and the rule right before the fence rule (top PRIMARY only at step 3, D7)',
+    (step, keys, top, quotes) => {
       const [system, user] = author(step, withSeo());
       expect(user.content).toContain(`<<<SEO_KEYWORDS\n${keywordBlock(keys)[1]}\nSEO_KEYWORDS>>>`);
-      expect(user.content.includes('PRIMARY:')).toBe(primary);
+      expect(user.content.includes('PRIMARY:')).toBe(top || quotes);
       // Пустая строка после правил качества, сразу перед правилом ограды; за ним - только форма
       // ответа (`withAnswerForm`).
       // За правилом ключей - карта мест ключа на странице анализа (`F09-9` п.7a).
-      const rule = `${seoKeywordRule('SEO_KEYWORDS', primary)} ${ANALYSIS_KEY_PLACES}`;
+      const keyRule = seoKeywordRule('SEO_KEYWORDS', top || quotes, false, quotes);
+      // Шаг цитат - карта без запасного правила «→ mainIdea» и с цитатным главным (решение арбитра
+      // 26.12.2026 после круга 2).
+      const places = quotes ? QUOTES_KEY_PLACES : ANALYSIS_KEY_PLACES;
+      const rule = `${keyRule} ${places}`;
       expect(system.content).toContain(`.\n\n${rule}\n\n${FENCE_RULE}\n\n`);
-      expect(system.content.includes('PRIMARY keyword in the title')).toBe(primary);
+      expect(system.content.includes('PRIMARY keyword in the title')).toBe(top);
       expect(system.content.split(FENCE_RULE)[1]).not.toContain('Search keywords:');
       // Правило ключей - после правил качества.
       expect(system.content.indexOf('Every interpretive text passes the quality bar')).toBeLessThan(
@@ -195,14 +208,118 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
     },
   );
 
+  // Круг 2 `F09-9` п.7a (решение арбитра 26.12.2026): цитатный главный не пропускается и пишется всеми
+  // словами; фразы ядра - только в ограде блока, системное сообщение их не повторяет (code-review).
+  it('the quotes step and the regen of keyQuotes get PRIMARY by place; other steps and the regen of style do not', () => {
+    expect(QUOTE_PRIMARY_RULE).toContain('about quotations, sayings or aphorisms is never skipped');
+    expect(QUOTE_PRIMARY_RULE).toContain('with all its words');
+    const placed = seoKeywordRule('SEO_KEYWORDS', true, false, true);
+    expect(placed).toContain('where the rule on keyword places below puts it');
+    expect(placed).not.toContain('in the title or the first paragraph');
+    for (const regen of [null, { target: 'keyQuotes' as const, current: [], remark: null }]) {
+      const [system, user] = author(2, withSeo(), regen);
+      expect(system.content).toContain(QUOTE_PRIMARY_RULE);
+      expect(system.content).toContain(placed);
+      expect(user.content).toContain('<<<SEO_KEYWORDS\nPRIMARY:');
+      // Фразы ядра в системное сообщение не копируются.
+      for (const phrase of SEO.primary) expect(system.content).not.toContain(phrase);
+    }
+    // Запасное правило «главный → mainIdea или тема» шагу цитат не даётся: этих блоков у него нет.
+    const fallback = 'A PRIMARY keyword is never skipped: when its place';
+    expect(ANALYSIS_KEY_PLACES).toContain(fallback);
+    expect(QUOTES_KEY_PLACES).not.toContain(fallback);
+    expect(author(2, withSeo())[0].content).not.toContain(fallback);
+    // Цитатный главный ставит шаг цитат: шагу 3 и regen «Главной мысли» он дополнительный, правила
+    // главного его не касаются (решение арбитра 26.12.2026, круг 3); шагу цитат - главный.
+    const quoteSeo = { primary: ['book analysis', 'book quotes'], secondary: ['book themes'] };
+    const withQuotes = (interpretation: string, over: Partial<StepContext> = {}) =>
+      withSeo({
+        seo: quoteSeo,
+        merged: {
+          ...context().merged,
+          keyQuotes: [{ text: 'Line 2.', chapter: 2, interpretation }],
+        },
+        ...over,
+      });
+    // Главный о цитатах уже в толковании ключевой цитаты, которую видит шаг 3, - дополнительный.
+    const quoted = withQuotes('These Book quotes show the return.');
+    const meaningBlock = keywordBlock({
+      primary: ['book analysis'],
+      secondary: ['book quotes', 'book themes'],
+    })[1];
+    for (const regen of [null, { target: 'mainIdea' as const, current: 'Old.', remark: null }]) {
+      expect(author(3, quoted, regen)[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${meaningBlock}\nSEO_KEYWORDS>>>`,
+      );
+    }
+    expect(author(2, quoted)[1].content).toContain('PRIMARY:\n- book analysis\n- book quotes\n');
+    // Решение арбитра 26.12.2026, круг 4: в цитатах его нет (цитата выброшена, книга из пересказов,
+    // цитат нет) - главный шага 3 с запасным правилом, как прежде.
+    const fullBlock = keywordBlock(quoteSeo)[1];
+    for (const missing of [
+      withQuotes('The return.'),
+      withQuotes('', { merged: { ...context().merged, keyQuotes: [] } }),
+    ]) {
+      expect(author(3, missing)[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${fullBlock}\nSEO_KEYWORDS>>>`,
+      );
+      expect(author(3, missing)[0].content).toContain('A PRIMARY keyword is never skipped');
+    }
+    // Решение арбитра 26.12.2026, круг 5: «найден в цитатах» - по видимому тексту страницы
+    // (`analysisPage`), а не по разметке: ключ только в атрибуте тега - главный шага 3.
+    const hidden = withQuotes('<span title="Book quotes">The return.</span>');
+    expect(author(3, hidden)[1].content).toContain(
+      `<<<SEO_KEYWORDS\n${fullBlock}\nSEO_KEYWORDS>>>`,
+    );
+    // Афоризмы и высказывания - тот же цитатный ключ (`quoteLike`), ru «… афоризмы».
+    const ru = {
+      language: 'ru' as const,
+      bookTitle: 'Портрет Дориана Грея',
+      author: 'Оскар Уайльд',
+      alternativeTitles: null,
+    };
+    const aphorisms = { primary: ['портрет дориана грея афоризмы'], secondary: [] };
+    expect(
+      meaningKeys(aphorisms, {
+        ...ru,
+        keyQuoteTexts: ['Афоризмы «Портрета Дориана Грея» о красоте.'],
+      }),
+    ).toEqual({ primary: [], secondary: ['портрет дориана грея афоризмы'] });
+    expect(meaningKeys(aphorisms, { ...ru, keyQuoteTexts: ['О красоте.'] })).toEqual(aphorisms);
+    // Признак - маркер вне названий: «quotes» в названии или альтернативном названии ключ цитатным
+    // не делает (`seoRuleNames`).
+    const text = { keyQuoteTexts: ['Book Quotes about the return.'] };
+    for (const book of [
+      { language: 'en' as const, bookTitle: 'Book Quotes', author: 'A', ...text },
+      {
+        language: 'en' as const,
+        bookTitle: 'Book',
+        author: 'A',
+        alternativeTitles: ['Book Quotes'],
+        ...text,
+      },
+    ]) {
+      expect(meaningKeys({ primary: ['book quotes'], secondary: [] }, book).primary).toEqual([
+        'book quotes',
+      ]);
+    }
+    const style = author(2, withSeo(), { target: 'style', current: 'Old.', remark: null });
+    expect(style[0].content).not.toContain(QUOTE_PRIMARY_RULE);
+    expect(style[1].content).not.toContain('PRIMARY:');
+    for (const step of [1, 3, 4] as const) {
+      expect(author(step, withSeo())[0].content).not.toContain(QUOTE_PRIMARY_RULE);
+    }
+  });
+
   it('regen and redo get the keywords too, the previous answer stays its own block', () => {
     const regen = author(1, withSeo(), { target: 'characters', current: [], remark: null });
     expect(regen[1].content).toContain('<<<SEO_KEYWORDS\nSECONDARY:');
     expect(regen[1].content).not.toContain('PRIMARY:');
     expect(regen[0].content).toContain(seoKeywordRule('SEO_KEYWORDS', false));
+    // Redo шага цитат - с PRIMARY «по месту», как сам шаг (круг 2 `F09-9` п.7a).
     const redo = author(2, withSeo(), null, redoOf({ keyQuotes: [{ text: 'Line 2.' }] }));
-    expect(redo[1].content).toContain('<<<SEO_KEYWORDS\nSECONDARY:');
-    expect(redo[1].content).not.toContain('PRIMARY:');
+    expect(redo[1].content).toContain('<<<SEO_KEYWORDS\nPRIMARY:');
+    expect(redo[0].content).toContain(QUOTE_PRIMARY_RULE);
     expect(redo[1].content).toContain('Your previous answer is in the PREVIOUS_ANSWER block;');
     expect(redo[1].content).toContain('the REMARKS block lists the defects');
   });
@@ -295,8 +412,8 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
     for (const key of Object.keys(seen)) delete seen[key];
     const keyed = analysisPipelineUsd(calls, withSeo(), 0);
     expect(keyed.greaterThan(plain)).toBe(true);
-    // Круг 4 (tests): блок ключей - в оценке каждого шага автора 1-4 (D7: главные - только у
-    // шага 3), у внешнего шага и проверяющей его нет.
+    // Круг 4 (tests): блок ключей - в оценке каждого шага автора 1-4 (D7: главные - у шага 3 и, с круга 2
+    // `F09-9` п.7a, «по месту» у шага цитат), у внешнего шага и проверяющей его нет.
     const keyedIn = (name: string) => (seen[name] ?? []).some((m) => m.includes('SEO_KEYWORDS'));
     expect(['cast', 'quotes', 'meaning', 'reader'].filter(keyedIn)).toEqual([
       'cast',
@@ -310,16 +427,25 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
       Object.values(seen)
         .flat()
         .filter((m) => m.includes('PRIMARY:')),
-    ).toHaveLength((seen.meaning ?? []).filter((m) => m.includes('SEO_KEYWORDS')).length);
+    ).toHaveLength(
+      [...(seen.meaning ?? []), ...(seen.quotes ?? [])].filter((m) => m.includes('SEO_KEYWORDS'))
+        .length,
+    );
     expect((seen.meaning ?? []).some((m) => m.includes('PRIMARY:'))).toBe(true);
+    expect((seen.quotes ?? []).some((m) => m.includes('PRIMARY:'))).toBe(true);
+    expect((seen.cast ?? []).some((m) => m.includes('PRIMARY:'))).toBe(false);
+    expect((seen.reader ?? []).some((m) => m.includes('PRIMARY:'))).toBe(false);
   });
 
   it('the map of keyword places stands only with keywords and never at the external step', () => {
+    // Шаг цитат - своя карта без запасного правила (решение арбитра 26.12.2026 после круга 2).
     for (const step of [1, 2, 3, 4] as const) {
-      expect(author(step, withSeo())[0].content).toContain(ANALYSIS_KEY_PLACES);
-      expect(author(step, context())[0].content).not.toContain(ANALYSIS_KEY_PLACES);
+      const places = step === 2 ? QUOTES_KEY_PLACES : ANALYSIS_KEY_PLACES;
+      expect(author(step, withSeo())[0].content).toContain(places);
+      expect(author(step, context())[0].content).not.toContain(places);
     }
     expect(JSON.stringify(author(5, withSeo()))).not.toContain(ANALYSIS_KEY_PLACES);
+    expect(JSON.stringify(author(5, withSeo()))).not.toContain(QUOTES_KEY_PLACES);
   });
 
   it('the map never puts a keyword into a quotation and caps what falls to mainIdea', () => {

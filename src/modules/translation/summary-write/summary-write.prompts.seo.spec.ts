@@ -3,7 +3,12 @@ import { asSecondary, secondaryOnly, seoKeywordRule } from '../../seo-core/promp
 import { FENCE_RULE } from '../fenced-data';
 import { codeRemark } from '../draft-quality/text-checks';
 import type { SummaryContext } from './summary-sources';
-import { briefWriteRequest, fullWriteRequest, sectionWriteRequest } from './summary-write.prompts';
+import {
+  briefKeyRule,
+  briefWriteRequest,
+  fullWriteRequest,
+  sectionWriteRequest,
+} from './summary-write.prompts';
 import { briefPart, fullPart, NO_QUOTES, sectionPart, sectionSource } from './summary-write.parts';
 
 /**
@@ -88,15 +93,16 @@ describe('summary write prompts: SEO keywords (F09-5)', () => {
   });
 
   it('with keywords: the block is fenced in the user message, the rule stands right before FENCE_RULE', () => {
+    // «Очень кратко» - с подсказкой хода в слоте `where` правила ключей (круг 2 `F09-9` п.7a).
     const requests = [
-      fullWriteRequest({ ...fullInput, seo }),
-      fullWriteRequest({ ...fullInput, redo, editorNote: 'Less.', seo }),
-      briefWriteRequest({ ...briefInput, redo, seo }),
-    ];
-    for (const request of requests) {
+      [fullWriteRequest({ ...fullInput, seo }), ''],
+      [fullWriteRequest({ ...fullInput, redo, editorNote: 'Less.', seo }), ''],
+      [briefWriteRequest({ ...briefInput, redo, seo }), ` ${briefKeyRule(seo)}`],
+    ] as const;
+    for (const [request, where] of requests) {
       const system = systemOf(request);
       // Одна склейка на все ходы (`withSeoRule`); форму ответа `shapedRequest` дописывает после.
-      expect(system).toContain(`\n\n${seoKeywordRule('SEO_KEYWORDS')}\n\n${FENCE_RULE}`);
+      expect(system).toContain(`\n\n${seoKeywordRule('SEO_KEYWORDS')}${where}\n\n${FENCE_RULE}`);
       expect(system.indexOf(seoKeywordRule('SEO_KEYWORDS'))).toBeGreaterThan(
         system.indexOf('Rules of the'),
       );
@@ -107,6 +113,23 @@ describe('summary write prompts: SEO keywords (F09-5)', () => {
       // Вводной фразы о блоке нет: блок называет правило в системном сообщении (как у анализа и мира).
       expect(user).not.toContain('The search keywords for this page are in');
     }
+  });
+
+  // Круг 2 `F09-9` п.7a (решение арбитра 26.12.2026): главный ключ «Очень кратко» - одним предложением.
+  it('the very short retelling with PRIMARY keywords keeps each in one sentence; others do not get the rule', () => {
+    const rule = briefKeyRule(seo);
+    expect(rule).toContain('each PRIMARY keyword stands in one sentence with all its words');
+    const system = systemOf(briefWriteRequest({ ...briefInput, seo }));
+    // Подсказка - в слоте правила ключей, после правил качества, а не среди них (ревью круга 1).
+    expect(system).toContain(`${seoKeywordRule('SEO_KEYWORDS')} ${rule}\n\n${FENCE_RULE}`);
+    expect(system.indexOf(rule)).toBeGreaterThan(system.indexOf('Search keywords:'));
+    expect(systemOf(briefWriteRequest({ ...briefInput, seo: asSecondary(seo) }))).not.toContain(
+      'each PRIMARY keyword stands',
+    );
+    expect(systemOf(fullWriteRequest({ ...fullInput, seo }))).not.toContain(
+      'each PRIMARY keyword stands',
+    );
+    expect(briefKeyRule(null)).toBe('');
   });
 
   it('keywords without PRIMARY: the rule has no PRIMARY sentence and the block no PRIMARY section (S6)', () => {

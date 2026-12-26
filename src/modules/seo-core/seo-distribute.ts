@@ -164,6 +164,42 @@ function hasMarker(words: readonly string[], markers: readonly string[]): boolea
   return markers.some((marker) => indexOfSequence(words, seoWords(marker)) !== -1);
 }
 
+/** Маркеры пересказа без уступающих (`summaryYielding`): их «summary» главнее разбора, как прежде. */
+const strongSummary = (lexicon: SeoLexicon): string[] =>
+  lexicon.summary.filter((m) => !lexicon.summaryYielding.includes(m));
+
+/**
+ * Пересказ по словам `rest`: сильный маркер — всегда; уступающий («overview») — только без маркера
+ * разбора, разбора героя, вопроса и героя и без значимого слова сверх названия, автора, маркеров
+ * уступающих и «книга» (решения арбитра `F09 | F09-9 п.7a` 26.12.2026, круги 1-2): иначе строка идёт
+ * дальше по правилам, как без маркера («lord henry overview» — правило 8 и модель).
+ */
+function isSummary(
+  rest: readonly string[],
+  knownWords: ReadonlySet<string>,
+  characterMarker: boolean,
+  lexicon: SeoLexicon,
+): boolean {
+  if (hasMarker(rest, strongSummary(lexicon))) return true;
+  const yielding = markerPositions(rest, lexicon.summaryYielding);
+  if (yielding.size === 0 || characterMarker) return false;
+  if (
+    hasMarker(rest, lexicon.analysis) ||
+    hasMarker(rest, lexicon.characterStudy) ||
+    hasMarker(rest, lexicon.question)
+  ) {
+    return false;
+  }
+  const functionWords = functionWordsOf(lexicon);
+  return rest.every(
+    (word, i) =>
+      yielding.has(i) ||
+      knownWords.has(word) ||
+      !isSignificantSeoWord(word, functionWords) ||
+      hasMarker([word], lexicon.book),
+  );
+}
+
 /** Слова фразы без первого вхождения последовательности `remove`. */
 /**
  * Название, по которому запрос найден (основное или альтернативное); не найдено — `null`. Из
@@ -290,6 +326,15 @@ export function seoNameOnlyOwner(
 }
 
 /**
+ * Ключ о цитатах, высказываниях или афоризмах — маркер `quoteLike` в словах вне названий и автора:
+ * шаг 3 анализа отдаёт такой главный шагу цитат (решения арбитра `F09 | F09-9 п.7a` 26.12.2026,
+ * круги 3-4). Раскладка намерение `quote` по нему не ставит.
+ */
+export function isQuoteSeoPhrase(normalized: string, ctx: SeoNameOnlyContext): boolean {
+  return hasMarker(phraseParts(normalized, ctx).rest, ctx.lexicon.quoteLike);
+}
+
+/**
  * «<герой> character analysis» без формы имени сущности (`F09-9`, калибровка по выгрузке): маркер
  * разбора героя (`characterStudy`) ведёт строку в `World`, а не в `Analysis` по слову «analysis»
  * внутри него. Правило — `fallback`: страницу героя и «нет страницы» называет модель, её `world` и
@@ -304,7 +349,7 @@ function characterStudy(
   const study = markerPositions(rest, lexicon.characterStudy);
   if (study.size === 0) return null;
   const left = rest.filter((_, i) => !study.has(i));
-  if (hasMarker(left, lexicon.analysis) || hasMarker(left, lexicon.summary)) return null;
+  if (hasMarker(left, lexicon.analysis) || hasMarker(left, strongSummary(lexicon))) return null;
   const functionWords = functionWordsOf(lexicon);
   const hasHero = left.some(
     (word, i) =>
@@ -440,7 +485,9 @@ function placeByRules(
   if (hasMarker(rest, lexicon.worldList)) return placement('world', 'character', 'world');
   const study = characterStudy(rest, knownWords, lexicon);
   if (study !== null) return study;
-  if (hasMarker(rest, lexicon.summary)) return placement('summary', 'plot', 'summary');
+  if (isSummary(rest, knownWords, characterMarker, lexicon)) {
+    return placement('summary', 'plot', 'summary');
+  }
   if (hasMarker(rest, lexicon.analysis)) {
     return placement('analysis', hasMarker(rest, lexicon.quote) ? 'quote' : 'meaning', 'analysis');
   }

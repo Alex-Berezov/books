@@ -16,6 +16,7 @@ import type {
   BookAnalysisThemeDto,
 } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import type { LlmService, StageCallEstimator } from '../../llm/llm.service';
+import { analysisPage } from '../../seo-core/seo-pages';
 import { FILLABLE_FACTS } from './analysis-import';
 import { chaptersText } from '../content-draft/content-draft.text';
 import { ShapedRequest } from '../dossier/dossier.prompts';
@@ -31,7 +32,12 @@ import {
   stepRemarks,
   withoutOrphanSpeakers,
 } from './analysis-checks';
-import { ANALYSIS_REVIEW_STAGE, EXTERNAL_STEP, READER_STEP } from './analysis-write.constants';
+import {
+  ANALYSIS_REVIEW_STAGE,
+  EXTERNAL_STEP,
+  MEANING_STEP,
+  READER_STEP,
+} from './analysis-write.constants';
 import { ownSources } from './analysis-write.external';
 import { EXAMPLE_ANALYSES } from './examples';
 import {
@@ -524,6 +530,8 @@ export interface StepContext extends PartContext {
   originalTitles?: string[];
   /** Язык оригинала книги (`BookVersion.originalLanguage`) - вход внешнего шага (`tech.md` §2). */
   originalLanguage?: string;
+  /** Альтернативные названия версии (`BookVersion.alternativeTitles`) - разбор ключей ядра (`seoRuleNames`). */
+  alternativeTitles?: Prisma.JsonValue;
 }
 
 interface DossierChapters {
@@ -1029,6 +1037,18 @@ export function stepInput(
         redo,
         regen,
         originalLanguage: context.originalLanguage ?? '',
+        alternativeTitles: context.alternativeTitles ?? null,
+        // Видимый текст ключевых цитат - шагу 3, той же функцией, что покрытие страницы: цитатный
+        // главный, которого в нём нет, остаётся главным шага 3 (решения арбитра `F09 | F09-9 п.7a`
+        // 26.12.2026, круги 4-5).
+        keyQuoteTexts:
+          step === MEANING_STEP
+            ? [
+                analysisPage({
+                  keyQuotes: context.merged.keyQuotes ?? context.stored.keyQuotes ?? [],
+                }),
+              ]
+            : undefined,
         // Внешний шаг пишет без ключей (решение арбитра `F09 | F09-5`).
         seo: step === EXTERNAL_STEP ? null : (context.seo ?? null),
       }),

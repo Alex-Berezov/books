@@ -230,12 +230,21 @@ export function keywordBlock(k: SeoPromptKeywords): readonly [label: string, tex
  * Правила ключей для системного сообщения (`product.md` §6), одни на все ходы. Ставятся после
  * правил качества и перед правилом ограды; `name` — фактическое имя ограды блока ключей.
  */
-export function seoKeywordRule(name: string, hasPrimary = true, ownName = false): string {
-  const primary = hasPrimary
-    ? 'Use at least one PRIMARY keyword in the title or the first paragraph and the other ' +
-      'PRIMARY keywords somewhere in the text; use a SECONDARY keyword only where it fits the ' +
-      'meaning, otherwise skip it.'
-    : 'Use a SECONDARY keyword only where it fits the meaning, otherwise skip it.';
+export function seoKeywordRule(
+  name: string,
+  hasPrimary = true,
+  ownName = false,
+  placed = false,
+): string {
+  const primary = !hasPrimary
+    ? 'Use a SECONDARY keyword only where it fits the meaning, otherwise skip it.'
+    : placed
+      ? 'Use a PRIMARY keyword where the rule on keyword places below puts it into this answer, ' +
+        'otherwise treat it like a SECONDARY keyword; use a SECONDARY keyword only where it fits ' +
+        'the meaning, otherwise skip it.'
+      : 'Use at least one PRIMARY keyword in the title or the first paragraph and the other ' +
+        'PRIMARY keywords somewhere in the text; use a SECONDARY keyword only where it fits the ' +
+        'meaning, otherwise skip it.';
   return (
     `Search keywords: the ${name} block lists queries readers search for this page` +
     (hasPrimary ? ', PRIMARY and SECONDARY. ' : '. ') +
@@ -257,7 +266,8 @@ export function seoKeywordRule(name: string, hasPrimary = true, ownName = false)
 
 /**
  * Те же ключи без главных — все как дополнительные: вызовам страницы, кроме верхнего текста (шаги
- * 1, 2 и 4 анализа; верхний — шаг 3, «Главная мысль»), правило «главный в заголовке или первом
+ * 1 и 4 анализа и regen не-верхних блоков; верхний — шаг 3, «Главная мысль»; шаг цитат с 26.12.2026
+ * получает главные «по месту», решение `F09 | F09-9 п.7a`), правило «главный в заголовке или первом
  * абзаце» не даётся, иначе вызовы вслепую повторяют одни и те же запросы на одной странице (слово
  * владельца D7, решение `F09 | F09-9 п.7a` K; было S6б).
  */
@@ -277,16 +287,23 @@ export function secondaryOnly(k: SeoPromptKeywords): SeoPromptKeywords | null {
 /**
  * Системное сообщение хода с правилом ключей — одна склейка на все ходы: правила качества,
  * пустая строка, правило ключей. `name` — фактическое имя ограды блока; `where` — подсказка хода,
- * куда класть ключ (анализ, `F09-9` п.7a), встаёт сразу за правилом; `null` — ключей нет,
- * сообщение байт в байт прежнее.
+ * куда класть ключ (анализ, «Очень кратко», `F09-9` п.7a), встаёт сразу за правилом; `placed` —
+ * главные идут не в заголовок и первый абзац, а туда, куда их ставит `where` (шаг цитат анализа,
+ * решение арбитра 26.12.2026, круг 2); `null` — ключей нет, сообщение байт в байт прежнее.
  */
 export function withSeoRule(
   system: string,
-  seo: { name: string; keys: SeoPromptKeywords; ownName?: boolean; where?: string } | null,
+  seo: {
+    name: string;
+    keys: SeoPromptKeywords;
+    ownName?: boolean;
+    where?: string;
+    placed?: boolean;
+  } | null,
 ): string {
   return seo === null
     ? system
     : `${system}
 
-${seoKeywordRule(seo.name, seo.keys.primary.length > 0, seo.ownName)}${seo.where ? ` ${seo.where}` : ''}`;
+${seoKeywordRule(seo.name, seo.keys.primary.length > 0, seo.ownName, seo.placed)}${seo.where ? ` ${seo.where}` : ''}`;
 }

@@ -44,6 +44,7 @@ export const SEO_LEXICON_ES: SeoLexicon = {
     'caracterizacion',
   ],
   summary: ['resumen*', 'argumento', 'trama', 'sinopsis', 'por capítulos', 'por capitulos'],
+  summaryYielding: [],
   analysis: [
     'análisis',
     'analisis',
@@ -61,6 +62,7 @@ export const SEO_LEXICON_ES: SeoLexicon = {
   ],
   analysisIntent: ['análisis', 'analisis', 'ensayo'],
   quote: ['frases', 'citas'],
+  quoteLike: ['frases', 'citas', 'aforismo*'],
   question: [
     'por qué',
     'por que',
@@ -99,6 +101,7 @@ export const SEO_LEXICON_ES: SeoLexicon = {
     'cuánta*',
     'cuanta*',
   ],
+  questionIntent: [],
   whereStart: ['dónde', 'donde'],
   readOnline: ['leer*'],
   book: ['libro', 'novela'],

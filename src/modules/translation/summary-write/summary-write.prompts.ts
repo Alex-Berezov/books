@@ -88,6 +88,21 @@ const bookRule = (book: BookNames | null | undefined): string =>
       'beyond the source: you may name them.'
     : '';
 
+/**
+ * Главный ключ «Очень кратко» - одним предложением (`F09-9` п.7a, решение арбитра 26.12.2026, круг 2):
+ * общее правило ключей говорит это только про название и автора, а замер круга 1 нашёл ключ
+ * «<герой> <событие>», разнесённый по двум предложениям («Дориан Грей убил себя» и «самоубийство
+ * Алана»). Подсказка хода в слоте `where` правила ключей (`withSeoRule`), после правил качества:
+ * ключи - подсказки, факты главнее. Без главных ключей правила нет - промпт прежний.
+ */
+export const briefKeyRule = (seo: SeoPromptKeywords | null | undefined): string =>
+  seo && seo.primary.length > 0
+    ? 'In this very short retelling each PRIMARY keyword stands in one sentence with all its ' +
+      'words: the title of the book or the name of a character it has and its other words ' +
+      'together, not spread over two sentences; words that only name the kind of page ' +
+      '("summary", "retelling") need not be written.'
+    : '';
+
 /** Предел цитат автору (§2) - из той же константы, что и у проверяющей. */
 const quotesRule = (max: number | null): string =>
   max === null ? '' : `At most ${max} quotation${max === 1 ? '' : 's'}.`;
@@ -114,6 +129,7 @@ function messages(
   lead: (names: string[]) => string,
   redo: RedoInput | null,
   seo: SeoPromptKeywords | null = null,
+  where = '',
 ): LlmChatMessage[] {
   const all: Array<readonly [string, string]> = [
     ...items,
@@ -137,7 +153,11 @@ function messages(
       )
     : '';
   // Правило ключей - после правил качества и перед правилом ограды (`tech.md` §6).
-  const rules = withSeoRule(system, keys && seo ? { name: keys.name, keys: seo } : null);
+  // `where` - подсказка хода к правилу ключей («Очень кратко»), в слоте правила, а не среди правил качества.
+  const rules = withSeoRule(
+    system,
+    keys && seo ? { name: keys.name, keys: seo, where: where || undefined } : null,
+  );
   const keysText = keys ? `\n\n${keys.block}` : '';
   return [
     { role: 'system', content: `${rules}\n\n${FENCE_RULE}` },
@@ -334,6 +354,7 @@ export function briefWriteRequest(input: BriefWriteInput): ShapedRequest {
         editorNoteLead(n, items.length, input.editorNote),
       input.redo,
       input.seo ?? null,
+      briefKeyRule(input.seo),
     ),
   );
 }

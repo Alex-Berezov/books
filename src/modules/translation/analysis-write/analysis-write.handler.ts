@@ -602,7 +602,13 @@ export class AnalysisWriteHandler {
     const [version, glossary, chapters, state, otherKeys, versions, seo] = await Promise.all([
       this.prisma.bookVersion.findUnique({
         where: { id: row.bookVersionId },
-        select: { title: true, author: true, originalLanguage: true, originalTitle: true },
+        select: {
+          title: true,
+          author: true,
+          originalLanguage: true,
+          originalTitle: true,
+          alternativeTitles: true,
+        },
       }),
       row.glossaryId
         ? this.prisma.bookGlossary.findUnique({
@@ -632,6 +638,7 @@ export class AnalysisWriteHandler {
       otherKeys,
       seo,
       originalLanguage: version?.originalLanguage ?? '',
+      alternativeTitles: version?.alternativeTitles ?? null,
       originalTitles: [
         ...new Set([version?.originalTitle ?? '', ...versions.map((v) => v.originalTitle ?? '')]),
       ].filter((t) => t !== ''),

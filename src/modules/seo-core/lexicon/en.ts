@@ -27,7 +27,20 @@ export const SEO_LEXICON_EN: SeoLexicon = {
   // `cast` снят (F09-3): «cast» — актёры экранизации, а не герои книги.
   worldList: ['characters', 'character list', 'main character', 'protagonist'],
   characterStudy: ['character analysis', 'character study', 'characterization'],
-  summary: ['summary', 'summaries', 'plot', 'synopsis', 'recap', 'chapter summary'],
+  // «overview», «book summary», «summary of the book» — намерение пересказа, а не слова текста
+  // (решение `F09 | F09-9 п.7a` 26.12.2026, круг 2): «book» отдельно маркером не становится.
+  summary: [
+    'summary',
+    'summaries',
+    'plot',
+    'synopsis',
+    'recap',
+    'chapter summary',
+    'overview',
+    'book summary',
+    'summary of the book',
+  ],
+  summaryYielding: ['overview'],
   analysis: [
     'analysis',
     'theme',
@@ -44,6 +57,7 @@ export const SEO_LEXICON_EN: SeoLexicon = {
   ],
   analysisIntent: ['analysis', 'essay*'],
   quote: ['quote', 'quotes'],
+  quoteLike: ['quote', 'quotes', 'aphorism*', 'saying*'],
   question: [
     'why',
     'how does',
@@ -69,6 +83,7 @@ export const SEO_LEXICON_EN: SeoLexicon = {
     'where',
     'when',
   ],
+  questionIntent: [],
   whereStart: ['where'],
   readOnline: ['read', 'read online'],
   book: ['book', 'novel'],

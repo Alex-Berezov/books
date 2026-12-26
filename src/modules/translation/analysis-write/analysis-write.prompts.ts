@@ -1,4 +1,4 @@
-import { Language } from '@prisma/client';
+import { Language, Prisma } from '@prisma/client';
 import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import { LlmChatMessage } from '../../llm/openrouter.client';
 import { stableJson } from '../../../shared/json/stable-json';
@@ -8,6 +8,10 @@ import {
   SeoPromptKeywords,
   withSeoRule,
 } from '../../seo-core/prompt-keywords';
+import { seoCoverage } from '../../seo-core/seo-coverage';
+import { isQuoteSeoPhrase } from '../../seo-core/seo-distribute';
+import { normalizeSeoPhrase } from '../../seo-core/seo-normalize';
+import { seoRuleNames } from '../../seo-core/seo-rule-context';
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
 import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
@@ -28,6 +32,7 @@ import {
   AnalysisStepNumber,
   AnalysisTarget,
   EXTERNAL_FACTS,
+  STEP_TARGETS,
   StepDraft,
 } from './analysis-write.data';
 
@@ -432,7 +437,7 @@ function messages(
   redo: StepRedo | null,
   outside: readonly string[],
   previousOf: (draft: StepDraft) => unknown = (draft) => draft.blocks,
-  seo: { at: number; keys: SeoPromptKeywords; where?: string } | null = null,
+  seo: { at: number; keys: SeoPromptKeywords; where?: string; placed?: boolean } | null = null,
 ): LlmChatMessage[] {
   const all = redo
     ? [
@@ -458,7 +463,7 @@ function messages(
   // Правило ключей - после правил качества и перед правилом ограды, с фактическим именем блока.
   const withKeys = withSeoRule(
     system,
-    seo && { name: names[seo.at], keys: seo.keys, where: seo.where },
+    seo && { name: names[seo.at], keys: seo.keys, where: seo.where, placed: seo.placed },
   );
   return [
     { role: 'system', content: `${withKeys}\n\n${FENCE_RULE}` },
@@ -516,6 +521,10 @@ interface StepPromptInput {
   regen?: StepRegen | null;
   /** Язык оригинала книги - вход внешнего шага (`tech.md` §2); пусто - неизвестен. */
   originalLanguage?: string;
+  /** Альтернативные названия версии - разбор ключей ядра (`seoRuleNames`); нет - только название. */
+  alternativeTitles?: Prisma.JsonValue;
+  /** Ключевые цитаты с толкованием, которые видит шаг 3 (`meaningKeys`); у других шагов нет. */
+  keyQuoteTexts?: readonly string[];
   /**
    * SEO-ключи раздела «analysis» (`F09-5`); `null` - ключей нет, запрос байт в байт прежний.
    * Внешний шаг их не получает (решение арбитра `F09 | F09-5`).
@@ -605,23 +614,90 @@ function externalWriteRequest(input: StepPromptInput, system: string): ShapedReq
   );
 }
 
-/**
- * Куда класть ключ на странице анализа (`F09-9` п.7a, предложение владельцу 13.12.2026): шаги пишут
- * разные блоки, запрос встаёт в блок своего смысла, а не в первый попавшийся. Только при ключах -
- * без ядра промпт прежний.
- */
-export const ANALYSIS_KEY_PLACES =
+/** Карта мест ключа - часть `ANALYSIS_KEY_PLACES` и `QUOTES_KEY_PLACES`. */
+const KEY_MAP =
   'Where a keyword goes on this analysis page: a query about a theme or a symbol - into the ' +
   'title of that theme or symbol and the first sentence of its interpretation; a query about a ' +
   'character - into the description of that character; a query about quotations - into the ' +
   'interpretation of a key quotation (the quotation itself is never changed); a query about the ' +
   'meaning of the title - into titleMeaning; a query about the ending - into endingMeaning; a ' +
   'query worded as a question - into a faq question; any other query - into mainIdea. mainIdea ' +
-  'takes at most two keywords, PRIMARY first. A PRIMARY keyword is never skipped: when its place ' +
+  'takes at most two keywords, PRIMARY first.';
+/** Запасное правило главного: только шагу с «Главной мыслью» (шаг 3) - у шага цитат её нет. */
+const KEY_FALLBACK =
+  'A PRIMARY keyword is never skipped: when its place ' +
   'is a block of another step or a block this answer does not have, or mainIdea is full, it goes ' +
   'into mainIdea or into the title and the first sentence of the interpretation of the theme or ' +
-  'symbol it fits best. A SECONDARY keyword whose place is not in this answer is not forced into ' +
+  'symbol it fits best.';
+const KEY_SECONDARY =
+  'A SECONDARY keyword whose place is not in this answer is not forced into ' +
   'it: use it only where it fits the meaning, otherwise skip it.';
+
+/**
+ * Куда класть ключ на странице анализа (`F09-9` п.7a, предложение владельцу 13.12.2026): шаги пишут
+ * разные блоки, запрос встаёт в блок своего смысла, а не в первый попавшийся. Только при ключах -
+ * без ядра промпт прежний.
+ */
+export const ANALYSIS_KEY_PLACES = `${KEY_MAP} ${KEY_FALLBACK} ${KEY_SECONDARY}`;
+
+/**
+ * Главные ключи шагу цитат (`F09-9` п.7a, решение арбитра 26.12.2026, круг 2): место цитатного
+ * запроса - толкование ключевой цитаты, а это шаг 2, которому ключи шли дополнительными (K);
+ * запасное правило шага 3 модель не исполнила («лучшие цитаты», «афоризмы» ru круга 1). Шаг цитат
+ * получает блок с PRIMARY и правило ключей «по месту» (`placed`): без «главный в заголовке или
+ * первом абзаце»; фразы ядра остаются только в ограде блока, в системное сообщение не копируются.
+ */
+export const QUOTE_PRIMARY_RULE =
+  'A PRIMARY keyword about quotations, sayings or aphorisms is never skipped in this answer: ' +
+  'write it with all its words - the title or the name it has and its other words in one ' +
+  'sentence - into the interpretation of the key quotation it fits best; other PRIMARY keywords ' +
+  'are placed by other steps of this page.';
+
+/**
+ * Карта мест шага цитат (решение арбитра `F09 | F09-9 п.7a` 26.12.2026, после круга 2): без запасного
+ * правила «главный → mainIdea или тема» - этих блоков у шага нет, - с правилом цитатного главного.
+ */
+export const QUOTES_KEY_PLACES = `${KEY_MAP} ${KEY_SECONDARY} ${QUOTE_PRIMARY_RULE}`;
+
+/**
+ * Ключи шага 3 и regen «Главной мысли»: главный о цитатах, высказываниях или афоризмах ставит шаг цитат
+ * (`QUOTE_PRIMARY_RULE`) — здесь он дополнительный, если уже стоит в ключевых цитатах с толкованием,
+ * которые видит шаг (`keyQuoteTexts`, после `verifyQuote`). Нет его там (цитата выброшена, книга из
+ * пересказов) — главный шага 3 с запасным правилом, как прежде. Признак — `isQuoteSeoPhrase`, «найден» —
+ * `seoCoverage`, названия — `seoRuleNames` (решения арбитра `F09 | F09-9 п.7a` 26.12.2026, круги 3-4).
+ */
+export function meaningKeys(
+  seo: SeoPromptKeywords,
+  input: Pick<
+    StepPromptInput,
+    'language' | 'bookTitle' | 'author' | 'alternativeTitles' | 'keyQuoteTexts'
+  >,
+): SeoPromptKeywords {
+  const names = seoRuleNames({
+    language: input.language,
+    title: input.bookTitle,
+    alternativeTitles: input.alternativeTitles ?? null,
+    author: input.author,
+  });
+  const quote = seo.primary.filter((p) => isQuoteSeoPhrase(normalizeSeoPhrase(p), names));
+  const quotes = (input.keyQuoteTexts ?? []).join('\n');
+  if (quote.length === 0 || quotes === '') return seo;
+  const placed = seoCoverage(
+    [quotes],
+    input.language,
+    quote.map((phrase, i) => ({ id: String(i), phrase, primary: true })),
+    1,
+    new Set(),
+    { ...names, altTitles: names.altTitles ?? [] },
+  )
+    .keywords.filter((k) => k.found)
+    .map((k) => k.phrase);
+  if (placed.length === 0) return seo;
+  return {
+    primary: seo.primary.filter((p) => !placed.includes(p)),
+    secondary: [...placed, ...seo.secondary],
+  };
+}
 
 export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   const system =
@@ -659,15 +735,19 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   const exampleAt = items.length - 2;
   const bookAt = items.length - 1;
   // PRIMARY - шагу 3 целиком и regen «Главной мысли» (с их redo): она - первый абзац страницы (D7,
-  // `F09-9` п.7a). Regen другого блока шага 3 и шаги 1, 2, 4 пишут ту же страницу без «Главной
-  // мысли»: правило «главный в заголовке или первом абзаце» им не даётся - все ключи как
-  // дополнительные (решение `F09 | F09-9 п.7a` K; ревью 7a).
+  // `F09-9` п.7a), кроме цитатных - их ставит шаг цитат (`meaningKeys`). Шаг 2 и regen ключевых цитат -
+  // PRIMARY «по месту» (`QUOTES_KEY_PLACES`, решения 26.12.2026). Regen другого блока и шаги 1, 4 пишут
+  // ту же страницу без «Главной мысли»: все ключи как дополнительные (решение `F09 | F09-9 п.7a` K).
   const top = input.step === MEANING_STEP && (!input.regen || input.regen.target === 'mainIdea');
-  const keys = input.seo && (top ? input.seo : asSecondary(input.seo));
+  const quotes =
+    STEP_TARGETS[input.step].includes('keyQuotes') &&
+    (!input.regen || input.regen.target === 'keyQuotes');
+  const keys =
+    input.seo &&
+    (quotes ? input.seo : top ? meaningKeys(input.seo, input) : asSecondary(input.seo));
+  const where = quotes ? QUOTES_KEY_PLACES : ANALYSIS_KEY_PLACES;
   // Блок ключей - последним, после подсчёта позиций: номера `n[]` ведущей фразы не сдвигаются.
-  const seo = keys
-    ? { at: items.push(keywordBlock(keys)) - 1, keys, where: ANALYSIS_KEY_PLACES }
-    : null;
+  const seo = keys ? { at: items.push(keywordBlock(keys)) - 1, keys, where, placed: quotes } : null;
   return shapedRequest(
     STEP_STAGES[input.step],
     STEP_SHAPES[input.step],

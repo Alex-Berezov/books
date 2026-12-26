@@ -98,11 +98,18 @@ function significantWords(
   const functionWords = new Set(lexicon.functionWords);
   // Маркеры ищутся в словах вне названия и автора — в `rest` раскладки (`restIndices`).
   const rest = book ? restIndices(words, book) : words.map((_, i) => i);
+  // Форма вопроса («в чем», `questionIntent`) снимается как `question` (решения арбитра 26.12.2026, круг 3).
   const intent = new Set(
     [
       ...markerPositions(
         rest.map((i) => words[i]),
-        [...lexicon.question, ...lexicon.summary, ...lexicon.analysisIntent, ...lexicon.quote],
+        [
+          ...lexicon.question,
+          ...lexicon.questionIntent,
+          ...lexicon.summary,
+          ...lexicon.analysisIntent,
+          ...lexicon.quote,
+        ],
       ),
     ].map((j) => rest[j]),
   );

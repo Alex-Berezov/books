@@ -50,6 +50,21 @@ describe.each(Object.values(Language))('SEO lexicon %s (F09-1)', (language) => {
     expect([...intents].sort()).toEqual([...TARGETED_INTENTS].sort());
   });
 
+  // Решения арбитра `F09 | F09-9 п.7a` 26.12.2026 (круги 2-4): поля словаря при своих списках -
+  // цитатоподобные ⊇ цитаты, форма вопроса ⊂ начала вопроса, уступающие ⊂ пересказ; не строки в правилах.
+  it('has quoteLike as a superset of quote', () => {
+    expect(lexicon.quote.filter((m) => !lexicon.quoteLike.includes(m))).toEqual([]);
+    expect(lexicon.quoteLike.length).toBeGreaterThan(lexicon.quote.length);
+  });
+
+  it('has questionIntent as a subset of questionStart', () => {
+    expect(lexicon.questionIntent.filter((m) => !lexicon.questionStart.includes(m))).toEqual([]);
+  });
+
+  it('has summaryYielding as a subset of summary', () => {
+    expect(lexicon.summaryYielding.filter((m) => !lexicon.summary.includes(m))).toEqual([]);
+  });
+
   // Решение `F09 | F09-5 круг 6 PM`: жанр разбора — подмножество маркеров разбора, без слов темы
   // (список закреплён: слово темы в нём перестало бы требоваться для «найден»).
   it('has analysisIntent as a non-empty subset of analysis', () => {

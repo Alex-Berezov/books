@@ -349,6 +349,59 @@ describe('seoCoverage', () => {
     expect(withAuthor.keywords[0].found).toBe(false);
   });
 
+  // Круг 2 `F09-9` п.7a (решение арбитра 26.12.2026): «overview», «book summary», «summary of the
+  // book», «читательский дневник» и «в чем» - намерение поиска, текст их не обязан содержать.
+  it.each<[Language, string, string, string, string]>([
+    [
+      'en',
+      'The Great Gatsby',
+      'the great gatsby overview',
+      'The Great Gatsby follows Nick.',
+      'Nick.',
+    ],
+    [
+      'en',
+      'The Great Gatsby',
+      'the great gatsby book summary',
+      'The Great Gatsby follows Nick.',
+      'Nick.',
+    ],
+    [
+      'en',
+      'The Great Gatsby',
+      'summary of the book the great gatsby',
+      'The Great Gatsby follows Nick.',
+      'Nick.',
+    ],
+    ['ru', 'Обломов', 'обломов читательский дневник', 'Обломов лежит на диване.', 'Диван.'],
+    [
+      'ru',
+      'Обломов',
+      'обломов в чем смысл',
+      'Смысл жизни Обломова - покой.',
+      'Обломов лежит. Смысл ускользает.',
+    ],
+  ])('%s: intent marker of «%s» key «%s» is not required', (language, title, key, hit, miss) => {
+    const names = book(normalizeSeoPhrase(title));
+    const at = (text: string) =>
+      seoCoverage([text], language, one(key), 1, new Set(), names).keywords[0].found;
+    expect(at(hit)).toBe(true);
+    expect(at(miss)).toBe(false);
+  });
+
+  // Форма вопроса «в чем» (`questionIntent`) не требуется и после имени героя; прочие вопросительные
+  // начала («что», «how») ключ требует (решения арбитра 26.12.2026, круг 3).
+  it('the question form «в чем» is not required anywhere, other question starts are', () => {
+    const names = book(normalizeSeoPhrase('Портрет Дориана Грея'));
+    const at = (language: Language, key: string, text: string) =>
+      seoCoverage([text], language, one(key), 1, new Set(), names).keywords[0].found;
+    const text = 'Дориан Грей ищет смысл жизни в красоте.';
+    expect(at('ru', 'дориан грей в чем смысл', text)).toBe(true);
+    expect(at('ru', 'дориан грей в чем смысл', 'Дориан Грей ищет красоту.')).toBe(false);
+    expect(at('ru', 'откуда дориан грей', text)).toBe(false);
+    expect(at('en', 'how dorian gray dies', 'Dorian Gray dies.')).toBe(false);
+  });
+
   it('a key of intent words only still requires them all', () => {
     expect(
       seoCoverage(['Краткое содержание.'], 'ru', one('краткое содержание')).keywords[0].found,

@@ -37,6 +37,7 @@ export const SEO_LEXICON_FR: SeoLexicon = {
     'analyse personnage',
   ],
   summary: ['résumé*', 'resume*', 'intrigue', 'synopsis', 'par chapitre'],
+  summaryYielding: [],
   analysis: [
     'analyse*',
     'thème*',
@@ -50,6 +51,7 @@ export const SEO_LEXICON_FR: SeoLexicon = {
   ],
   analysisIntent: ['analyse*', 'dissertation', 'commentaire'],
   quote: ['citation*'],
+  quoteLike: ['citation*', 'aphorisme*'],
   question: [
     'pourquoi',
     'comment se termine',
@@ -76,6 +78,7 @@ export const SEO_LEXICON_FR: SeoLexicon = {
     'quand',
     'combien',
   ],
+  questionIntent: [],
   whereStart: ['où'],
   readOnline: ['lire*'],
   book: ['livre', 'roman'],

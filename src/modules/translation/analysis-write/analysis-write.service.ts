@@ -548,7 +548,7 @@ export class AnalysisWriteService {
   private async estimateOf(versionId: string) {
     const version = await this.prisma.bookVersion.findUnique({
       where: { id: versionId },
-      select: { language: true, title: true, author: true },
+      select: { language: true, title: true, author: true, alternativeTitles: true },
     });
     if (!version) throw new NotFoundException('Book version not found');
     const chapters = withChapterText(
@@ -572,6 +572,7 @@ export class AnalysisWriteService {
         glossary: context.glossaryData,
         bookTitle: version.title,
         author: version.author,
+        alternativeTitles: version.alternativeTitles,
         stored: state.stored,
         merged: {},
         chapters,

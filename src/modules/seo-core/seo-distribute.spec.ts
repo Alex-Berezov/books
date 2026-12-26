@@ -4,6 +4,7 @@ import {
   compareSeoVolume,
   distributeSeoCore,
   intentForTarget,
+  isQuoteSeoPhrase,
   placeSeoPhrase,
   SEO_META_LIMIT,
   seoRuleOf,
@@ -265,6 +266,48 @@ const CASES: Case[] = [
     { target: 'summary', intent: 'plot' },
   ],
   ['4 summary', 'fr', ETRANGER, "l'étranger résumé par chapitre", { target: 'summary' }],
+  // Маркеры пересказа круга 2 `F09-9` п.7a (решение арбитра 26.12.2026): намерение, а не слова текста.
+  [
+    '4 summary: overview',
+    'en',
+    GATSBY,
+    'the great gatsby overview',
+    { target: 'summary', intent: 'plot' },
+  ],
+  ['4 summary: book summary', 'en', GATSBY, 'the great gatsby book summary', { target: 'summary' }],
+  [
+    '4 summary: summary of the book',
+    'en',
+    BOOK_THIEF,
+    'summary of the book the book thief',
+    { target: 'summary' },
+  ],
+  [
+    '4 summary: читательский дневник',
+    'ru',
+    OBLOMOV,
+    'обломов читательский дневник',
+    { target: 'summary', intent: 'plot' },
+  ],
+  // «в чем» - вопросительное начало (решение арбитра 26.12.2026, круг 3): FAQ без модели, раздел
+  // называет модель (правило 8, тест `seoRuleOf` ниже).
+  [
+    '6 question: в чем',
+    'ru',
+    OBLOMOV,
+    'обломов в чем суть',
+    { target: 'main_faq', intent: 'question' },
+  ],
+  // «о чем» в вопросы не добавлен (решение 26.12.2026, уточнение A): остаётся мета и find.
+  ['7 meta: о чем', 'ru', OBLOMOV, 'обломов о чем', { target: 'main_meta', intent: 'find' }],
+  // «в чем» в вопросах не уводит «в чем смысл» из разбора: «смысл*» проверяется раньше вопроса.
+  [
+    '5 analysis: в чем смысл',
+    'ru',
+    OBLOMOV,
+    'обломов в чем смысл',
+    { target: 'analysis', intent: 'meaning' },
+  ],
   ['4 summary', 'pt', CASMURRO, 'dom casmurro resumo', { target: 'summary' }],
   [
     '4 summary: title word is not a marker',
@@ -983,6 +1026,47 @@ describe('F09-9: calibration by the Dorian Gray export', () => {
     expect(en('the picture of dorian gray analysis').target).toBe('analysis');
   });
 
+  // «overview» - пересказ, но уступает разбору и разбору героя (решение арбитра `F09 | F09-9 п.7a`
+  // 26.12.2026, блокер круга 1, B): раскладка других намерений не меняется.
+  it('«overview» is the summary only without an analysis or character study marker', () => {
+    expect(en('the picture of dorian gray overview')).toMatchObject({
+      target: 'summary',
+      intent: 'plot',
+    });
+    expect(en('the picture of dorian gray themes overview')).toMatchObject({
+      target: 'analysis',
+      intent: 'meaning',
+    });
+    expect(en('the picture of dorian gray quotes overview')).toMatchObject({
+      target: 'analysis',
+      intent: 'quote',
+    });
+    expect(en('lord henry character analysis overview')).toMatchObject({
+      target: 'world',
+      intent: 'character',
+      noPage: true,
+    });
+    // Сильный маркер пересказа по-прежнему главнее разбора героя.
+    expect(en('dorian gray summary and character analysis').target).toBe('summary');
+    // «book overview» - пересказ; вопрос, герой или лишнее слово - правила дальше, как без маркера
+    // (решение арбитра 26.12.2026 после круга 2): тот же раздел и правило, что у фразы без «overview».
+    expect(en('the picture of dorian gray book overview')).toMatchObject({
+      target: 'summary',
+      intent: 'plot',
+    });
+    for (const [withOverview, without] of [
+      ['lord henry overview', 'lord henry'],
+      ['the picture of dorian gray character overview', 'the picture of dorian gray character'],
+      [
+        'how does the picture of dorian gray end overview',
+        'how does the picture of dorian gray end',
+      ],
+    ] as const) {
+      expect(en(withOverview).target).not.toBe('summary');
+      expect(en(withOverview).target).toBe(en(without).target);
+    }
+  });
+
   it('the Russian study marker: a hero without an entity has no page', () => {
     const ru = ctx('ru', {
       title: 'Портрет Дориана Грея',
@@ -1204,6 +1288,49 @@ describe('F09-4: the GSC hint and the measured rule', () => {
       place({ ...row, model: quote, gscHint: { target: 'summary', worldEntityId: null } }),
     ).toMatchObject({ target: 'summary', intent: 'quote' });
     expect(place({ ...row, model: verdict(null) }).intent).toBe(place(row).intent);
+  });
+
+  // Решение арбитра 26.12.2026, круг 4: признак цитатного ключа шага 3 анализа - `quoteLike` вне
+  // названия и автора, на всех языках; раскладка по нему намерение не меняет.
+  it.each<[Language, Book, string, string]>([
+    ['en', GATSBY, 'the great gatsby quotes', 'the great gatsby aphorisms'],
+    ['ru', OBLOMOV, 'обломов цитаты', 'обломов афоризмы'],
+    ['es', SOLEDAD, 'cien años de soledad frases', 'cien años de soledad aforismos'],
+    ['fr', ETRANGER, "l'étranger citations", "l'étranger aphorismes"],
+    ['pt', CASMURRO, 'dom casmurro citações', 'dom casmurro aforismos'],
+  ])('%s: isQuoteSeoPhrase sees quotes and aphorisms outside the title', (language, b, q, a) => {
+    const c = ctx(language, b);
+    expect(isQuoteSeoPhrase(normalizeSeoPhrase(q), c)).toBe(true);
+    expect(isQuoteSeoPhrase(normalizeSeoPhrase(a), c)).toBe(true);
+    expect(isQuoteSeoPhrase(normalizeSeoPhrase(b.title), c)).toBe(false);
+    expect(isQuoteSeoPhrase(normalizeSeoPhrase(`${b.title} analysis`), c)).toBe(false);
+  });
+
+  it('quoteLike does not change the placement: aphorisms without a quote marker stay as before', () => {
+    const ru = ctx('ru', OBLOMOV);
+    expect(seoRuleOf('обломов афоризмы', null, ru)).toBe(seoRuleOf('обломов поговорки', null, ru));
+  });
+
+  // «в чем» в начале вопроса не мешает правилу «отзывы» и «книга» (книги-вопросы - правило 8).
+  it.each(['обломов в чем суть отзывы', 'обломов в чем суть книга'])(
+    'seoRuleOf: «%s» stays an open question for the model',
+    (phrase) => {
+      expect(seoRuleOf(phrase, null, ctx('ru', OBLOMOV))).toBe('fallback');
+    },
+  );
+
+  // Решение арбитра 26.12.2026, круг 3: «<t> в чем конфликт» - открытый вопрос правила 8, а не
+  // запертый FAQ правила 6: раздел называет модель, как до калибровки.
+  it('seoRuleOf: «в чем» opens a question for the model, not a locked FAQ', () => {
+    const ru = ctx('ru', OBLOMOV);
+    for (const phrase of ['обломов в чем конфликт', 'обломов в чем суть']) {
+      expect(seoRuleOf(phrase, null, ru)).toBe('fallback');
+      expect(placeSeoPhrase(phrase, null, ru)).toMatchObject({
+        target: 'main_faq',
+        intent: 'question',
+      });
+    }
+    expect(seoRuleOf('обломов в чем смысл', null, ru)).toBe('analysis');
   });
 
   it('seoRuleOf: measured low is rule 6 (FAQ), estimated low stays rule 8', () => {
