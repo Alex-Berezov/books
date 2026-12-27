@@ -10,7 +10,13 @@ import * as quoteCheck from '../draft-quality/quote-check';
 import { indexChapters } from '../draft-quality/quote-check';
 import { regenRemarks } from './analysis-checks';
 import { EXAMPLE_ANALYSES } from './examples';
-import { EMPTY_DRAFT, emptyAnalysisData, StepDraft, withRegenDropped } from './analysis-write.data';
+import {
+  EMPTY_DRAFT,
+  emptyAnalysisData,
+  StepBlocks,
+  StepDraft,
+  withRegenDropped,
+} from './analysis-write.data';
 import {
   exampleSlice,
   fitStepInput,
@@ -1058,5 +1064,88 @@ describe('regenRemarks: the theme a key quotation links to (F07-2b, round 4)', (
       'characters.anna.themeKeys',
       'keyQuotes.0.themeKeys',
     ]);
+  });
+});
+
+describe('quote primary key in the step answer (F09-9 п.7a, решения арбитра 27.12.2026)', () => {
+  const KEY = 'Among the Dorian Gray quotes this one names beauty a genius.';
+  const seoContext = (merged: StepContext['merged'] = {}): StepContext => ({
+    ...context(merged),
+    bookTitle: 'The Picture of Dorian Gray',
+    author: 'Oscar Wilde',
+    seo: { primary: ['dorian gray quotes'], secondary: [] },
+  });
+  const draft = (blocks: StepBlocks): StepDraft => ({
+    blocks,
+    themeLinks: null,
+    droppedQuotes: [],
+    fixes: [],
+  });
+  const quoteBlocks = (interpretation: string): StepBlocks => ({
+    keyQuotes: [{ text: 'Beauty is a form of genius.', interpretation }],
+  });
+  const book = { text: 'x', isSummaries: false };
+  const missing = (input: StepInput, blocks: StepBlocks) =>
+    input
+      .codeCheck(draft(blocks))
+      .flatMap((r) => (r.code === 'QUOTE_KEY_MISSING' ? [r.where] : []));
+
+  it('step 2, whole run: without the key - QUOTE_KEY_MISSING, with it - none', () => {
+    const input = stepInput(2, seoContext(), book, quotes);
+    expect(missing(input, quoteBlocks('Wilde mocks the cult of beauty.'))).toEqual(['keyQuotes']);
+    expect(missing(input, quoteBlocks(KEY))).toEqual([]);
+  });
+
+  it('step 2 on a published version with a filled analysis (the answer goes to proposals) - checked all the same', () => {
+    const published = {
+      ...seoContext(),
+      stored: {
+        ...EMPTY_BOOK_ANALYSIS,
+        keyQuotes: [{ text: 'Old line.', interpretation: 'Old.' }],
+      },
+    };
+    const input = stepInput(2, published, book, quotes);
+    expect(missing(input, quoteBlocks('Wilde mocks the cult of beauty.'))).toEqual(['keyQuotes']);
+  });
+
+  it('step 3 sees the key quotes of the run: placed by step 2 - not demanded; not placed - demanded in mainIdea', () => {
+    const placed = stepInput(3, seoContext(quoteBlocks(KEY)), book, quotes);
+    expect(missing(placed, { mainIdea: 'Beauty corrupts.' })).toEqual([]);
+    const absent = stepInput(3, seoContext(quoteBlocks('Wilde mocks beauty.')), book, quotes);
+    expect(missing(absent, { mainIdea: 'Beauty corrupts.' })).toEqual(['mainIdea']);
+    expect(missing(absent, { mainIdea: `${KEY} Beauty corrupts.` })).toEqual([]);
+  });
+
+  it('step 3 counts the key step 2 placed in style; on a published version (stored analysis) it is checked as well', () => {
+    const style: StepBlocks['style'] = [{ device: 'Epigram', explanation: KEY }];
+    const inStyle = stepInput(
+      3,
+      seoContext({ ...quoteBlocks('Wilde mocks beauty.'), style }),
+      book,
+      quotes,
+    );
+    expect(missing(inStyle, { mainIdea: 'Beauty corrupts.' })).toEqual([]);
+    const published = {
+      ...seoContext(),
+      stored: {
+        ...EMPTY_BOOK_ANALYSIS,
+        keyQuotes: [{ text: 'Old line.', interpretation: 'Old.' }],
+      },
+    };
+    expect(
+      missing(stepInput(3, published, book, quotes), { mainIdea: 'Beauty corrupts.' }),
+    ).toEqual(['mainIdea']);
+  });
+
+  it('regeneration of one block (step 2 or 3) and step 5: no check', () => {
+    const regen2 = { target: 'keyQuotes' as const, current: [], remark: null };
+    expect(missing(stepInput(2, seoContext(), book, quotes, regen2), quoteBlocks('x y.'))).toEqual(
+      [],
+    );
+    const regen3 = { target: 'mainIdea' as const, current: '', remark: null };
+    expect(
+      missing(stepInput(3, seoContext(), book, quotes, regen3), { mainIdea: 'Beauty corrupts.' }),
+    ).toEqual([]);
+    expect(missing(stepInput(5, seoContext(), book, quotes), { mainIdea: 'x.' })).toEqual([]);
   });
 });

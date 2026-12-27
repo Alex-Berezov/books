@@ -80,6 +80,8 @@ export const DRAFT_REMARK_CODES = [
   // не нашли формы имени (код), и исход в «Коротко» (проверяющая).
   'SCENE_OUTSIDE_MENTIONS',
   'SHORT_SPOILER',
+  // Цитатный главный ключ не стоит в ответе шага анализа (`F09-9` п.7a, решение арбитра 27.12.2026).
+  'QUOTE_KEY_MISSING',
 ] as const;
 export type DraftRemarkCode = (typeof DRAFT_REMARK_CODES)[number];
 
@@ -111,6 +113,7 @@ export const ANALYSIS_REMARK_CODES = [
   'SOURCE_UNREACHABLE',
   'SOURCE_UNRELATED',
   'SOURCE_UNVERIFIED',
+  'QUOTE_KEY_MISSING',
 ] as const satisfies readonly DraftRemarkCode[];
 export type AnalysisRemarkCode = (typeof ANALYSIS_REMARK_CODES)[number];
 

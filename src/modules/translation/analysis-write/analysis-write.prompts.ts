@@ -498,7 +498,7 @@ const regenRule = (regen: StepRegen, step: AnalysisStepNumber): string =>
     : '');
 
 /** Вход шага (`tech.md` §2): книга - весь текст версии или краткое содержание глав досье. */
-interface StepPromptInput {
+export interface StepPromptInput {
   step: AnalysisStepNumber;
   language: Language;
   bookTitle: string;
@@ -523,7 +523,7 @@ interface StepPromptInput {
   originalLanguage?: string;
   /** Альтернативные названия версии - разбор ключей ядра (`seoRuleNames`); нет - только название. */
   alternativeTitles?: Prisma.JsonValue;
-  /** Ключевые цитаты с толкованием, которые видит шаг 3 (`meaningKeys`); у других шагов нет. */
+  /** Ключевые цитаты с толкованием и стиль, которые видит шаг 3 (`meaningKeys`); у других шагов нет. */
   keyQuoteTexts?: readonly string[];
   /**
    * SEO-ключи раздела «analysis» (`F09-5`); `null` - ключей нет, запрос байт в байт прежний.
@@ -659,38 +659,58 @@ export const QUOTE_PRIMARY_RULE =
  */
 export const QUOTES_KEY_PLACES = `${KEY_MAP} ${KEY_SECONDARY} ${QUOTE_PRIMARY_RULE}`;
 
+/** Книга для разбора ключей ядра (`seoRuleNames`): язык, название, автор, альтернативные названия. */
+type KeyBook = Pick<StepPromptInput, 'language' | 'bookTitle' | 'author' | 'alternativeTitles'>;
+
+/** Шаг пишет ключевые цитаты - ему цитатный главный «по месту» (`QUOTES_KEY_PLACES`). */
+export const writesKeyQuotes = (step: AnalysisStepNumber): boolean =>
+  STEP_TARGETS[step].includes('keyQuotes');
+
 /**
- * Ключи шага 3 и regen «Главной мысли»: главный о цитатах, высказываниях или афоризмах ставит шаг цитат
- * (`QUOTE_PRIMARY_RULE`) — здесь он дополнительный, если уже стоит в ключевых цитатах с толкованием,
- * которые видит шаг (`keyQuoteTexts`, после `verifyQuote`). Нет его там (цитата выброшена, книга из
- * пересказов) — главный шага 3 с запасным правилом, как прежде. Признак — `isQuoteSeoPhrase`, «найден» —
- * `seoCoverage`, названия — `seoRuleNames` (решения арбитра `F09 | F09-9 п.7a` 26.12.2026, круги 3-4).
+ * Цитатные главные ключа (`isQuoteSeoPhrase`) и стоит ли каждый в тексте - «найден» покрытия
+ * (`seoCoverage`), названия - `seoRuleNames`. Одно правило на подачу ключей шагу 3 (`meaningKeys`) и
+ * проверку ответа шагов 2 и 3 (`quoteKeyRemarks`; решения арбитра `F09 | F09-9 п.7a` 26-27.12.2026).
+ * Пустой текст - ни один не найден.
  */
-export function meaningKeys(
-  seo: SeoPromptKeywords,
-  input: Pick<
-    StepPromptInput,
-    'language' | 'bookTitle' | 'author' | 'alternativeTitles' | 'keyQuoteTexts'
-  >,
-): SeoPromptKeywords {
+export function quotePrimaries(
+  primary: readonly string[],
+  book: KeyBook,
+  text: string,
+): Array<{ phrase: string; found: boolean }> {
   const names = seoRuleNames({
-    language: input.language,
-    title: input.bookTitle,
-    alternativeTitles: input.alternativeTitles ?? null,
-    author: input.author,
+    language: book.language,
+    title: book.bookTitle,
+    alternativeTitles: book.alternativeTitles ?? null,
+    author: book.author,
   });
-  const quote = seo.primary.filter((p) => isQuoteSeoPhrase(normalizeSeoPhrase(p), names));
-  const quotes = (input.keyQuoteTexts ?? []).join('\n');
-  if (quote.length === 0 || quotes === '') return seo;
-  const placed = seoCoverage(
-    [quotes],
-    input.language,
+  const quote = primary.filter((p) => isQuoteSeoPhrase(normalizeSeoPhrase(p), names));
+  if (quote.length === 0) return [];
+  if (text === '') return quote.map((phrase) => ({ phrase, found: false }));
+  return seoCoverage(
+    [text],
+    book.language,
     quote.map((phrase, i) => ({ id: String(i), phrase, primary: true })),
     1,
     new Set(),
     { ...names, altTitles: names.altTitles ?? [] },
-  )
-    .keywords.filter((k) => k.found)
+  ).keywords.map((k) => ({ phrase: k.phrase, found: k.found }));
+}
+
+/**
+ * Ключи шага 3 и regen «Главной мысли»: главный о цитатах, высказываниях или афоризмах ставит шаг цитат
+ * (`QUOTE_PRIMARY_RULE`) — здесь он дополнительный, если уже стоит в тексте ключевых цитат и стиля,
+ * который видит шаг (`keyQuoteTexts`, после `verifyQuote`). Нет его там (цитата выброшена, книга из
+ * пересказов) — главный шага 3 с запасным правилом, как прежде (`quotePrimaries`; решения арбитра
+ * `F09 | F09-9 п.7a` 26.12.2026, круги 3-4; 27.12.2026, ревью круга 2: стиль - как у проверки шага 2).
+ */
+export function meaningKeys(
+  seo: SeoPromptKeywords,
+  input: KeyBook & Pick<StepPromptInput, 'keyQuoteTexts'>,
+): SeoPromptKeywords {
+  const quotes = (input.keyQuoteTexts ?? []).join('\n');
+  if (quotes === '') return seo;
+  const placed = quotePrimaries(seo.primary, input, quotes)
+    .filter((k) => k.found)
     .map((k) => k.phrase);
   if (placed.length === 0) return seo;
   return {
@@ -740,8 +760,7 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   // ту же страницу без «Главной мысли»: все ключи как дополнительные (решение `F09 | F09-9 п.7a` K).
   const top = input.step === MEANING_STEP && (!input.regen || input.regen.target === 'mainIdea');
   const quotes =
-    STEP_TARGETS[input.step].includes('keyQuotes') &&
-    (!input.regen || input.regen.target === 'keyQuotes');
+    writesKeyQuotes(input.step) && (!input.regen || input.regen.target === 'keyQuotes');
   const keys =
     input.seo &&
     (quotes ? input.seo : top ? meaningKeys(input.seo, input) : asSecondary(input.seo));

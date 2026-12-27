@@ -6198,7 +6198,8 @@ export interface components {
         | 'EXTERNAL_CHECK'
         | 'SOURCE_UNREACHABLE'
         | 'SOURCE_UNRELATED'
-        | 'SOURCE_UNVERIFIED';
+        | 'SOURCE_UNVERIFIED'
+        | 'QUOTE_KEY_MISSING';
       /** @description What to fix, in English */
       note: string;
       /** @description The field path and a short fragment, or the step */

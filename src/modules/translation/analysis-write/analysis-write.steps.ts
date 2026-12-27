@@ -38,6 +38,7 @@ import {
   MEANING_STEP,
   READER_STEP,
 } from './analysis-write.constants';
+import { quoteKeyRemarks } from './analysis-key-checks';
 import { ownSources } from './analysis-write.external';
 import { EXAMPLE_ANALYSES } from './examples';
 import {
@@ -1017,6 +1018,15 @@ export function stepInput(
     storedThemeKeys: new Set((context.stored.themes ?? []).map((th) => th.key)),
     writtenCast: cast,
   };
+  const keyQuoteTexts =
+    step === MEANING_STEP
+      ? [
+          analysisPage({
+            keyQuotes: context.merged.keyQuotes ?? context.stored.keyQuotes ?? [],
+            style: context.merged.style ?? context.stored.style ?? [],
+          }),
+        ]
+      : undefined;
   return {
     step,
     book,
@@ -1038,17 +1048,10 @@ export function stepInput(
         regen,
         originalLanguage: context.originalLanguage ?? '',
         alternativeTitles: context.alternativeTitles ?? null,
-        // Видимый текст ключевых цитат - шагу 3, той же функцией, что покрытие страницы: цитатный
-        // главный, которого в нём нет, остаётся главным шага 3 (решения арбитра `F09 | F09-9 п.7a`
-        // 26.12.2026, круги 4-5).
-        keyQuoteTexts:
-          step === MEANING_STEP
-            ? [
-                analysisPage({
-                  keyQuotes: context.merged.keyQuotes ?? context.stored.keyQuotes ?? [],
-                }),
-              ]
-            : undefined,
+        // Видимый текст ключевых цитат и стиля - шагу 3, той же функцией, что покрытие страницы:
+        // цитатный главный, которого в нём нет, остаётся главным шага 3 (решения арбитра
+        // `F09 | F09-9 п.7a` 26.12.2026, круги 4-5; 27.12.2026, ревью круга 2 - стиль).
+        keyQuoteTexts,
         // Внешний шаг пишет без ключей (решение арбитра `F09 | F09-5`).
         seo: step === EXTERNAL_STEP ? null : (context.seo ?? null),
       }),
@@ -1084,6 +1087,19 @@ export function stepInput(
         ],
         foldedBook,
       }),
+      // Цитатный главный в ответе шага: только в целом ходе (решение арбитра 27.12.2026, `F09-9` п.7a).
+      ...(regen
+        ? []
+        : quoteKeyRemarks({
+            step,
+            language: context.language,
+            bookTitle: context.bookTitle,
+            author: context.author,
+            alternativeTitles: context.alternativeTitles,
+            seo: step === EXTERNAL_STEP ? null : (context.seo ?? null),
+            blocks: draft.blocks,
+            keyQuoteTexts,
+          })),
     ],
   };
 }
