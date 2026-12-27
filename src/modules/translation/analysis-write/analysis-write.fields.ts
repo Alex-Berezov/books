@@ -613,6 +613,11 @@ interface AcceptPlan {
   published: boolean;
   /** Цитаты, принятые той же записью, что и герои («Accept all», `quotesPairedWith`, `T259` (з)). */
   pair: { index: number; plan: AcceptPlan } | null;
+  /**
+   * Чужие блоки героев и цитат, с которых «Accept» тем той же записью снял ключи убранных тем, и
+   * их отпечаток до записи: ждущее предложение блока переезжает на записанное (`T243`).
+   */
+  foreignLinks: Array<{ block: LinkBlock; before: string }>;
 }
 
 /**
@@ -624,6 +629,8 @@ interface AcceptPlan {
  * (`applyAccept`). Опубликованная версия (`T196`): пишется только то, что редактор видел в
  * предложении, - новые связи тем хода в героев и цитаты не вливаются, а становятся предложением;
  * связи, которые уже на сайте у того же героя или той же цитаты, остаются (`keptThemeKeys`).
+ * Исключение одно (`T243 | LEGACY-514`, C): «Accept» неустаревшего предложения тем той же записью
+ * снимает убираемые им ключи с героев и цитат, которыми ход не владеет (`foreignLinkWrites`).
  */
 function acceptPlan(
   data: AnalysisWriteData,
@@ -685,6 +692,8 @@ function acceptPlanOne(
     Object.assign(dto, own.bodies);
     linked = own.linked;
   }
+  const foreign = flagged ? [] : foreignLinkWrites(data, item, value, state, linked);
+  for (const { block, body } of foreign) dto[block] = body;
   const orphans: StepFix[] = [];
   // Говорящего предложения цитат могла убрать замена героев, принятая раньше (`T251`): без снятия
   // «Accept» отвечал бы 409 до новой платной перегенерации. Герой ждёт решения - не снимаем: 409
@@ -719,7 +728,35 @@ function acceptPlanOne(
         : null,
     published: state.published,
     pair: null,
+    foreignLinks: foreign.map(({ block, before }) => ({ block, before })),
   };
+}
+
+/**
+ * «Accept» неустаревшего предложения тем: из `themeKeys` героев и цитат, которыми ход не владеет
+ * (опубликованная версия, правка редактора), снимаются ключи тем, которые оно убирает, - иначе
+ * запись отбивалась бы висячей ссылкой до ручной правки (решение арбитра `T243 | LEGACY-514`, C).
+ * Остальное значение блока и ключи тем, которых ход не видел, не трогаются.
+ */
+function foreignLinkWrites(
+  data: AnalysisWriteData,
+  item: AnalysisItem,
+  value: unknown,
+  state: BlockState,
+  linked: readonly LinkBlock[],
+): Array<{ block: LinkBlock; body: unknown[]; before: string }> {
+  if (item.target !== 'themes' || item.links || !Array.isArray(value)) return [];
+  // Итог перегенерации тем (`pendingDropped` ещё не взят) чужие блоки не меняет: его «Accept» с
+  // висячей ссылкой - 409, как при флаге (решение арбитра `T243 | LEGACY-514`, круг 1, A).
+  if (item.pendingDropped) return [];
+  const drop = removedKeys(themeKeysOf(state.stored.themes), themeKeysOf(value));
+  if (drop.size === 0) return [];
+  return LINK_BLOCKS.flatMap((block) => {
+    if (linked.includes(block) || writable(data, block, state)) return [];
+    const body = relinked(block, state.stored, NO_LINKS, NO_KEYS, [], drop);
+    if (body === null) return [];
+    return [{ block, body, before: blockPrint(targetValue(state.stored, block)) }];
+  });
 }
 
 /**
@@ -1019,6 +1056,9 @@ function applyAcceptOne(
   // `sources` записаны «Accept» блока шага 5 или самого `sources`: соседи сверяют записанное.
   if (plan.sourcesOwned) next = afterSourcesWrite(next, saved, index);
   else if (plan.foreignSources) next = afterForeignSources(next, plan.foreignSources, saved);
+  // Чужие герои и цитаты потеряли ключи убранных тем этой же записью (`T243`).
+  for (const { block, before } of plan.foreignLinks)
+    next = withPrintMoved(next, block, before, saved);
   if (item.links) next = afterLinksAccept(next, item, saved);
   // Принятые темы перегенерации уже вошли в связи хода (`withRegenTaken`).
   const links = next.themeLinks;

@@ -2125,7 +2125,7 @@ describe('LEGACY-514: «Accept all» after the links of the run were filtered (T
     expect(both).toHaveLength(1);
   });
 
-  it('published version, the heroes on the site hold «gone»: the themes skipped first are accepted after the heroes in the same pass', async () => {
+  it('published version, the heroes on the site hold «gone»: one pass accepts the themes first, they take «gone» off the heroes (T243, C)', async () => {
     const stored = {
       ...EMPTY_BOOK_ANALYSIS,
       themes: [theme('gone'), theme('loss')],
@@ -2147,8 +2147,8 @@ describe('LEGACY-514: «Accept all» after the links of the run were filtered (T
     const accept = jest.spyOn(h.fields, 'accept');
     const answer = await pass(h).acceptAll('d1', { items, readerId: 'u1' });
     expect(answer.skipped).toEqual([]);
-    // Темы отбиты первой попыткой и приняты повтором после героев.
-    expect(accept.mock.calls.map(([, index]) => index)).toEqual([0, 1, 0]);
+    // Темы приняты первой попыткой: «gone» с героев сайта сняла их запись (решение `T243 | LEGACY-514`, C).
+    expect(accept.mock.calls.map(([, index]) => index)).toEqual([0, 1]);
     expect(h.run().items.map((i) => i.outcome)).toEqual(['accepted', 'accepted']);
     expect(h.db.stored.themes?.map((t) => t.key)).toEqual(['loss', 'home']);
     expect(h.db.stored.characters?.[0].themeKeys).toEqual(['loss']);
@@ -2395,6 +2395,187 @@ describe('LEGACY-514: «Accept all» after the links of the run were filtered (T
     const h = harness(runData([newThemes(patch), heroes], { characters: {}, keyQuotes: {} }), site);
     await h.fields.accept(ROW, 1);
     expect(h.db.stored.characters?.[0].themeKeys).toEqual(['gone', 'loss']);
+  });
+
+  // Решение арбитра `T243 | LEGACY-514`, C: «Accept» неустаревшего предложения тем той же записью
+  // снимает убираемые им ключи из `themeKeys` героев и цитат, которыми ход не владеет.
+  describe('T243: Accept of the themes takes the removed keys off the heroes and quotations the run does not own', () => {
+    const held = {
+      ...EMPTY_BOOK_ANALYSIS,
+      themes: [theme('gone'), theme('loss')],
+      characters: [{ ...ANNA, description: 'editor', themeKeys: ['gone', 'loss'] }],
+      keyQuotes: [{ ...QUOTE, themeKeys: ['gone'] }],
+    } as StoredBookAnalysis;
+    const themesOf = (stored: StoredBookAnalysis) =>
+      item('themes', {
+        step: 3,
+        hash: blockPrint(stored.themes),
+        value: [theme('loss'), theme('home')],
+      });
+
+    it('published version, no proposal of the heroes: the themes are written in one write with the heroes and quotations without «gone», the rest of the blocks untouched', async () => {
+      const h = harness(runData([themesOf(held)], { characters: {}, keyQuotes: {} }), held);
+      h.db.published = true;
+      const items = [{ index: 0, print: proposalPrint(h.run().items[0]) }];
+      await pass(h).acceptAll('d1', { items, readerId: 'u1' });
+      expect(h.db.stored.themes?.map((t) => t.key)).toEqual(['loss', 'home']);
+      expect(h.db.stored.characters).toEqual([
+        { ...ANNA, description: 'editor', themeKeys: ['loss'] },
+      ]);
+      expect(h.db.stored.keyQuotes).toEqual([{ ...QUOTE, themeKeys: [] }]);
+      expect(h.written).toHaveLength(1);
+      expect(Object.keys(h.written[0]).sort()).toEqual([
+        'characters',
+        'keyQuotes',
+        'language',
+        'themes',
+      ]);
+      expect(h.run().items[0].outcome).toBe('accepted');
+    });
+
+    it('heroes edited by the editor (the run owned them, the print moved): Accept of the themes takes «gone» off them, not 409', async () => {
+      const data = runData(
+        [themesOf(held)],
+        { characters: {}, keyQuotes: {} },
+        { themes: true, characters: true, keyQuotes: true },
+        { themes: blockPrint(held.themes), characters: 'before-the-editor', keyQuotes: 'before' },
+      );
+      const h = harness(data, held);
+      refsChecked(h);
+      await h.fields.accept(ROW, 0);
+      expect(h.db.stored.characters?.[0]).toEqual({
+        ...ANNA,
+        description: 'editor',
+        themeKeys: ['loss'],
+      });
+      expect(h.db.stored.keyQuotes).toEqual([{ ...QUOTE, themeKeys: [] }]);
+      expect(h.written).toHaveLength(1);
+      // Блок не стал своим: правка редактора остаётся чужой.
+      expect(h.run().written.characters).toBe('before-the-editor');
+    });
+
+    it('heroes accepted before a step-3 themes proposal is decided: its Accept takes the key off them in the same write', async () => {
+      const accepted = item('characters', {
+        outcome: 'accepted',
+        hash: blockPrint(held.characters),
+        value: held.characters,
+      });
+      const h = harness(
+        runData([themesOf(held), accepted], {
+          characters: { anna: ['gone', 'loss'] },
+          keyQuotes: {},
+        }),
+        held,
+      );
+      refsChecked(h);
+      await h.fields.accept(ROW, 0);
+      expect(h.db.stored.characters?.[0].themeKeys).toEqual(['loss']);
+      expect(h.written).toHaveLength(1);
+    });
+
+    // Решение арбитра `T243 | LEGACY-514`, круг 1 (A): перегенерация тем, убравшая тему, ключ которой
+    // держат чужие герои, - по-прежнему флаг `IMPORT_INVALID` и 409 (F07-2b, P), чужие блоки не меняются.
+    it('a regenerated themes block that drops a theme foreign heroes hold is flagged IMPORT_INVALID (F07-2b, P - the accepted limit of T243)', () => {
+      const regen = item('themes', {
+        step: 3,
+        outcome: 'waiting',
+        value: [theme('loss'), theme('home')],
+      });
+      const plan = planStep(
+        runData([regen], { characters: {}, keyQuotes: {} }),
+        3,
+        { stored: held, published: false },
+        'en',
+        null,
+        0,
+      );
+      expect(plan.proposals).toEqual([0]);
+      expect(plan.refused.get(0)?.some((error) => error.startsWith('characters'))).toBe(true);
+      expect(plan.dto).toBeNull();
+    });
+
+    it('a stale themes proposal (the editor changed the themes): 409, the foreign heroes keep their keys', async () => {
+      const stale = item('themes', { ...themesOf(held), hash: blockPrint([theme('other')]) });
+      const h = harness(runData([stale], { characters: {}, keyQuotes: {} }), held);
+      await expect(h.fields.accept(ROW, 0)).rejects.toMatchObject({
+        response: { code: 'ANALYSIS_BLOCK_CHANGED' },
+      });
+      expect(h.db.stored).toEqual(held);
+    });
+
+    it('a regenerated themes proposal without the flag (the key reached a foreign hero after the regeneration): its Accept takes nothing off, 409', async () => {
+      const regen = item('themes', { ...themesOf(held), pendingDropped: [] });
+      const h = harness(runData([regen], { characters: {}, keyQuotes: {} }), held);
+      refsChecked(h);
+      await expect(h.fields.accept(ROW, 0)).rejects.toMatchObject({
+        response: { code: 'ANALYSIS_WRITE_REFUSED' },
+      });
+      expect(h.db.stored).toEqual(held);
+    });
+
+    it('a pending proposal of the quotations on the old print moves to the written block too', async () => {
+      const quotes = item('keyQuotes', {
+        hash: blockPrint(held.keyQuotes),
+        value: [{ ...QUOTE, interpretation: 'new', themeKeys: [] }],
+      });
+      const h = harness(runData([themesOf(held), quotes], { characters: {}, keyQuotes: {} }), held);
+      refsChecked(h);
+      await h.fields.accept(ROW, 0);
+      expect(h.run().items[1].hash).toBe(blockPrint(h.db.stored.keyQuotes));
+      await h.fields.accept(ROW, 1);
+      expect(h.db.stored.keyQuotes).toEqual([{ ...QUOTE, interpretation: 'new', themeKeys: [] }]);
+    });
+
+    it('a key of a theme that stays is not taken off; nothing to take off - the heroes are not in the write', async () => {
+      const kept = { ...held, characters: [{ ...ANNA, themeKeys: ['loss'] }], keyQuotes: [] };
+      const h = harness(runData([themesOf(kept)], { characters: {}, keyQuotes: {} }), kept);
+      refsChecked(h);
+      await h.fields.accept(ROW, 0);
+      expect(h.db.stored.characters).toEqual([{ ...ANNA, themeKeys: ['loss'] }]);
+      expect('characters' in h.written[0]).toBe(false);
+    });
+
+    it('a pending proposal of the heroes on the old print moves to the written block and is accepted after', async () => {
+      const heroes = item('characters', {
+        hash: blockPrint(held.characters),
+        value: [{ ...ANNA, description: 'new', themeKeys: ['loss'] }],
+      });
+      const h = harness(runData([themesOf(held), heroes], { characters: {}, keyQuotes: {} }), held);
+      refsChecked(h);
+      await h.fields.accept(ROW, 0);
+      expect(h.run().items[1].hash).toBe(blockPrint(h.db.stored.characters));
+      await h.fields.accept(ROW, 1);
+      expect(h.db.stored.characters?.[0]).toEqual({
+        ...ANNA,
+        description: 'new',
+        themeKeys: ['loss'],
+      });
+    });
+
+    it('a proposal of the heroes on another print (stale) stays stale', async () => {
+      const heroes = item('characters', {
+        hash: blockPrint([ANNA]),
+        value: [{ ...ANNA, description: 'new' }],
+      });
+      const h = harness(runData([themesOf(held), heroes], { characters: {}, keyQuotes: {} }), held);
+      refsChecked(h);
+      await h.fields.accept(ROW, 0);
+      expect(h.run().items[1].hash).toBe(blockPrint([ANNA]));
+    });
+
+    it('a themes proposal flagged IMPORT_INVALID takes nothing off: 409, nothing written (F07-2b, P)', async () => {
+      const flagged = item('themes', {
+        ...themesOf(held),
+        verdict: 'flags',
+        remarks: [codeRemark('IMPORT_INVALID', 'characters', 'unknown theme key "gone"')],
+      });
+      const h = harness(runData([flagged], { characters: {}, keyQuotes: {} }), held);
+      refsChecked(h);
+      await expect(h.fields.accept(ROW, 0)).rejects.toMatchObject({
+        response: { code: 'ANALYSIS_WRITE_REFUSED' },
+      });
+      expect(h.db.stored).toEqual(held);
+    });
   });
 });
 
