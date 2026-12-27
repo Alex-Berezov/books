@@ -1065,6 +1065,81 @@ describe('SEO core e2e (F09-1)', () => {
     expect(draft.gscSyncedAt).toBeNull();
   });
 
+  // `T244` (`LEGACY-520`): позиция 1.005 прежней строки при сборке (`writeBuild` -> `writeGscColumns`)
+  // даёт 1.01, как во вставке новой строки.
+  it('a build stores the GSC position 1.005 of an existing row as 1.01', async () => {
+    const versionId = await version();
+    const core = await seed(versionId);
+    const svc = app.get(SeoCoreService);
+    const input = await svc.buildInput(versionId);
+    await svc.writeBuild(
+      versionId,
+      input.templates.map((t) => ({ ...t, origin: 'template' as const, tier: null, model: null })),
+      new Prisma.Decimal('0'),
+      {},
+      {
+        volumes: null,
+        volumeSource: null,
+        gsc: [
+          {
+            phrase: 'oblomov quotes',
+            normalized: 'oblomov quotes',
+            impressions: 5,
+            clicks: 1,
+            position: 1.005,
+            hint: null,
+          },
+        ],
+      },
+    );
+    const quotes = find(core, 'Oblomov quotes')!;
+    expect(
+      (await db.seoKeyword.findUniqueOrThrow({ where: { id: quotes.id } })).gscPosition?.toString(),
+    ).toBe('1.01');
+  });
+
+  // `T244` (`LEGACY-520`): сырой замер GSC 1.005 проходит свод (`gscHits`) и запись еженедельного
+  // прохода и даёт 1.01 и у прежней строки, и у новой.
+  it('the weekly GSC pass stores a raw position 1.005 as 1.01 on existing and new rows', async () => {
+    const versionId = await version();
+    const core = await seed(versionId);
+    await db.bookVersion.update({ where: { id: versionId }, data: { status: 'published' } });
+    // проход видит только это ядро: чужие уже подтянуты
+    await db.seoCore.updateMany({
+      where: { bookVersionId: { not: versionId } },
+      data: { gscSyncedAt: new Date() },
+    });
+    const row = (query: string) => ({
+      query,
+      page: 'https://bibliaris.com/en/book/x',
+      impressions: 9,
+      clicks: 2,
+      position: 1.005,
+    });
+    const asked = jest
+      .spyOn(app.get(GscClient), 'queriesForPages')
+      .mockResolvedValue([row('oblomov themes'), row('oblomov rounding phrase')]);
+    const keys = jest
+      .spyOn(app.get(SeoProvidersConfig), 'gsc')
+      .mockReturnValue({ clientEmail: 'e', privateKey: 'k', siteUrl: 'sc-domain:x' });
+    try {
+      await expect(app.get(SeoGscSyncService).syncDue(new AbortController().signal)).resolves.toBe(
+        1,
+      );
+    } finally {
+      asked.mockRestore();
+      keys.mockRestore();
+    }
+    const themes = find(core, 'Oblomov themes')!;
+    expect(
+      (await db.seoKeyword.findUniqueOrThrow({ where: { id: themes.id } })).gscPosition?.toString(),
+    ).toBe('1.01');
+    const added = await db.seoKeyword.findFirstOrThrow({
+      where: { core: { bookVersionId: versionId }, normalized: 'oblomov rounding phrase' },
+    });
+    expect(added.gscPosition?.toString()).toBe('1.01');
+  });
+
   // X2 (решение `F09 | F09-4 круг 5`): запись хода прибавляет свою разницу трат к значению в базе —
   // прибавка старого исполнителя (W1) не затирается ни до, ни после записи нового; итог a + b.
   // Ход без ключа `providerCostUsd` (запущен до F09-4) — прибавка от нуля.

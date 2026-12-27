@@ -5,6 +5,7 @@ import type { SeoModelVerdict } from './seo-distribute';
 import type { SeoProvidersConfig } from './providers/seo-providers.config';
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
 import { SEO_CORE_TX } from './seo-core.lock';
+import { writeGscColumns } from './seo-core.rows';
 import { SeoCoreService, type SeoBuildMeasure } from './seo-core.service';
 import type { SeoUsageService } from './seo-usage.service';
 
@@ -624,8 +625,8 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     expect(call.slice(2, 4)).toEqual([['new-1'], [10]]);
   });
 
-  // Решение арбитра `T238` (A): позицию GSC новой строки округляет база по `Decimal` во вставке,
-  // а не `toFixed` у `writeGscColumns` (1.005 там дало бы '1.00').
+  // Решение арбитра `T238` (A): GSC новой строки — во вставке; позицию округляет база по `Decimal`
+  // (у `writeGscColumns` так же с `T244`).
   it('build: the GSC position of a new row goes into its insert as a Decimal', async () => {
     const { svc, tx } = service();
     const phrase = 'обломов сон';
@@ -651,6 +652,35 @@ describe('SeoCoreService (F09-1, F09-3)', () => {
     });
     // прежних строк нет — GSC-записи нет вовсе, новую строку она не перезаписывает
     expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  // `T244` (`LEGACY-520`): прежние строки получают позицию десятичной строкой, без `toFixed`.
+  it('writeGscColumns passes the GSC position as a decimal string, null without a hit', async () => {
+    const executeRaw = jest.fn().mockResolvedValue(2);
+    const tx = { $executeRaw: executeRaw } as unknown as Prisma.TransactionClient;
+    const hit = {
+      phrase: 'a',
+      normalized: 'a',
+      impressions: 3,
+      clicks: 1,
+      position: 1.005,
+      hint: null,
+    };
+    await writeGscColumns(
+      tx,
+      [
+        { id: 'k1', normalized: 'a' },
+        { id: 'k2', normalized: 'b' },
+      ],
+      new Map([['a', hit]]),
+    );
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    expect((executeRaw.mock.calls[0] as unknown[]).slice(1)).toEqual([
+      ['k1', 'k2'],
+      [3, null],
+      [1, null],
+      ['1.005', null],
+    ]);
   });
 
   it('isVolumeRecent of a run counts from its creation, not from now', async () => {

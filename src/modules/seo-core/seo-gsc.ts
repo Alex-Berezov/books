@@ -1,4 +1,4 @@
-import type { SeoTarget } from '@prisma/client';
+import { Prisma, type SeoTarget } from '@prisma/client';
 import type { GscRow } from './providers/gsc.client';
 import { externalSeoPhrase, normalizeSeoPhrase } from './seo-normalize';
 
@@ -105,7 +105,9 @@ const HINT_ORDER: readonly SeoGscHint['target'][] = [
 /**
  * Строки GSC в запросы версии: свод по `normalizeSeoPhrase` (сумма показов и кликов, позиция —
  * среднее по показам), подсказка — страница с наибольшими показами, затем кликами, затем порядок
- * разделов (Q5). Пустая после нормализации фраза отбрасывается.
+ * разделов (Q5). Пустая после нормализации фраза отбрасывается. Позиция округляется до двух знаков
+ * десятично (половина вверх, как `Decimal(6,2)` в базе), а не `Math.round` по двоичному числу: 1.005
+ * даёт 1.01, а не 1.00 (`T244`, `LEGACY-520`).
  */
 export function gscHits(
   rows: readonly GscRow[],
@@ -114,7 +116,13 @@ export function gscHits(
 ): SeoGscHit[] {
   const byQuery = new Map<
     string,
-    { phrase: string; impressions: number; clicks: number; weighted: number; pages: GscRow[] }
+    {
+      phrase: string;
+      impressions: number;
+      clicks: number;
+      weighted: Prisma.Decimal;
+      pages: GscRow[];
+    }
   >();
   for (const row of rows) {
     const phrase = externalSeoPhrase(row.query);
@@ -125,12 +133,12 @@ export function gscHits(
       phrase,
       impressions: 0,
       clicks: 0,
-      weighted: 0,
+      weighted: new Prisma.Decimal(0),
       pages: [],
     };
     acc.impressions += row.impressions;
     acc.clicks += row.clicks;
-    acc.weighted += row.position * row.impressions;
+    acc.weighted = acc.weighted.plus(new Prisma.Decimal(row.position).times(row.impressions));
     acc.pages.push(row);
     byQuery.set(normalized, acc);
   }
@@ -144,16 +152,20 @@ export function gscHits(
           b.page.clicks - a.page.clicks ||
           HINT_ORDER.indexOf(a.hint.target) - HINT_ORDER.indexOf(b.hint.target),
       );
+    // Среднее целиком в `Decimal`: двоичное `position * impressions / impressions` даёт 1.10499…
+    // вместо 1.105, и округление итога уходит вниз (решение арбитра `T244 | LEGACY-520`, A).
     const position =
       acc.impressions > 0
-        ? acc.weighted / acc.impressions
-        : acc.pages.reduce((sum, p) => sum + p.position, 0) / acc.pages.length;
+        ? acc.weighted.dividedBy(acc.impressions)
+        : acc.pages
+            .reduce((sum, p) => sum.plus(new Prisma.Decimal(p.position)), new Prisma.Decimal(0))
+            .dividedBy(acc.pages.length);
     return {
       phrase: acc.phrase,
       normalized,
       impressions: acc.impressions,
       clicks: acc.clicks,
-      position: Math.round(position * 100) / 100,
+      position: position.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
       hint: hinted[0]?.hint ?? null,
     };
   });

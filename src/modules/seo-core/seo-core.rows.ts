@@ -20,17 +20,21 @@ export async function isGscNewer(
   return gscSyncedAt === null || gscSyncedAt <= at;
 }
 
+/** Позиция GSC строки ядра: одна у вставки и у обновления, округляет база по `Decimal(6,2)` (`T244`). */
+const gscPositionOf = (hit: SeoGscHit) => new Prisma.Decimal(hit.position);
+
 /** Колонки GSC новой строки ядра (`F09-4`). */
 export const gscColumns = (hit: SeoGscHit) => ({
   gscImpressions: hit.impressions,
   gscClicks: hit.clicks,
-  gscPosition: new Prisma.Decimal(hit.position),
+  gscPosition: gscPositionOf(hit),
 });
 
 /**
  * Колонки GSC строк ядра одной записью (L-020): значения у строк разные — `UPDATE … FROM unnest(...)`.
  * Закреплённые строки входят (`product.md` §3). Строка без запроса GSC получает пустые колонки:
  * прошлые показы устарели (решение `F09 | F09-8` Q10). Зовётся только после удачного ответа GSC.
+ * Позиция - та же `gscPositionOf`, что во вставке, строкой без `toFixed` (`T244`, `LEGACY-520`).
  */
 export async function writeGscColumns(
   tx: Prisma.TransactionClient,
@@ -42,7 +46,7 @@ export async function writeGscColumns(
   const hits = existing.map((row) => gscBy.get(row.normalized) ?? null);
   const impressions = hits.map((h) => h?.impressions ?? null);
   const clicks = hits.map((h) => h?.clicks ?? null);
-  const positions = hits.map((h) => (h === null ? null : h.position.toFixed(2)));
+  const positions = hits.map((h) => (h === null ? null : gscPositionOf(h).toString()));
   await tx.$executeRaw`
       UPDATE "SeoKeyword" AS k
       SET "gscImpressions" = v.impressions, "gscClicks" = v.clicks, "gscPosition" = v.position

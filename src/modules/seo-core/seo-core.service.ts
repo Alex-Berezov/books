@@ -389,8 +389,8 @@ export class SeoCoreService {
       const checkedAt = measure.hasFailedRegion ? null : now;
       // Новые строки — без частоты: она идёт тем же путём, что у прежних (`writeMeasures`), по id
       // записанных строк (`T238`). Пропущенный дубль (`skipDuplicates`) в ответ не попадает и частоты
-      // не получает. GSC новой строки — во вставке: позицию округляет база по `Decimal`, а не
-      // `toFixed` у `writeGscColumns` (решение арбитра `T238`, A).
+      // не получает. GSC новой строки — во вставке (решение арбитра `T238`, A); позицию и там, и
+      // в `writeGscColumns` округляет база по `Decimal` (`T244`).
       let created = 0;
       let createdRows: Array<{
         id: string;

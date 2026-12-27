@@ -71,6 +71,38 @@ describe('seo-gsc (F09-4)', () => {
     ]);
   });
 
+  // `T244` (`LEGACY-520`): позиция округляется десятично, как `Decimal(6,2)` в базе.
+  it('the position rounds half up in decimal: 1.005 is 1.01, not 1.00', () => {
+    const row = (position: number) => ({
+      query: 'обломов',
+      page: `${BASE}${PATH}`,
+      impressions: 1,
+      clicks: 0,
+      position,
+    });
+    expect(gscHits([row(1.005)], PATH, entities)[0].position).toBe(1.01);
+    expect(gscHits([row(2.675)], PATH, entities)[0].position).toBe(2.68);
+    expect(gscHits([row(4.004)], PATH, entities)[0].position).toBe(4);
+  });
+
+  // Решение арбитра `T244 | LEGACY-520` (A): среднее по показам считается в `Decimal`, а не в двоичных числах.
+  it('the weighted average is decimal: 1.105 at 121 impressions is 1.11, 1.015 over 4 + 5 is 1.02', () => {
+    const page = (suffix: string, impressions: number, position: number) => ({
+      query: 'обломов',
+      page: `${BASE}${PATH}${suffix}`,
+      impressions,
+      clicks: 0,
+      position,
+    });
+    expect(gscHits([page('', 121, 1.105)], PATH, entities)[0].position).toBe(1.11);
+    expect(
+      gscHits([page('', 4, 1.015), page('/summary', 5, 1.015)], PATH, entities)[0].position,
+    ).toBe(1.02);
+    expect(
+      gscHits([page('', 0, 1.105), page('/summary', 0, 1.105)], PATH, entities)[0].position,
+    ).toBe(1.11);
+  });
+
   it('equal impressions: more clicks wins, then the order of product.md §1', () => {
     const [byClicks] = gscHits(
       [
