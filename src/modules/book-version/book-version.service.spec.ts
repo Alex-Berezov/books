@@ -2645,7 +2645,7 @@ describe('BookVersionService', () => {
       // книги (блокер круга 3, решение арбитра `T221 | LEGACY-488`).
       expect(slugLocks()).toHaveLength(0);
       expect(slugRedirects.cleanupDeadBookSlugs).toHaveBeenCalledTimes(1);
-      expect(slugRedirects.cleanupDeadBookSlugs).toHaveBeenCalledWith(['hamlet'], prisma);
+      expect(slugRedirects.cleanupDeadBookSlugs).toHaveBeenCalledWith(['hamlet'], prisma, 'b1');
       const cleanupAt = slugRedirects.cleanupDeadBookSlugs.mock.invocationCallOrder[0];
       for (const earlier of [prisma.bookVersion.delete as jest.Mock, adminAudit.record]) {
         expect(earlier.mock.invocationCallOrder[0]).toBeLessThan(cleanupAt);
@@ -2789,6 +2789,15 @@ describe('BookVersionService', () => {
       ).checkVersionStaleness;
       expect(staleness).toHaveBeenCalledTimes(1);
       expect(slugRedirects.record).toHaveBeenCalledTimes(1);
+      expect(slugRedirects.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'book',
+          bookId: 'b1',
+          oldSlug: 'old',
+          newSlug: 'hamlet',
+        }),
+        prisma,
+      );
       const recordOrder = slugRedirects.record.mock.invocationCallOrder[0];
       expect((prisma.bookVersion.update as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
         recordOrder,

@@ -1603,7 +1603,7 @@ export class BookService {
       // которого запирать можно только строки `SlugRedirect` (решение арбитра `T221 | LEGACY-488`);
       // запись `Book.slug` поднимает замок строки и потому идёт до неё.
       if (data.slug && data.slug !== currentSlug) {
-        await this.slugRedirects.recordBaseSlugChange('book', currentSlug, data.slug, tx);
+        await this.slugRedirects.recordBaseSlugChange('book', currentSlug, data.slug, tx, id);
       }
       return updated;
       // Явный дедлайн (`L-020`): замок слага держит и создание версии до своего коммита

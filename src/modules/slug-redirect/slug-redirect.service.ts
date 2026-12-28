@@ -25,6 +25,11 @@ export interface SlugChange {
   language: Language;
   oldSlug: string;
   newSlug: string;
+  /**
+   * Книга, чья версия меняет слаг. Обязательна для `entityType: 'book'` (`LEGACY-488`, пачка `T231`):
+   * держит ли старый слаг другая версия **этой** книги, решает, переписывать ли цепочки.
+   */
+  bookId?: string;
 }
 
 /**
@@ -45,8 +50,9 @@ export class SlugRedirectService {
    * Три случая, каждый из которых ломает наивную реализацию:
    *
    * 1. **Цепочка.** A→B, затем B→C. Наивно получилось бы два звена, и браузер шёл бы
-   *    A→B→C. Здесь записи, ведущие на B, переписываются на C: старый адрес всегда
-   *    ведёт в конечную точку одним переходом.
+   *    A→B→C. Здесь записи, ведущие на B, переписываются на C: старый адрес ведёт в
+   *    конечную точку одним переходом. Исключение у книги: B держит другая версия этой книги —
+   *    цепочки остаются на B (ниже), и при держателе-черновике переходов два: A→B, затем B→C.
    * 2. **Цикл.** A→B, затем B→A. После переписывания звено A→B стало бы A→A —
    *    редиректом на себя, то есть бесконечным циклом в браузере. Такие записи
    *    удаляются.
@@ -56,22 +62,26 @@ export class SlugRedirectService {
    *    языках (`releaseBookSlug`).
    *
    * Слаг версии книги: после записи самой версии звать ещё `propagateBookSlugChange` —
-   * остальные языки ведёт он.
+   * остальные языки ведёт он. Если старый слаг держит другая версия **этой же** книги
+   * (в любом статусе; `Book.slug` не в счёт), цепочки языка смены на новый слаг не переписываются:
+   * опубликованный держатель отвечает на старом адресе, черновик ответит после публикации, а пока
+   * переход идёт через свою строку «старый → новый» — она пишется как прежде (решения арбитра
+   * `T231 | LEGACY-488`, случай 7 и блокер круга 5: два перехода при черновике допустимы).
    */
   async record(change: SlugChange, tx?: PrismaLike): Promise<void> {
     const db = tx ?? this.prisma;
-    const { entityType, language, oldSlug, newSlug } = change;
+    const { entityType, language, oldSlug, newSlug, bookId } = change;
 
     if (!oldSlug || !newSlug || oldSlug === newSlug) return;
 
-    // (3) новый слаг снова живой — редирект с него больше не нужен
+    // У книги шаги (3) и (1) ведёт `recordBookSlugChange`.
     if (entityType === 'book') {
-      // Общий замок книжных редиректов берёт `releaseBookSlug` первым же запросом.
-      await this.releaseBookSlug(newSlug, db);
-    } else {
-      await db.slugRedirect.deleteMany({ where: { entityType, language, oldSlug: newSlug } });
+      await this.recordBookSlugChange({ oldSlug, newSlug, bookId }, [language], db);
+      return;
     }
 
+    // (3) новый слаг снова живой — редирект с него больше не нужен
+    await db.slugRedirect.deleteMany({ where: { entityType, language, oldSlug: newSlug } });
     await this.rewriteInLanguage(change, db);
   }
 
@@ -79,15 +89,22 @@ export class SlugRedirectService {
    * Шаги (1) и upsert `record` — всегда в языке смены (остальные языки книги —
    * `propagateBookSlugChange`). Отдельно от шага (3), чтобы смена
    * базового слага книги снимала остаточные редиректы один раз, а не по разу на язык.
+   * `isOldSlugHeld` — старый слаг держит другая версия книги, цепочки остаются на нём.
    */
-  private async rewriteInLanguage(change: SlugChange, db: PrismaLike): Promise<void> {
+  private async rewriteInLanguage(
+    change: SlugChange,
+    db: PrismaLike,
+    isOldSlugHeld = false,
+  ): Promise<void> {
     const { entityType, language, oldSlug, newSlug } = change;
 
     // (1) цепочки: всё, что вело на прежний адрес, ведёт теперь на новый
-    await db.slugRedirect.updateMany({
-      where: { entityType, language, newSlug: oldSlug },
-      data: { newSlug },
-    });
+    if (!isOldSlugHeld) {
+      await db.slugRedirect.updateMany({
+        where: { entityType, language, newSlug: oldSlug },
+        data: { newSlug },
+      });
+    }
 
     await db.slugRedirect.upsert({
       where: { entityType_language_oldSlug: { entityType, language, oldSlug } },
@@ -136,29 +153,12 @@ export class SlugRedirectService {
     const newSlugLive = await isBookSlugLive(tx, newSlug);
 
     const languages = getSupportedLanguages().filter((language) => language !== ownLanguage);
-    // Не больше строки на язык: `@@unique([entityType, language, oldSlug])`.
-    const ownRows = await tx.slugRedirect.findMany({
-      where: { entityType: 'book', language: { in: languages }, oldSlug },
-      select: { language: true, newSlug: true },
-    });
-
-    const keptLanguages: Language[] = [];
-    for (const row of ownRows) {
-      if (!(await this.isBookSlugHeld(row.newSlug, tx, bookId))) continue;
-      keptLanguages.push(row.language);
-      await tx.slugRedirect.updateMany({
-        // Строка с самой цели стала бы редиректом на себя.
-        where: {
-          entityType: 'book',
-          language: row.language,
-          newSlug: oldSlug,
-          oldSlug: { not: row.newSlug },
-        },
-        data: { newSlug: row.newSlug },
-      });
+    const ownTargets = await this.ownRowTargets(oldSlug, languages, bookId, tx);
+    for (const [language, target] of ownTargets) {
+      await this.moveChains([language], oldSlug, target, tx);
     }
 
-    const rest = languages.filter((language) => !keptLanguages.includes(language));
+    const rest = languages.filter((language) => !ownTargets.has(language));
     await tx.slugRedirect.updateMany({
       where: { entityType: 'book', language: { in: rest }, newSlug: oldSlug },
       data: { newSlug },
@@ -212,23 +212,26 @@ export class SlugRedirectService {
    * уведёт на локализованный адрес. Два перехода вместо одного — плата за то, что
    * здесь мы не знаем переводов; зато правило остаётся одно и не зависит от того,
    * заведён ли перевод на конкретный язык.
+   *
+   * Книга (`bookId` обязателен; звать после записи `Book.slug`): если старый слаг держит
+   * версия **этой** книги в любом статусе, цепочки на старый слаг не переписываются — адрес
+   * отвечает или снова ответит через неё; строки «старый → новый» пишутся во всех языках, как
+   * у `record` (решения арбитра `T231 | LEGACY-488`, случай 5): редирект читается только на 404,
+   * и живой держатель его перекрывает, а держатель-черновик без них оставил бы адрес в 404.
    */
   async recordBaseSlugChange(
     entityType: SlugRedirectEntityType,
     oldSlug: string,
     newSlug: string,
     tx?: PrismaLike,
+    bookId?: string,
   ): Promise<void> {
     if (!oldSlug || !newSlug || oldSlug === newSlug) return;
 
     // У книги шаг (3) и так идёт во всех языках — один раз до цикла, а не по разу на язык.
     if (entityType === 'book') {
-      // Общий замок книжных редиректов берёт `releaseBookSlug` первым же запросом.
-      const db = tx ?? this.prisma;
-      await this.releaseBookSlug(newSlug, db);
-      for (const language of Object.values(Language)) {
-        await this.rewriteInLanguage({ entityType, language, oldSlug, newSlug }, db);
-      }
+      const languages = getSupportedLanguages();
+      await this.recordBookSlugChange({ oldSlug, newSlug, bookId }, languages, tx ?? this.prisma);
       return;
     }
 
@@ -242,7 +245,7 @@ export class SlugRedirectService {
    *
    * Писатель истории (`record`/`recordBaseSlugChange`) обязан быть и её уборщиком:
    * сущность удалена — старые 308 на её бывший слаг обязаны либо уйти на живого
-   * преемника (это решает вызывающий, здесь такого шага нет), либо, если преемника
+   * преемника (у книги — `cleanupDeadBookSlugs` с `bookId`, у остальных решает вызывающий), либо, если преемника
    * нет, сняться сами — иначе они ведут в 404, а выданный 404 из поискового индекса
    * не отзывается.
    *
@@ -276,13 +279,31 @@ export class SlugRedirectService {
    * (`propagateBookSlugChange`) читает держателя под тем же замком, и удаление с ней
    * сериализуются — без замка слага, который в удалении дал бы цикл со строкой версии (ревью `T221`).
    * Звать **последним** в транзакции удаления: после каскада, аудита и `Seo`.
+   *
+   * `bookId` — удаляется версия, а книга остаётся (`BookVersionService.remove`; решение арбитра
+   * `T231 | LEGACY-488`, случай 4): прежде чем снять строки на мёртвый слаг, ищется уже записанная
+   * строка «мёртвый → b», где `b` держит эта же книга (версия в любом статусе). Нашлась — строки на мёртвый
+   * слаг уходят на `b` (в каждом языке своя такая строка главнее, иначе первая по порядку языков);
+   * новых строк с мёртвого слага здесь не пишется. Слаг, который ещё держит другая версия этой книги
+   * (черновик), не трогается вовсе — как у `propagateBookSlugChange` (блокер круга 6). Удаление книги (`BookService.remove`) `bookId`
+   * не передаёт: преемника у неё нет.
    */
-  async cleanupDeadBookSlugs(slugs: Iterable<string>, tx: Prisma.TransactionClient): Promise<void> {
+  async cleanupDeadBookSlugs(
+    slugs: Iterable<string>,
+    tx: Prisma.TransactionClient,
+    bookId?: string,
+  ): Promise<void> {
     const distinct = [...new Set(slugs)].filter((slug) => !!slug);
     if (distinct.length === 0) return;
     await this.lockBookRedirects(tx);
     for (const slug of distinct) {
       if (await isBookSlugLive(tx, slug)) continue;
+      if (bookId) {
+        // Слаг ещё держит версия этой книги (черновик или снятая): адрес оживёт с ней, цепочки ждут.
+        const isHeld = await this.isBookSlugHeld(slug, tx, bookId, { isBookSlugCounted: false });
+        if (isHeld) continue;
+        await this.moveChainsToSuccessor(slug, bookId, tx);
+      }
       await this.cleanupDeadRedirects('book', getSupportedLanguages(), slug, tx);
     }
   }
@@ -338,22 +359,137 @@ export class SlugRedirectService {
    * Слаг держит версия в любом статусе или `Book.slug`. Шире `isBookSlugLive`: временно
    * снятая с публикации версия не отвечает, но адрес остаётся за ней. С `bookId` — только если
    * держатель эта книга: слаг чужой книги цепочке своей книги не цель (`T221`).
+   * `isBookSlugCounted: false` — держит только версия: книжная ветка `record`/`recordBaseSlugChange`
+   * не считает держателем `Book.slug` (решение арбитра `T231 | LEGACY-488`, круг 2): адрес,
+   * отвечающий только запасным путём, неканонический, цепочка на нём вела бы на дубль страницы.
    */
   private async isBookSlugHeld(
     slug: string,
     tx: Prisma.TransactionClient,
     bookId?: string,
+    { isBookSlugCounted = true }: { isBookSlugCounted?: boolean } = {},
   ): Promise<boolean> {
     const version = await tx.bookVersion.findFirst({
       where: { slug, language: { in: getSupportedLanguages() }, ...(bookId ? { bookId } : {}) },
       select: { id: true },
     });
     if (version) return true;
+    if (!isBookSlugCounted) return false;
 
     const book = await tx.book.findFirst({
       where: { slug, ...(bookId ? { id: bookId } : {}) },
       select: { id: true },
     });
     return !!book;
+  }
+
+  /**
+   * Перевести строки на мёртвый слаг книги на её преемника (версия этой книги в любом статусе) из уже записанных строк
+   * «мёртвый → b» (`cleanupDeadBookSlugs`): в каждом языке своя строка главнее, иначе первая
+   * по порядку языков. Новых строк не пишет.
+   */
+  private async moveChainsToSuccessor(
+    deadSlug: string,
+    bookId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const languages = getSupportedLanguages();
+    const successors = await this.ownRowTargets(deadSlug, languages, bookId, tx);
+    const fallback = languages.map((language) => successors.get(language)).find((slug) => !!slug);
+    if (!fallback) return;
+
+    const languagesByTarget = new Map<string, Language[]>();
+    for (const language of languages) {
+      const target = successors.get(language) ?? fallback;
+      languagesByTarget.set(target, [...(languagesByTarget.get(target) ?? []), language]);
+    }
+    for (const [target, targetLanguages] of languagesByTarget) {
+      await this.moveChains(targetLanguages, deadSlug, target, tx);
+    }
+  }
+
+  /**
+   * Своя строка языка «slug → цель», где цель держит **эта же книга** (`T221`): одно правило
+   * для смены слага (`propagateBookSlugChange`) и удаления версии (`moveChainsToSuccessor`).
+   * Цель держится и неопубликованной (решение `T201`, круг 3: цепочки ведутся на ту же цель и при
+   * черновике; для удаления — решение арбитра `T231 | LEGACY-488`, блокер круга 6).
+   * Не больше строки на язык: `@@unique([entityType, language, oldSlug])`.
+   */
+  private async ownRowTargets(
+    slug: string,
+    languages: Language[],
+    bookId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<Map<Language, string>> {
+    const rows = await tx.slugRedirect.findMany({
+      where: { entityType: 'book', language: { in: languages }, oldSlug: slug },
+      select: { language: true, newSlug: true },
+    });
+    const targets = new Map<Language, string>();
+    for (const row of rows) {
+      if (!(await this.isBookSlugHeld(row.newSlug, tx, bookId))) continue;
+      targets.set(row.language, row.newSlug);
+    }
+    return targets;
+  }
+
+  /** Цепочки языков с `from` на `to`. Строка с самой цели стала бы редиректом на себя — остаётся. */
+  private async moveChains(
+    languages: Language[],
+    from: string,
+    to: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    await tx.slugRedirect.updateMany({
+      where: {
+        entityType: 'book',
+        language: { in: languages },
+        newSlug: from,
+        oldSlug: { not: to },
+      },
+      data: { newSlug: to },
+    });
+  }
+
+  /**
+   * Книжная часть `record` (язык смены) и `recordBaseSlugChange` (все языки): снять строки с нового
+   * слага, затем в каждом языке — своя строка «старый → новый» и цепочки на новый слаг, если старый
+   * не держит другая версия этой книги (решения арбитра `T231 | LEGACY-488`, случаи 5 и 7).
+   */
+  private async recordBookSlugChange(
+    change: { oldSlug: string; newSlug: string; bookId?: string },
+    languages: Language[],
+    db: PrismaLike,
+  ): Promise<void> {
+    const { oldSlug, newSlug } = change;
+    const ownerId = this.requireBookId(change.bookId);
+    // (3) новый слаг снова живой — снять строки с него во всех языках. Общий замок книжных
+    // редиректов берёт `releaseBookSlug` первым же запросом.
+    await this.releaseBookSlug(newSlug, db);
+    const isOldSlugHeld = await this.isBookSlugHeld(
+      oldSlug,
+      db as Prisma.TransactionClient,
+      ownerId,
+      {
+        isBookSlugCounted: false,
+      },
+    );
+    for (const language of languages) {
+      await this.rewriteInLanguage(
+        { entityType: 'book', language, oldSlug, newSlug },
+        db,
+        isOldSlugHeld,
+      );
+    }
+  }
+
+  /** Книжная запись истории без `bookId` не решит, чья версия держит старый слаг (`T231`). */
+  private requireBookId(bookId: string | undefined): string {
+    if (!bookId) {
+      throw new InternalServerErrorException(
+        'A book slug change is recorded only with its bookId (LEGACY-488)',
+      );
+    }
+    return bookId;
   }
 }

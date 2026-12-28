@@ -1344,6 +1344,7 @@ export class BookVersionService {
           await this.slugRedirects.record(
             {
               entityType: 'book',
+              bookId: current.bookId,
               language: current.language,
               oldSlug: current.slug,
               newSlug: updateData.slug,
@@ -1485,9 +1486,12 @@ export class BookVersionService {
       // бинарный и языконезависимый — мёртвый слаг снимает записи во всех пяти языках, а не только
       // в языке удалённой версии, иначе редирект от смены слага СОСЕДНЕЙ версии на этот же слаг
       // остаётся висеть. Встречная смена слага соседней версии читает держателя под тем же замком
-      // и с удалением сериализуется (`LEGACY-488`, пачка `T221`). Что писать вместо снятых строк
-      // (например, `a→b` в чужих языках, когда соседняя версия ушла с `a`), — правила, пачка `T231`.
-      if (removed.slug) await this.slugRedirects.cleanupDeadBookSlugs([removed.slug], tx);
+      // и с удалением сериализуется (`LEGACY-488`, пачка `T221`). Книга остаётся — строки на мёртвый
+      // слаг уходят на её живого преемника из уже записанной строки «мёртвый → b» (`bookId`, решение
+      // арбитра `T231 | LEGACY-488`); новых строк `a→b` удаление не пишет — это тема владельца №3.
+      if (removed.slug) {
+        await this.slugRedirects.cleanupDeadBookSlugs([removed.slug], tx, removed.bookId);
+      }
 
       return removed;
     }, BOOK_VERSION_REMOVE_TX_OPTIONS);

@@ -1493,6 +1493,7 @@ describe('BookService.update (LEGACY-320)', () => {
       'committed-meanwhile',
       'new-slug',
       prisma,
+      'b1',
     );
   });
 

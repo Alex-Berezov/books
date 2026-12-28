@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -387,7 +388,7 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
     const prepare = async (name: string) => {
       const slug = (part: string) => `sr-${stamp}-x488-${name}-${part}`;
       const bookId = await newBook(slug('book'));
-      const createVersion = async (language: 'en' | 'ru'): Promise<string> => {
+      const createVersion = async (language: 'en' | 'ru' | 'fr'): Promise<string> => {
         const created = await request(http())
           .post(`/books/${bookId}/versions`)
           .set('Authorization', `Bearer ${adminAccess}`)
@@ -409,7 +410,7 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
       await prisma.slugRedirect.create({
         data: { entityType: 'book', language: 'en', oldSlug: slug('x'), newSlug: slug('a') },
       });
-      return { slug, enId, ruId };
+      return { slug, enId, ruId, createVersion };
     };
     const setStatus = (id: string, status: 'draft' | 'published') =>
       prisma.bookVersion.update({ where: { id }, data: { status } });
@@ -452,6 +453,122 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
       expect(await redirects.resolve('book', 'en', slug('a'))).toBe(slug('b'));
       expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('b'));
     });
+
+    it('a sibling still holds the old slug: the chain of the language of the change stays on it (T231, case 7)', async () => {
+      const { slug, enId, ruId } = await prepare('own-chain');
+      await setStatus(enId, 'published');
+      await setStatus(ruId, 'published');
+      await prisma.slugRedirect.create({
+        data: { entityType: 'book', language: 'ru', oldSlug: slug('y'), newSlug: slug('a') },
+      });
+
+      await rename(ruId, slug('b'));
+
+      // `a` отвечает через en: ru-цепочка не уходит на `b`, своя строка ru `a→b` пишется.
+      expect(await redirects.resolve('book', 'ru', slug('y'))).toBe(slug('a'));
+      expect(await redirects.resolve('book', 'ru', slug('a'))).toBe(slug('b'));
+    });
+
+    it('a draft sibling holds the old slug: the chain stays on it and reaches the new slug in two hops (T231, case 7)', async () => {
+      const { slug, ruId } = await prepare('draft-holder');
+      // en остаётся черновиком: `a` публично не отвечает, но держатель есть.
+      await setStatus(ruId, 'published');
+      await prisma.slugRedirect.create({
+        data: { entityType: 'book', language: 'ru', oldSlug: slug('y'), newSlug: slug('a') },
+      });
+
+      await rename(ruId, slug('b'));
+
+      // Решение арбитра T231 (блокер круга 5, B): цепочка на `a`, переход `y→a→b` — два звена.
+      expect(await redirects.resolve('book', 'ru', slug('y'))).toBe(slug('a'));
+      expect(await redirects.resolve('book', 'ru', slug('a'))).toBe(slug('b'));
+    });
+
+    it('the holder is deleted: chains to the dead slug move to the live successor of the book (T231, case 4)', async () => {
+      const { slug, enId, ruId } = await prepare('successor');
+      await setStatus(enId, 'published');
+      await setStatus(ruId, 'published');
+      await prisma.slugRedirect.create({
+        data: { entityType: 'book', language: 'fr', oldSlug: slug('x'), newSlug: slug('a') },
+      });
+      await rename(ruId, slug('b'));
+
+      await remove(enId);
+
+      expect(await redirects.resolve('book', 'fr', slug('x'))).toBe(slug('b'));
+      expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('b'));
+      // Новых строк с мёртвого слага удаление не пишет (тема владельца №3).
+      expect(await redirects.resolve('book', 'fr', slug('a'))).toBeNull();
+    });
+
+    it('the holder is deleted and the successor is unpublished: chains wait on the successor (T231, блокер круга 6)', async () => {
+      const { slug, enId, ruId } = await prepare('no-successor');
+      await setStatus(enId, 'published');
+      await rename(ruId, slug('b'));
+
+      await remove(enId);
+
+      // Преемник `b` — черновик этой книги: цепочка уходит на него и заработает с его публикацией.
+      expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('b'));
+      expect(
+        await prisma.slugRedirect.count({ where: { entityType: 'book', newSlug: slug('a') } }),
+      ).toBe(0);
+    });
+
+    it('the deleted holder leaves a draft version on the old slug: chains stay on it (T231, блокер круга 6)', async () => {
+      const { slug, enId, ruId, createVersion } = await prepare('draft-left');
+      // fr-версия на том же `a` остаётся черновиком.
+      await createVersion('fr');
+      await setStatus(enId, 'published');
+      await setStatus(ruId, 'published');
+      await rename(ruId, slug('b'));
+
+      await remove(enId);
+
+      expect(await redirects.resolve('book', 'en', slug('x'))).toBe(slug('a'));
+    });
+  });
+
+  it('a version of the book holds the old Book.slug: a base slug change keeps the chains and still leads the old address to the new one (T231, case 5)', async () => {
+    const slug = (part: string) => `sr-${stamp}-x488-base-${part}`;
+    const bookId = await newBook(slug('a'));
+    const created = await request(http())
+      .post(`/books/${bookId}/versions`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .send({
+        language: 'en',
+        title: 'Version',
+        author: 'Author',
+        description: 'Description',
+        coverImageUrl: 'https://example.com/cover.jpg',
+        type: 'text',
+        isFree: true,
+        slug: slug('a'),
+      })
+      .expect(201);
+    await prisma.slugRedirect.create({
+      data: { entityType: 'book', language: 'fr', oldSlug: slug('x'), newSlug: slug('a') },
+    });
+
+    await request(http())
+      .patch(`/books/${bookId}`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .send({ slug: slug('b') })
+      .expect(200);
+
+    // Держатель — черновик (версия создаётся черновиком): `a` публично не отвечает, поэтому
+    // `x` доходит до `b` через `a`, а сама цепочка остаётся на `a` (решения арбитра T231, случай 5, B).
+    expect(await redirects.resolve('book', 'fr', slug('x'))).toBe(slug('a'));
+    for (const language of ['en', 'es', 'fr', 'pt', 'ru'] as const) {
+      expect(await redirects.resolve('book', language, slug('a'))).toBe(slug('b'));
+    }
+
+    // Черновик удалён: цепочки уходят на живой `b` той же книги (случай 4).
+    await request(http())
+      .delete(`/versions/${(created.body as { id: string }).id}`)
+      .set('Authorization', `Bearer ${adminAccess}`)
+      .expect(204);
+    expect(await redirects.resolve('book', 'fr', slug('x'))).toBe(slug('b'));
   });
 
   /**
@@ -639,8 +756,10 @@ describe('Slug redirects (LEGACY-062) e2e', () => {
    */
   it('collapses chains and clears cycles for books, without touching other entity types', async () => {
     // Книжные редиректы пишутся только в транзакции, под общим замком (`LEGACY-488`, `T221`).
+    // Книги с этим id нет: старый слаг не держит ни одна её версия (`T231`).
+    const bookId = randomUUID();
     const recordInTx = (change: Parameters<SlugRedirectService['record']>[0]) =>
-      prisma.$transaction((tx) => redirects.record(change, tx));
+      prisma.$transaction((tx) => redirects.record({ ...change, bookId }, tx));
     const a = `sr-${stamp}-bk-a`;
     const b = `sr-${stamp}-bk-b`;
     const c = `sr-${stamp}-bk-c`;

@@ -73,8 +73,18 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
         return Promise.resolve(name === 'upsert' ? {} : { count: 0 });
       });
     }
-    const client = { slugRedirect, $queryRaw: queryRaw } as unknown as Prisma.TransactionClient;
+    // Держателя старого слага нет: цепочки переписываются (держатель — отдельные посадки T231).
+    const holders = {
+      bookVersion: { findFirst: jest.fn().mockResolvedValue(null) },
+      book: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const client = {
+      slugRedirect,
+      $queryRaw: queryRaw,
+      ...holders,
+    } as unknown as Prisma.TransactionClient;
     return {
+      holders,
       slugRedirect,
       events,
       queryRaw,
@@ -98,7 +108,7 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
     const { service, slugRedirect, client } = build();
 
     await service.record(
-      { entityType: 'book', language: Language.ru, oldSlug: 'a', newSlug: 'b' },
+      { entityType: 'book', bookId: 'b1', language: Language.ru, oldSlug: 'a', newSlug: 'b' },
       client,
     );
 
@@ -127,7 +137,7 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
   it('recordBaseSlugChange, book: one release for all languages, the chain per language', async () => {
     const { service, slugRedirect, client } = build();
 
-    await service.recordBaseSlugChange('book', 'a', 'b', client);
+    await service.recordBaseSlugChange('book', 'a', 'b', client, 'b1');
 
     expect(slugRedirect.deleteMany).toHaveBeenCalledTimes(1);
     expect(slugRedirect.deleteMany).toHaveBeenCalledWith({
@@ -135,6 +145,91 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
     });
     expect(slugRedirect.upsert).toHaveBeenCalledTimes(ALL_LANGUAGES.length);
     expect(slugRedirect.updateMany).toHaveBeenCalledTimes(ALL_LANGUAGES.length);
+  });
+
+  describe('старый слаг держит версия этой же книги (LEGACY-488, T231)', () => {
+    it('record, book: Book.slug of the book is no holder, the chain goes to the new slug (hamlet → hamlet-ru)', async () => {
+      const { service, slugRedirect, client, holders } = build();
+      // `Book.slug` книги — `hamlet`, ru-версия уходит с `hamlet` на `hamlet-ru`: строка `old→hamlet`
+      // обязана уйти на `hamlet-ru`, иначе `/ru/books/old` ведёт на неканонический адрес.
+      holders.book.findFirst.mockResolvedValue({ id: 'b1' });
+
+      await service.record(
+        {
+          entityType: 'book',
+          bookId: 'b1',
+          language: Language.ru,
+          oldSlug: 'hamlet',
+          newSlug: 'hamlet-ru',
+        },
+        client,
+      );
+
+      expect(holders.book.findFirst).not.toHaveBeenCalled();
+      expect(holders.bookVersion.findFirst).toHaveBeenCalledTimes(1);
+      expect(slugRedirect.updateMany).toHaveBeenCalledTimes(1);
+      expect(slugRedirect.updateMany).toHaveBeenCalledWith({
+        where: { entityType: 'book', language: Language.ru, newSlug: 'hamlet' },
+        data: { newSlug: 'hamlet-ru' },
+      });
+    });
+
+    it('record, book: the chain of the language stays on the old slug, the own row is written', async () => {
+      const { service, slugRedirect, client, holders } = build();
+      holders.bookVersion.findFirst.mockResolvedValue({ id: 'en-version' });
+
+      await service.record(
+        { entityType: 'book', bookId: 'b1', language: Language.ru, oldSlug: 'a', newSlug: 'b' },
+        client,
+      );
+
+      expect(holders.bookVersion.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ slug: 'a', bookId: 'b1' }) }),
+      );
+      expect(holders.bookVersion.findFirst).toHaveBeenCalledTimes(1);
+      expect(slugRedirect.updateMany).not.toHaveBeenCalled();
+      expect(slugRedirect.upsert).toHaveBeenCalledTimes(1);
+      expect(slugRedirect.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: { entityType: 'book', language: Language.ru, oldSlug: 'a', newSlug: 'b' },
+        }),
+      );
+    });
+
+    it('recordBaseSlugChange, book: the chains stay, the old address leads to the new one', async () => {
+      const { service, slugRedirect, client, holders } = build();
+      holders.bookVersion.findFirst.mockResolvedValue({ id: 'ru-version' });
+
+      await service.recordBaseSlugChange('book', 'a', 'b', client, 'b1');
+
+      expect(holders.bookVersion.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ slug: 'a', bookId: 'b1' }) }),
+      );
+      expect(holders.bookVersion.findFirst).toHaveBeenCalledTimes(1);
+      expect(slugRedirect.deleteMany).toHaveBeenCalledTimes(1);
+      expect(slugRedirect.updateMany).not.toHaveBeenCalled();
+      // Строки «старый → новый» пишутся во всех языках (решение арбитра T231, случай 5, B).
+      expect(slugRedirect.upsert).toHaveBeenCalledTimes(ALL_LANGUAGES.length);
+    });
+
+    it.each([
+      [
+        'record',
+        (s: SlugRedirectService, c: Prisma.TransactionClient) =>
+          s.record({ entityType: 'book', language: Language.ru, oldSlug: 'a', newSlug: 'b' }, c),
+      ],
+      [
+        'recordBaseSlugChange',
+        (s: SlugRedirectService, c: Prisma.TransactionClient) =>
+          s.recordBaseSlugChange('book', 'a', 'b', c),
+      ],
+    ])('%s, book: refuses to write without bookId', async (_, call) => {
+      const { service, slugRedirect, client } = build();
+
+      await expect(call(service, client)).rejects.toThrow('only with its bookId');
+      expect(slugRedirect.updateMany).not.toHaveBeenCalled();
+      expect(slugRedirect.upsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('общий замок записи книжных редиректов (LEGACY-488, T221)', () => {
@@ -147,7 +242,10 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
       [
         'record',
         (s: SlugRedirectService, c: Prisma.TransactionClient) =>
-          s.record({ entityType: 'book', language: Language.ru, oldSlug: 'a', newSlug: 'b' }, c),
+          s.record(
+            { entityType: 'book', bookId: 'b1', language: Language.ru, oldSlug: 'a', newSlug: 'b' },
+            c,
+          ),
       ],
       [
         'releaseBookSlug',
@@ -156,7 +254,7 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
       [
         'recordBaseSlugChange',
         (s: SlugRedirectService, c: Prisma.TransactionClient) =>
-          s.recordBaseSlugChange('book', 'a', 'b', c),
+          s.recordBaseSlugChange('book', 'a', 'b', c, 'b1'),
       ],
       [
         'cleanupDeadRedirects',
@@ -189,12 +287,18 @@ describe('SlugRedirectService: слаг снова живой (LEGACY-437)', () 
       [
         'record',
         (s: SlugRedirectService) =>
-          s.record({ entityType: 'book', language: Language.ru, oldSlug: 'a', newSlug: 'b' }),
+          s.record({
+            entityType: 'book',
+            bookId: 'b1',
+            language: Language.ru,
+            oldSlug: 'a',
+            newSlug: 'b',
+          }),
       ],
       ['releaseBookSlug', (s: SlugRedirectService) => s.releaseBookSlug('b')],
       [
         'recordBaseSlugChange',
-        (s: SlugRedirectService) => s.recordBaseSlugChange('book', 'a', 'b'),
+        (s: SlugRedirectService) => s.recordBaseSlugChange('book', 'a', 'b', undefined, 'b1'),
       ],
       [
         'cleanupDeadRedirects',
@@ -359,6 +463,11 @@ describe('SlugRedirectService.propagateBookSlugChange (LEGACY-488)', () => {
           rows.push(...fresh);
           return Promise.resolve({ count: fresh.length });
         },
+        deleteMany: ({ where }: { where: Record<string, Filter> }) => {
+          const before = rows.length;
+          rows.splice(0, rows.length, ...rows.filter((row) => !matches(where, row)));
+          return Promise.resolve({ count: before - rows.length });
+        },
       },
       bookVersion: {
         findFirst: ({ where }: { where: Record<string, Filter> }) =>
@@ -386,7 +495,9 @@ describe('SlugRedirectService.propagateBookSlugChange (LEGACY-488)', () => {
       );
     const target = (language: Language, oldSlug: string, entityType = 'book') =>
       rows.find((row) => matches({ entityType, language, oldSlug }, row))?.newSlug;
-    return { run, target, rows, versions, tx };
+    const cleanup = (deadSlug: string) =>
+      service.cleanupDeadBookSlugs([deadSlug], tx as unknown as Prisma.TransactionClient, OWN_BOOK);
+    return { run, cleanup, target, rows, versions, tx };
   };
 
   it('a dead old slug: every other language gets the old address and its chain rewritten', async () => {
@@ -539,5 +650,87 @@ describe('SlugRedirectService.propagateBookSlugChange (LEGACY-488)', () => {
     const lock = tx.$queryRaw.mock.invocationCallOrder[0];
     expect(lock).toBeLessThan(read.mock.invocationCallOrder[0]);
     expect(lock).toBeLessThan(write.mock.invocationCallOrder[0]);
+  });
+  describe('cleanupDeadBookSlugs с bookId: преемник из записанной строки (T231, случай 4)', () => {
+    it('an unpublished successor of the book still takes the chains (блокер круга 6)', async () => {
+      const { cleanup, target } = build(
+        [book(Language.ru, 'a', 'b'), book(Language.ru, 'y', 'a')],
+        [draft('b')],
+      );
+
+      await cleanup('a');
+
+      expect(target(Language.ru, 'y')).toBe('b');
+    });
+
+    it('a slug still held by a draft version of the book is left alone (блокер круга 6)', async () => {
+      const { cleanup, target, rows } = build(
+        [book(Language.ru, 'a', 'b'), book(Language.ru, 'y', 'a'), book(Language.fr, 'x', 'a')],
+        [draft('a', Language.en), published('b')],
+      );
+      const before = rows.map((row) => ({ ...row }));
+
+      await cleanup('a');
+
+      expect(rows).toEqual(before);
+      expect(target(Language.ru, 'y')).toBe('a');
+    });
+
+    it('moves chains to the live successor of the book, each language to its own row first', async () => {
+      const { cleanup, target, rows } = build(
+        [
+          book(Language.ru, 'a', 'b'),
+          book(Language.es, 'a', 'c'),
+          book(Language.fr, 'x', 'a'),
+          book(Language.es, 'y', 'a'),
+          book(Language.en, 'z', 'a'),
+          book(Language.ru, 'w', 'a'),
+        ],
+        [published('b'), published('c', Language.es)],
+      );
+
+      await cleanup('a');
+
+      // Своя строка языка главнее, иначе первая по порядку языков (`en, es, fr, pt, ru`): `es: a→c`.
+      expect(target(Language.es, 'y')).toBe('c');
+      expect(target(Language.fr, 'x')).toBe('c');
+      expect(target(Language.en, 'z')).toBe('c');
+      expect(target(Language.ru, 'w')).toBe('b');
+      expect(rows.filter((row) => row.newSlug === 'a')).toEqual([]);
+      // Строки с мёртвого слага — уже записанные — остаются, новых не пишется.
+      expect(target(Language.ru, 'a')).toBe('b');
+      expect(target(Language.en, 'a')).toBeUndefined();
+    });
+
+    it('a row from the successor itself is removed instead of becoming a redirect to itself', async () => {
+      const { cleanup, target, rows } = build(
+        [book(Language.en, 'a', 'b'), book(Language.en, 'b', 'a')],
+        [published('b', Language.en)],
+      );
+
+      await cleanup('a');
+
+      expect(target(Language.en, 'b')).toBeUndefined();
+      expect(rows.some((row) => row.oldSlug === row.newSlug)).toBe(false);
+    });
+
+    it.each([
+      ['a successor of another book', [published('b', Language.ru, 'other-book')], [] as string[]],
+      ['the Book.slug of another book', [], ['b']],
+    ])(
+      '%s is not a successor: chains to the dead slug are removed',
+      async (_, versions, foreign) => {
+        const { cleanup, target } = build(
+          [book(Language.ru, 'a', 'b'), book(Language.fr, 'x', 'a')],
+          versions,
+          [],
+          foreign,
+        );
+
+        await cleanup('a');
+
+        expect(target(Language.fr, 'x')).toBeUndefined();
+      },
+    );
   });
 });
