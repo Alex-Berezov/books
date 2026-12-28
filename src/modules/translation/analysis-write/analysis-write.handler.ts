@@ -528,12 +528,12 @@ export class AnalysisWriteHandler {
           review: review.call,
         }),
         onAuthored: (a) => keep({ draft: a.draft, attempt: a.attempt, authorModel: a.authorModel }),
-        onBeforeRedo: (first) =>
+        onChecked: (c) =>
           keep({
-            draft: first.draft,
-            attempt: 1,
-            authorModel: first.authorModel,
-            checked: { remarks: first.remarks, review: first.review },
+            draft: c.draft,
+            attempt: c.attempt,
+            authorModel: c.authorModel,
+            checked: { remarks: c.remarks, review: c.review },
           }),
         resume: resumableOf(pending, key, owner)?.resume,
       });

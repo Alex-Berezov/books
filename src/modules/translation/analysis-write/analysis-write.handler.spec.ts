@@ -297,6 +297,48 @@ describe('AnalysisWriteHandler: a step of the run (F07-1a)', () => {
     expect(mocked(runQualityLoop).mock.calls[0][3].resume).toBeUndefined();
   });
 
+  // `T234 | Р1`: итог проверки каждого круга уходит в pending с номером круга.
+  it('the check of the redo is kept in pending with its attempt', async () => {
+    const { handler, fields } = setup();
+    jest.spyOn(handler, 'contextOf').mockResolvedValue({
+      chapters: [],
+      stored: EMPTY_BOOK_ANALYSIS,
+    } as never);
+    fields.read.mockResolvedValue(dataOf());
+    let kept: AnalysisWriteData | null = null;
+    fields.mutate.mockImplementation(
+      (_row: unknown, _gate: unknown, fn: (d: AnalysisWriteData) => AnalysisWriteData | null) => {
+        const next = fn(dataOf());
+        if (next?.pending) kept = next;
+        return Promise.resolve({ data: next ?? dataOf(), written: true });
+      },
+    );
+    const review = { kind: 'answered' as const, model: 'openai/luna' };
+    mocked(runQualityLoop).mockImplementation(
+      async (
+        _llm: unknown,
+        _op: unknown,
+        _ctx: unknown,
+        spec: { onChecked: (c: unknown) => Promise<void> },
+      ) => {
+        await spec.onChecked({
+          draft: LOOP_OK.draft,
+          attempt: 2,
+          authorModel: 'm',
+          remarks: [],
+          review,
+        });
+        return LOOP_OK;
+      },
+    );
+    await handler.handler.run(task(), ctx);
+    expect(kept!.pending?.resume).toMatchObject({
+      attempt: 2,
+      authorModel: 'm',
+      checked: { remarks: [], review },
+    });
+  });
+
   // `T258` (и), (м): снимок героев - в оплаченном тексте; возобновлённый шаг собирает вход по нему.
   it('the paid text keeps the cast of the step; a resumed step gets its context from that cast, a text of another step does not', async () => {
     const resume = {

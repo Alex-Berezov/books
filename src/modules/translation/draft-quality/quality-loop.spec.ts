@@ -476,7 +476,7 @@ describe('runQualityLoop', () => {
     expect(result.costUsd.toString()).toBe('0.05');
   });
 
-  it('the first round is handed over before the redo; a redo that throws leaves it saved', async () => {
+  it('the first round is handed over with its check before the redo; a redo that throws leaves it saved', async () => {
     const pause = new LlmError('LLM_BUDGET_EXCEEDED', 'pause');
     const { llm } = fakeLlm(
       {
@@ -488,28 +488,146 @@ describe('runQualityLoop', () => {
     const saved: unknown[] = [];
     const withSave = {
       ...spec(() => [], []),
-      onBeforeRedo: (first: unknown) => {
-        saved.push(first);
+      onChecked: (checked: unknown) => {
+        saved.push(checked);
         return Promise.resolve();
       },
     };
     await expect(runQualityLoop(llm, 'op', ctx, withSave)).rejects.toBe(pause);
     expect(saved).toEqual([
-      expect.objectContaining({ draft: 'first', attempt: 1, verdict: 'flags' }),
+      expect.objectContaining({
+        draft: 'first',
+        attempt: 1,
+        authorModel: 'z-ai/glm-5.3',
+        remarks: [expect.objectContaining({ code: 'STYLE_POOR' })],
+        review: { kind: 'answered', model: 'openai/gpt-6-luna' },
+      }),
     ]);
   });
 
-  it('no remarks - nothing is handed over before a redo that does not happen', async () => {
+  it('the check of the redo is handed over too: a break after it does not pay the reviewer again (T234 | Р1)', async () => {
     const { llm } = fakeLlm(
+      {
+        [AUTHOR_STAGE]: [
+          { json: { text: 'first' }, model: 'z-ai/glm-5.3' },
+          { json: { text: 'second' }, model: 'z-ai/glm-5.3' },
+        ],
+        [REVIEW_STAGE]: [
+          { json: styleRemark, model: 'openai/gpt-6-luna' },
+          { json: ok, model: 'openai/gpt-6-luna' },
+        ],
+      },
+      ['openai/gpt-6-luna'],
+    );
+    const saved: Array<{ draft: unknown; attempt: number; remarks: unknown; review: unknown }> = [];
+    await runQualityLoop(llm, 'op', ctx, {
+      ...spec(() => [], []),
+      onChecked: (c) => {
+        saved.push({ draft: c.draft, attempt: c.attempt, remarks: c.remarks, review: c.review });
+        return Promise.resolve();
+      },
+    });
+    expect(saved).toEqual([
+      {
+        draft: 'first',
+        attempt: 1,
+        remarks: [expect.objectContaining({ code: 'STYLE_POOR' })],
+        review: { kind: 'answered', model: 'openai/gpt-6-luna' },
+      },
+      {
+        draft: 'second',
+        attempt: 2,
+        remarks: [],
+        review: { kind: 'answered', model: 'openai/gpt-6-luna' },
+      },
+    ]);
+  });
+
+  it('a reviewer that did not answer: nothing is handed over, with or without code remarks; a retry asks the reviewer again', async () => {
+    const { llm } = fakeLlm(
+      {
+        [AUTHOR_STAGE]: [{ json: { text: 'clean' }, model: 'z-ai/glm-5.3' }],
+        [REVIEW_STAGE]: [],
+      },
+      [],
+    );
+    const onChecked = jest.fn(() => Promise.resolve());
+    const result = await runQualityLoop(llm, 'op', ctx, { ...spec(() => [], []), onChecked });
+    expect(result).toMatchObject({ ok: true, verdict: 'flags' });
+    expect(onChecked).not.toHaveBeenCalled();
+  });
+
+  it('a reviewer that did not answer, code remarks: the first round is not handed over either, the redo goes on', async () => {
+    const { llm } = fakeLlm(
+      {
+        [AUTHOR_STAGE]: [
+          { json: { text: 'first' }, model: 'z-ai/glm-5.3' },
+          { json: { text: 'second' }, model: 'z-ai/glm-5.3' },
+        ],
+        [REVIEW_STAGE]: [],
+      },
+      [],
+    );
+    const onChecked = jest.fn(() => Promise.resolve());
+    const redos: Array<Redo<string> | null> = [];
+    const result = await runQualityLoop(llm, 'op', ctx, {
+      ...spec(
+        (d) => (d === 'first' ? [codeRemark('LENGTH_OUT', '10 words', 'longer')] : []),
+        redos,
+      ),
+      onChecked,
+    });
+    expect(result).toMatchObject({ ok: true, draft: 'second', attempt: 2 });
+    expect(onChecked).not.toHaveBeenCalled();
+  });
+
+  it('a reviewer that answered not by the form is paid: the check is handed over with it', async () => {
+    const { llm } = fakeLlm(
+      {
+        [AUTHOR_STAGE]: [{ json: { text: 'clean' }, model: 'z-ai/glm-5.3' }],
+        [REVIEW_STAGE]: [
+          {
+            json: {
+              verdict: 'remarks',
+              remarks: [{ code: 'EVENT_MISSING', where: 'a', note: 'b' }],
+            },
+            model: 'openai/gpt-6-luna',
+          },
+          {
+            json: {
+              verdict: 'remarks',
+              remarks: [{ code: 'EVENT_MISSING', where: 'a', note: 'b' }],
+            },
+            model: 'openai/gpt-6-luna',
+          },
+        ],
+      },
+      ['openai/gpt-6-luna'],
+    );
+    const onChecked = jest.fn(() => Promise.resolve());
+    await runQualityLoop(llm, 'op', ctx, {
+      ...spec(() => [], []),
+      reviewCodes: ['NOT_IN_TEXT', 'GENERIC'],
+      onChecked,
+    });
+    expect(onChecked).toHaveBeenCalledWith(
+      expect.objectContaining({ attempt: 1, review: { kind: 'invalid' } }),
+    );
+  });
+
+  it('no remarks - the check is still handed over once, and there is no redo', async () => {
+    const { llm, calls } = fakeLlm(
       {
         [AUTHOR_STAGE]: [{ json: { text: 'clean' }, model: 'z-ai/glm-5.3' }],
         [REVIEW_STAGE]: [{ json: ok, model: 'openai/gpt-6-luna' }],
       },
       ['openai/gpt-6-luna'],
     );
-    const onBeforeRedo = jest.fn(() => Promise.resolve());
-    await runQualityLoop(llm, 'op', ctx, { ...spec(() => [], []), onBeforeRedo });
-    expect(onBeforeRedo).not.toHaveBeenCalled();
+    const onChecked = jest.fn(() => Promise.resolve());
+    const result = await runQualityLoop(llm, 'op', ctx, { ...spec(() => [], []), onChecked });
+    expect(onChecked).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, attempt: 1, verdict: 'ok' });
+    expect(calls.filter((c) => c.stage === AUTHOR_STAGE)).toHaveLength(1);
   });
 
   it('the author is called with the models of the stage snapshot', async () => {
@@ -611,6 +729,29 @@ describe('runQualityLoop', () => {
   });
 
   describe('resume after a break (F06 | F06-2, Р3)', () => {
+    it('a saved checked redo: no author and no reviewer call, the stored check is the verdict (T234 | Р1)', async () => {
+      const { llm, calls } = fakeLlm({ [AUTHOR_STAGE]: [], [REVIEW_STAGE]: [] }, []);
+      const remarks = [codeRemark('LENGTH_OUT', '10 words', 'longer')];
+      const result = await runQualityLoop(llm, 'op', ctx, {
+        ...spec(() => [], []),
+        resume: {
+          draft: 'redone',
+          attempt: 2,
+          authorModel: 'z-ai/glm-5.3',
+          checked: { remarks, review: { kind: 'answered', model: 'openai/gpt-6-luna' } },
+        },
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        draft: 'redone',
+        attempt: 2,
+        verdict: 'flags',
+        remarks,
+        review: { kind: 'answered', model: 'openai/gpt-6-luna' },
+      });
+      expect(calls).toHaveLength(0);
+    });
+
     const authorCalls = (calls: Call[]) => calls.filter((c) => c.stage === AUTHOR_STAGE).length;
 
     it('a saved first text: no author call, the reviewer checks it, then one redo as usual', async () => {

@@ -76,16 +76,18 @@ export interface QualityLoopSpec<T> {
    */
   onAuthored?: (authored: Authored<T>) => Promise<void>;
   /**
-   * Итог первого круга перед переделкой: вызывающий сохраняет текст с замечаниями - переделка
-   * может оборваться так же.
+   * Итог проверки каждого круга сразу после ответа проверяющей (`T234 | Р1`): вызывающий сохраняет
+   * текст с замечаниями и ответом проверяющей - переделка или повтор шага после обрыва не оплатят
+   * проверку второй раз. Для круга 2 это единственное место, где её итог переживает обрыв.
    */
-  onBeforeRedo?: (first: QualityLoopDraft<T>) => Promise<void>;
+  onChecked?: (checked: Checked<T>) => Promise<void>;
   /**
    * Продолжение после обрыва (решение арбитра `F06 | F06-2`, Р3): текст, сохранённый `onAuthored`
-   * или `onBeforeRedo`, второй раз не оплачивается. `attempt: 2` - переделка уже оплачена: только
-   * код и проверяющая, второй переделки нет. `attempt: 1` с `checked` (сохранён `onBeforeRedo`) -
-   * сразу переделка без повторной проверки первого текста; без `checked` - код и проверяющая
-   * первого текста, дальше как обычно. Цена - только новых вызовов.
+   * или `onChecked`, второй раз не оплачивается. `attempt: 2` - переделка уже оплачена: с `checked`
+   * итог круга берётся как есть, без вызова проверяющей; без него - код и проверяющая, второй
+   * переделки нет. `attempt: 1` с `checked` - сразу переделка (или итог, если замечаний нет) без
+   * повторной проверки первого текста; без `checked` - код и проверяющая первого текста, дальше
+   * как обычно. Цена - только новых вызовов.
    */
   resume?: QualityLoopResume<T>;
 }
@@ -95,7 +97,7 @@ export interface QualityLoopResume<T> {
   draft: T;
   attempt: 1 | 2;
   authorModel: string;
-  /** Итог проверки первого текста - есть, если сохранён перед переделкой (`onBeforeRedo`). */
+  /** Итог проверки текста круга `attempt` - есть, если сохранён сразу после неё (`onChecked`). */
   checked?: { remarks: DraftRemark[]; review: ReviewState };
 }
 
@@ -105,6 +107,15 @@ export interface Authored<T> {
   attempt: 1 | 2;
   authorModel: string;
   costUsd: Prisma.Decimal;
+}
+
+/** Текст круга с итогом его проверки (`QualityLoopSpec.onChecked`). */
+export interface Checked<T> {
+  draft: T;
+  attempt: 1 | 2;
+  authorModel: string;
+  remarks: DraftRemark[];
+  review: ReviewState;
 }
 
 /** Как прошла проверяющая на последнем круге: `answered` - ответила, иначе - почему её не было. */
@@ -168,10 +179,10 @@ export async function runQualityLoop<T>(
     if (!answer.ok) return null;
     const draft = spec.readAuthor(answer.value);
     await spec.onAuthored?.({ draft, attempt, authorModel: answer.model, costUsd });
-    return check(draft, answer.model);
+    return check(draft, answer.model, attempt);
   };
 
-  const check = async (draft: T, authorModel: string): Promise<Round<T>> => {
+  const check = async (draft: T, authorModel: string, attempt: 1 | 2): Promise<Round<T>> => {
     const code = spec.codeCheck(draft);
     const outcome = await callIndependent(
       llm,
@@ -192,7 +203,13 @@ export async function runQualityLoop<T>(
         ? { kind: 'answered', model: outcome.model }
         : { kind: outcome.kind };
     const model = outcome.kind === 'answered' ? outcome.answer : [];
-    return { draft, authorModel, remarks: [...code, ...model], review };
+    const checked: Round<T> = { draft, authorModel, remarks: [...code, ...model], review };
+    // Бесплатный исход (проверяющей не было или она не по форме не ответила платно) не сохраняется:
+    // платить за него не пришлось, а повтор после обрыва должен звать проверяющую заново, а не
+    // замораживать «не ответила».
+    const paid = outcome.kind === 'answered' || outcome.kind === 'invalid';
+    if (paid) await spec.onChecked?.({ ...checked, attempt });
+    return checked;
   };
 
   const done = (r: Round<T>, attempt: 1 | 2): QualityLoopDraft<T> => ({
@@ -208,15 +225,24 @@ export async function runQualityLoop<T>(
   });
 
   const resume = spec.resume;
-  if (resume?.attempt === 2) return done(await check(resume.draft, resume.authorModel), 2);
+  const stored = (
+    r: QualityLoopResume<T> & { checked: NonNullable<QualityLoopResume<T>['checked']> },
+  ) => ({ draft: r.draft, authorModel: r.authorModel, ...r.checked }) satisfies Round<T>;
+  if (resume?.attempt === 2) {
+    return done(
+      resume.checked
+        ? stored({ ...resume, checked: resume.checked })
+        : await check(resume.draft, resume.authorModel, 2),
+      2,
+    );
+  }
   const first: Round<T> | null = !resume
     ? await round(null, 1)
     : resume.checked
-      ? { draft: resume.draft, authorModel: resume.authorModel, ...resume.checked }
-      : await check(resume.draft, resume.authorModel);
+      ? stored({ ...resume, checked: resume.checked })
+      : await check(resume.draft, resume.authorModel, 1);
   if (first === null) return { ok: false, costUsd };
   if (first.remarks.length === 0) return done(first, 1);
-  await spec.onBeforeRedo?.(done(first, 1));
   const second = await round({ previous: first.draft, remarks: first.remarks }, 2);
   return second === null ? done(first, 1) : done(second, 2);
 }

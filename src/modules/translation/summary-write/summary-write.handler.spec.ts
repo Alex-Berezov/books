@@ -114,7 +114,12 @@ it.each([
 });
 
 /** Обработчик Summary с подставками цикла части (`T257`). */
-function partLoop(llm: object, slotPending: unknown = null): Promise<unknown> {
+function partLoop(
+  llm: object,
+  slotPending: unknown = null,
+  fields: object = { read: jest.fn().mockResolvedValue({ items: [] }) },
+  slotWrite: (d: unknown, p?: unknown) => unknown = (d) => d,
+): Promise<unknown> {
   const handler = new SummaryWriteHandler(
     {
       llmOperation: { findUnique: jest.fn().mockResolvedValue({ settingsSnapshot: null }) },
@@ -123,7 +128,7 @@ function partLoop(llm: object, slotPending: unknown = null): Promise<unknown> {
     {} as never,
     {} as never,
     {} as never,
-    { read: jest.fn().mockResolvedValue({ items: [] }) } as unknown as SummaryWriteFields,
+    fields as unknown as SummaryWriteFields,
   );
   const inner = handler as unknown as { loop: (...a: unknown[]) => Promise<unknown> };
   const part = {
@@ -134,7 +139,7 @@ function partLoop(llm: object, slotPending: unknown = null): Promise<unknown> {
     review: () => ({ messages: [{ role: 'user', content: 'r'.repeat(2_000) }] }),
   };
   const gate = { allows: () => true, regen: false };
-  const slot = { read: () => slotPending, write: (d: unknown) => d };
+  const slot = { read: () => slotPending, write: slotWrite };
   return inner.loop({ id: 'd1' }, gate, slot, part, 'op1', {});
 }
 
@@ -189,4 +194,48 @@ it('the paid text of the part is kept: no measure, the loop resumes from it', as
   expect(llm.stageInputCeiling).not.toHaveBeenCalled();
   expect(run).toHaveBeenCalledTimes(1);
   expect(run.mock.calls[0][3]).toMatchObject({ resume });
+});
+
+/**
+ * `T234 | Р1`: итог проверки каждого круга уходит в pending сразу после ответа проверяющей - с
+ * номером круга и итогом проверки, чтобы повтор шага не оплатил её второй раз.
+ */
+it('the check of the redo is kept in pending with its attempt', async () => {
+  jest.spyOn(parts, 'loopSpec').mockReturnValue({} as never);
+  const stop = new Error('stop at the loop');
+  const run = jest.spyOn(qualityLoop, 'runQualityLoop').mockRejectedValue(stop);
+  const written: unknown[] = [];
+  const fields = {
+    read: jest.fn().mockResolvedValue({ items: [] }),
+    mutate: jest.fn((_row: unknown, _gate: unknown, edit: (d: unknown) => unknown) =>
+      Promise.resolve(edit({})),
+    ),
+  };
+  await expect(
+    partLoop(fitLlm(10_000), null, fields, (_d, pending) => {
+      written.push(pending);
+      return {};
+    }),
+  ).rejects.toBe(stop);
+  const spec = run.mock.calls[0][3] as { onChecked: (c: unknown) => Promise<void> };
+  const review = { kind: 'answered', model: 'openai/luna' };
+  await spec.onChecked({
+    draft: 'Redone.',
+    attempt: 2,
+    authorModel: 'qwen/author',
+    remarks: [],
+    review,
+  });
+  expect(written).toEqual([
+    {
+      key: 'full',
+      operationId: 'op1',
+      resume: {
+        draft: 'Redone.',
+        attempt: 2,
+        authorModel: 'qwen/author',
+        checked: { remarks: [], review },
+      },
+    },
+  ]);
 });
