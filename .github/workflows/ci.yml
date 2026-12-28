@@ -41,7 +41,7 @@ jobs:
   build:
     # LEGACY-476: тот же образ, что у остальных job бэкенда и у deploy.yml - `ubuntu-latest`
     # сменил образ между прогонами и уронил CI фронта (решение арбитра T137).
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -108,10 +108,10 @@ jobs:
   e2e:
     name: E2E (postgres + redis)
     # ⚠️ Пришпилено к той же версии, что и job'ы `deploy.yml`, а не
-    # `ubuntu-latest`: тот сегодня 24.04 и переедет дальше сам, а Prisma тянет
-    # движки под системные библиотеки раннера. Разойдутся версии — прогон на
+    # `ubuntu-latest`: тот переезжает на новый образ сам (26.04 уже уронил CI фронта,
+    # `LEGACY-476`), а Prisma тянет движки под системные библиотеки раннера. Разойдутся версии — прогон на
     # слиянии перестанет отвечать на вопрос «пройдёт ли то же самое на выкате».
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     # Прогон укладывается в 6–9 минут; зависший на блокировке базы без этой
     # строки держал бы раннер дефолтные 360 минут, и очередь встала бы вся.
     timeout-minutes: 30
@@ -233,7 +233,7 @@ jobs:
   # ⚠️ `build-args` те же, что в `deploy.yml`: без них проверялась бы другая сборка.
   image:
     name: Docker image (build only)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout

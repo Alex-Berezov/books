@@ -129,7 +129,7 @@ jobs:
   # красном `ci.yml` собранный образ просто не выкатывается.
   build:
     name: 🏗️ Build Docker Image
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     # Единственное задание с записью: публикует образ в GHCR (`LEGACY-458`).
     permissions:
@@ -293,7 +293,7 @@ jobs:
   # Больше в job ничего не кладётся: тесты сюда не возвращаются.
   audit:
     name: 🛡️ Dependency Audit (high/critical)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: 📥 Checkout Code
@@ -331,7 +331,7 @@ jobs:
   # (сравнение с `'true'`, `LEGACY-222`) — аварийный выкат.
   ci_gate:
     name: 🔒 CI Green For This Commit
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     # Бюджет ожидания (`deadline` ниже, 50 минут) с запасом на job: с `T207` гейт — это всё
     # ожидание проверок на пути выката, а `yarn ci` на медленном раннере шёл около 35 минут
     # (замер 08.12.2026, запуск 48005096350, тогда ещё job `test` этого файла).
@@ -423,7 +423,7 @@ jobs:
 
   deploy:
     name: 🚀 Deploy to Production
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Ждёт троих: собранный образ, `ci_gate` — требование зелёного `ci.yml` (lint,
     # типы, юниты с порогом, e2e, сборка образа) на самом выкатываемом коммите — и `audit`
@@ -931,7 +931,7 @@ jobs:
 
   notify:
     name: 📢 Notifications
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     # `ci_gate` в списке намеренно: `deploy` зависит от него, и при красном `ci.yml`
     # получает `skipped`. Без него здесь сообщение называло бы стадией «выкат»,
@@ -1166,7 +1166,7 @@ jobs:
 
   rollback:
     name: ⏪ Emergency Rollback
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # 🔴 LEGACY-227. `needs: [deploy]` обязателен, и не ради порядка запуска: у job
     # без зависимостей нет предков, и `failure()` в его условии не значит «что-то

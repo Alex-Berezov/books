@@ -1932,6 +1932,21 @@ describe('LEGACY-458: конвейер выката усилен', () => {
         2,
       );
     });
+
+    // `T233` (решение арбитра `T233 | LEGACY-458`): шаг написан дважды - в `deploy`
+    // и в `rollback`. Поведение каждой копии проверено выше прогоном bash, здесь держится,
+    // что копии не разойдутся: правка одной без другой (тело, `env`, `if:`,
+    // `continue-on-error`, `shell:`) ослабила бы ключ хоста в откате. Сравнивается весь шаг,
+    // кроме `id:`: его носит только копия отката, на нём стоит условие шага отката.
+    it('копии шага в deploy и rollback совпадают целиком, кроме id', () => {
+      const body = (s: Step): string[] =>
+        s.lines.slice(1).filter((line) => /^ {8}/.test(line) && !/^ {8}id:/.test(line));
+      const deploy = step('deploy', PIN);
+      const rollback = step('rollback', PIN);
+      expect(runBody(deploy)).not.toBe('');
+      expect(body(deploy)).toContain('          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}');
+      expect(body(rollback)).toEqual(body(deploy));
+    });
   });
 });
 
@@ -2363,14 +2378,16 @@ sleep() { :; }
 // 🔴 LEGACY-476 (решение арбитра T137). `ubuntu-latest` сменил образ между двумя прогонами
 // и уронил CI фронта. Все job бэкенда - на одном явном образе: проверки `ci.yml` и
 // `deploy.yml` обязаны идти в одном окружении (`LEGACY-207`, `LEGACY-209`).
+// `T233` (решение арбитра `T233 | LEGACY-476`): с `ubuntu-22.04`, старейшего поддерживаемого
+// образа, на `ubuntu-24.04`, как фронт: при выводе 22.04 встали бы все job, включая выкат.
 describe('LEGACY-476: образ раннера закреплён одним значением', () => {
-  it('все job всех workflow бэкенда идут на ubuntu-22.04', () => {
+  it('все job всех workflow бэкенда идут на ubuntu-24.04', () => {
     expect(
       WORKFLOW_FILES.flatMap((file) => runsOnValues(workflowCode(file))).length,
     ).toBeGreaterThan(0);
     expect(
       WORKFLOW_FILES.flatMap((file) =>
-        foreignImages(workflowCode(file), 'ubuntu-22.04').map((v) => `${file}: ${v}`),
+        foreignImages(workflowCode(file), 'ubuntu-24.04').map((v) => `${file}: ${v}`),
       ),
     ).toEqual([]);
   });
@@ -2382,22 +2399,22 @@ describe('LEGACY-476: образ раннера закреплён одним з
       'runs-on:\n      group: big\n      labels: ubuntu-latest\n',
       ['big', 'ubuntu-latest'],
     ],
-    ['потоковый список', 'runs-on: [ubuntu-22.04, self-hosted]\n', ['[ubuntu-22.04, self-hosted]']],
+    ['потоковый список', 'runs-on: [ubuntu-24.04, self-hosted]\n', ['[ubuntu-24.04, self-hosted]']],
     ['matrix', 'runs-on: ${{ matrix.os }}\n', ['${{ matrix.os }}']],
     ['ключ в кавычках', '"runs-on": ubuntu-latest\n', ['ubuntu-latest']],
     ['пробел перед двоеточием', 'runs-on : ubuntu-latest\n', ['ubuntu-latest']],
     ['пустой блок', 'runs-on:\n  b:\n', ['<empty block>']],
   ])('сторож видит чужой образ: %s (T223)', (_name, tail, foreign) => {
-    expect(foreignImages(`jobs:\n  a:\n    ${tail}`, 'ubuntu-22.04')).toEqual(foreign);
+    expect(foreignImages(`jobs:\n  a:\n    ${tail}`, 'ubuntu-24.04')).toEqual(foreign);
   });
 
   it.each([
-    ['строка с комментарием', 'runs-on: ubuntu-22.04 # образ\n'],
-    ['в кавычках', "runs-on: 'ubuntu-22.04'\n"],
-    ['блочный список', 'runs-on:\n      - ubuntu-22.04\n'],
-    ['список на отступе ключа', 'runs-on:\n    - ubuntu-22.04\n'],
+    ['строка с комментарием', 'runs-on: ubuntu-24.04 # образ\n'],
+    ['в кавычках', "runs-on: 'ubuntu-24.04'\n"],
+    ['блочный список', 'runs-on:\n      - ubuntu-24.04\n'],
+    ['список на отступе ключа', 'runs-on:\n    - ubuntu-24.04\n'],
   ])('закреплённый образ проходит: %s (T223)', (_name, tail) => {
-    expect(runsOnValues(`jobs:\n  a:\n    ${tail}`)).toEqual(['ubuntu-22.04']);
+    expect(runsOnValues(`jobs:\n  a:\n    ${tail}`)).toEqual(['ubuntu-24.04']);
   });
 });
 
