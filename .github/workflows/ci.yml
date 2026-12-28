@@ -62,7 +62,7 @@ jobs:
       # (гипотеза: умолчание Jest `/tmp/jest_<uid в base36>`, а uid раннера не 1000);
       # явный каталог от причины не зависит.
       - name: Cache Jest transform
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/jest_cache
           key: jest-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-ci-${{ github.sha }}
@@ -174,7 +174,7 @@ jobs:
       # job'а идут одновременно и писали бы один и тот же ключ, а второй получал бы
       # отказ сохранения.
       - name: Cache Jest transform
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/jest_cache
           key: jest-e2e-ci-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
