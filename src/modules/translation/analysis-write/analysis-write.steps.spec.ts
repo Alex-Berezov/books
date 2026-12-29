@@ -1067,8 +1067,9 @@ describe('regenRemarks: the theme a key quotation links to (F07-2b, round 4)', (
   });
 });
 
-describe('quote primary key in the step answer (F09-9 п.7a, решения арбитра 27.12.2026)', () => {
-  const KEY = 'Among the Dorian Gray quotes this one names beauty a genius.';
+describe('steps 2 and 3 do not demand the quote primary key (F09-9 п.7a круг 3, пересмотр арбитра 29.12.2026)', () => {
+  // Требование «все слова ключа в одном предложении» дало на проде вставки вида «такие дориан грей
+  // лучшие цитаты формируют» - проверка снята целиком, код замечания остаётся только в схеме.
   const seoContext = (merged: StepContext['merged'] = {}): StepContext => ({
     ...context(merged),
     bookTitle: 'The Picture of Dorian Gray',
@@ -1081,71 +1082,77 @@ describe('quote primary key in the step answer (F09-9 п.7a, решения ар
     droppedQuotes: [],
     fixes: [],
   });
-  const quoteBlocks = (interpretation: string): StepBlocks => ({
-    keyQuotes: [{ text: 'Beauty is a form of genius.', interpretation }],
-  });
   const book = { text: 'x', isSummaries: false };
-  const missing = (input: StepInput, blocks: StepBlocks) =>
-    input
-      .codeCheck(draft(blocks))
-      .flatMap((r) => (r.code === 'QUOTE_KEY_MISSING' ? [r.where] : []));
+  const codes = (input: StepInput, blocks: StepBlocks) =>
+    input.codeCheck(draft(blocks)).map((r) => r.code);
 
-  it('step 2, whole run: without the key - QUOTE_KEY_MISSING, with it - none', () => {
+  it('step 2 without the key in keyQuotes - no QUOTE_KEY_MISSING', () => {
     const input = stepInput(2, seoContext(), book, quotes);
-    expect(missing(input, quoteBlocks('Wilde mocks the cult of beauty.'))).toEqual(['keyQuotes']);
-    expect(missing(input, quoteBlocks(KEY))).toEqual([]);
-  });
-
-  it('step 2 on a published version with a filled analysis (the answer goes to proposals) - checked all the same', () => {
-    const published = {
-      ...seoContext(),
-      stored: {
-        ...EMPTY_BOOK_ANALYSIS,
-        keyQuotes: [{ text: 'Old line.', interpretation: 'Old.' }],
-      },
+    const blocks: StepBlocks = {
+      keyQuotes: [{ text: 'Beauty is a form of genius.', interpretation: 'Wilde mocks beauty.' }],
     };
-    const input = stepInput(2, published, book, quotes);
-    expect(missing(input, quoteBlocks('Wilde mocks the cult of beauty.'))).toEqual(['keyQuotes']);
+    expect(codes(input, blocks)).not.toContain('QUOTE_KEY_MISSING');
   });
 
-  it('step 3 sees the key quotes of the run: placed by step 2 - not demanded; not placed - demanded in mainIdea', () => {
-    const placed = stepInput(3, seoContext(quoteBlocks(KEY)), book, quotes);
-    expect(missing(placed, { mainIdea: 'Beauty corrupts.' })).toEqual([]);
-    const absent = stepInput(3, seoContext(quoteBlocks('Wilde mocks beauty.')), book, quotes);
-    expect(missing(absent, { mainIdea: 'Beauty corrupts.' })).toEqual(['mainIdea']);
-    expect(missing(absent, { mainIdea: `${KEY} Beauty corrupts.` })).toEqual([]);
+  it('step 3 without the key in mainIdea - no QUOTE_KEY_MISSING', () => {
+    const input = stepInput(3, seoContext(), book, quotes);
+    expect(codes(input, { mainIdea: 'Beauty corrupts.' })).not.toContain('QUOTE_KEY_MISSING');
   });
 
-  it('step 3 counts the key step 2 placed in style; on a published version (stored analysis) it is checked as well', () => {
-    const style: StepBlocks['style'] = [{ device: 'Epigram', explanation: KEY }];
-    const inStyle = stepInput(
-      3,
-      seoContext({ ...quoteBlocks('Wilde mocks beauty.'), style }),
-      book,
-      quotes,
-    );
-    expect(missing(inStyle, { mainIdea: 'Beauty corrupts.' })).toEqual([]);
-    const published = {
-      ...seoContext(),
-      stored: {
-        ...EMPTY_BOOK_ANALYSIS,
-        keyQuotes: [{ text: 'Old line.', interpretation: 'Old.' }],
-      },
+  it('regeneration of steps 2 and 3 and a published version (stored analysis) - no QUOTE_KEY_MISSING either', () => {
+    const blocks: StepBlocks = {
+      keyQuotes: [{ text: 'Beauty is a form of genius.', interpretation: 'Wilde mocks beauty.' }],
     };
-    expect(
-      missing(stepInput(3, published, book, quotes), { mainIdea: 'Beauty corrupts.' }),
-    ).toEqual(['mainIdea']);
-  });
-
-  it('regeneration of one block (step 2 or 3) and step 5: no check', () => {
     const regen2 = { target: 'keyQuotes' as const, current: [], remark: null };
-    expect(missing(stepInput(2, seoContext(), book, quotes, regen2), quoteBlocks('x y.'))).toEqual(
-      [],
+    expect(codes(stepInput(2, seoContext(), book, quotes, regen2), blocks)).not.toContain(
+      'QUOTE_KEY_MISSING',
     );
     const regen3 = { target: 'mainIdea' as const, current: '', remark: null };
     expect(
-      missing(stepInput(3, seoContext(), book, quotes, regen3), { mainIdea: 'Beauty corrupts.' }),
-    ).toEqual([]);
-    expect(missing(stepInput(5, seoContext(), book, quotes), { mainIdea: 'x.' })).toEqual([]);
+      codes(stepInput(3, seoContext(), book, quotes, regen3), { mainIdea: 'Beauty corrupts.' }),
+    ).not.toContain('QUOTE_KEY_MISSING');
+    const published = {
+      ...seoContext(),
+      stored: {
+        ...EMPTY_BOOK_ANALYSIS,
+        keyQuotes: [{ text: 'Old line.', interpretation: 'Old.' }],
+      },
+    };
+    expect(codes(stepInput(2, published, book, quotes), blocks)).not.toContain('QUOTE_KEY_MISSING');
+    expect(
+      codes(stepInput(3, published, book, quotes), { mainIdea: 'Beauty corrupts.' }),
+    ).not.toContain('QUOTE_KEY_MISSING');
+  });
+});
+
+describe('step 3 sees the style of the run (F09-9 п.7a, решения арбитра 27.12.2026 и 29.12.2026)', () => {
+  const KEY = 'Among the Dorian Gray quotes this one names beauty a genius.';
+  const primaryOf = (context: StepContext) => {
+    const text = JSON.stringify(
+      stepInput(3, context, { text: 'x', isSummaries: false }, quotes).author(null),
+    );
+    const block = text.slice(text.indexOf('PRIMARY:'));
+    return block.slice(
+      0,
+      block.indexOf('SECONDARY:') === -1 ? undefined : block.indexOf('SECONDARY:'),
+    );
+  };
+  const seo = (merged: StepContext['merged']): StepContext => ({
+    ...context(merged),
+    bookTitle: 'The Picture of Dorian Gray',
+    author: 'Oscar Wilde',
+    seo: { primary: ['dorian gray quotes', 'dorian gray meaning'], secondary: [] },
+  });
+
+  it('a quote key step 2 placed only in style is not PRIMARY for step 3; not placed - stays PRIMARY', () => {
+    const quotesOnly = [
+      { text: 'Beauty is a form of genius.', interpretation: 'Wilde mocks beauty.' },
+    ];
+    const inStyle = primaryOf(
+      seo({ keyQuotes: quotesOnly, style: [{ device: 'Epigram', explanation: KEY }] }),
+    );
+    expect(inStyle).not.toContain('dorian gray quotes');
+    expect(inStyle).toContain('dorian gray meaning');
+    expect(primaryOf(seo({ keyQuotes: quotesOnly }))).toContain('dorian gray quotes');
   });
 });

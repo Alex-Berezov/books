@@ -1,7 +1,6 @@
 import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import { EMPTY_BOOK_ANALYSIS } from '../../book-analysis/book-analysis-data';
 import { indexChapters } from '../draft-quality/quote-check';
-import { quoteKeyRemarks } from './analysis-key-checks';
 import { ANALYSIS_REMARK_CODES, SUMMARY_REMARK_CODES } from '../draft-quality/text-checks';
 import {
   coreRemark,
@@ -635,14 +634,6 @@ describe('ANALYSIS_REMARK_CODES (А4)', () => {
       ),
       coreRemark(EMPTY_BOOK_ANALYSIS),
       ...externalChecks({ context: 'Epoch.', facts: { genre: 'novel' } }),
-      ...quoteKeyRemarks({
-        step: 2,
-        language: 'en',
-        bookTitle: 'Book',
-        author: 'Author',
-        seo: { primary: ['book quotes'], secondary: [] },
-        blocks: { keyQuotes: [{ text: 'A line.', interpretation: 'No key here.' }] },
-      }),
     ].flatMap((r) => (r ? [r.code] : []));
     expect(new Set(checks)).toEqual(
       new Set([
@@ -653,10 +644,17 @@ describe('ANALYSIS_REMARK_CODES (А4)', () => {
         'QUOTE_NOT_VERBATIM',
         'CORE_MISSING',
         'EXTERNAL_CHECK',
-        'QUOTE_KEY_MISSING',
       ]),
     );
-    const can = new Set<string>([...checks, ...STEP_FIX_CODES, ...ANALYSIS_REVIEW_CODES]);
+    // Код, который ход больше не ставит, но которым размечены сохранённые черновики: проверка
+    // цитатного главного снята (пересмотр арбитра `F09 | F09-9 п.7a круг 3` 29.12.2026).
+    const storedOnly = ['QUOTE_KEY_MISSING'];
+    const can = new Set<string>([
+      ...checks,
+      ...STEP_FIX_CODES,
+      ...ANALYSIS_REVIEW_CODES,
+      ...storedOnly,
+    ]);
     const list = new Set<string>(ANALYSIS_REMARK_CODES);
     expect([...can].filter((code) => !list.has(code))).toEqual([]);
     expect([...list].filter((code) => !can.has(code))).toEqual([]);

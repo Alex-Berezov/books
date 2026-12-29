@@ -81,6 +81,8 @@ export const DRAFT_REMARK_CODES = [
   'SCENE_OUTSIDE_MENTIONS',
   'SHORT_SPOILER',
   // Цитатный главный ключ не стоит в ответе шага анализа (`F09-9` п.7a, решение арбитра 27.12.2026).
+  // С 29.12.2026 ход его не ставит (проверка снята, пересмотр арбитра `F09 | F09-9 п.7a круг 3`):
+  // код остаётся, им размечены сохранённые черновики.
   'QUOTE_KEY_MISSING',
 ] as const;
 export type DraftRemarkCode = (typeof DRAFT_REMARK_CODES)[number];
@@ -89,7 +91,8 @@ export type DraftRemarkCode = (typeof DRAFT_REMARK_CODES)[number];
  * Коды, которые ставит ход анализа `F07` (решение арбитра `F07 | F07-1a`, А4): общие код-проверки
  * текста (язык, имена, мусор), проверяющая анализа (`ANALYSIS_REVIEW_CODES` с общим `STYLE_POOR`)
  * и коды анализа. Перечень ответа хода анализа (`AnalysisWriteRemarkDto`); кодов пересказа, которых
- * ход не ставит, в нём нет. Полноту держит `analysis-checks.spec.ts`.
+ * ход не ставит, в нём нет. Исключение - `QUOTE_KEY_MISSING`: ход его больше не ставит, им размечены
+ * сохранённые черновики (29.12.2026). Полноту держит `analysis-checks.spec.ts` (`storedOnly`).
  */
 export const ANALYSIS_REMARK_CODES = [
   'LANGUAGE_MIXED',
