@@ -223,6 +223,7 @@ function runAudit() {
   // исполняет `main` целиком (отказ на совете, на оборванном выводе, пропуск на чистом) без сети.
   const flag = process.argv.indexOf('--audit-output');
   if (flag !== -1) return parseAudit(readFileSync(process.argv[flag + 1], 'utf8'));
+  // Отличие от копии во фронте: там все группы, здесь только `dependencies` (решение арбитра T241).
   const run = spawnSync('yarn', ['audit', '--groups', 'dependencies', '--json'], {
     encoding: 'utf8',
     shell: process.platform === 'win32',
