@@ -29,6 +29,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Role, Roles } from '../../common/decorators/roles.decorator';
 import { SeoService } from './seo.service';
+import { ExpectedRowQueryDto } from '../../shared/dto/expected-updated-at-query.dto';
 import { TaxonomyIndexabilityService } from './indexability/taxonomy-indexability.service';
 import { TaxonomyIndexabilitySchedulerService } from './indexability/taxonomy-indexability-scheduler.service';
 import { SystemPagesService } from './system-pages/system-pages.service';
@@ -187,7 +188,10 @@ export class SeoController {
   }
 
   @Put('versions/:bookVersionId/seo')
-  @ApiOperation({ summary: 'Create or update SEO meta for a book version (upsert)' })
+  @ApiOperation({
+    summary:
+      'Create or update SEO meta for a book version (upsert); 409 RECORD_CHANGED when the meta is not what the tab saw (expectedUpdatedAt, expectedAbsent)',
+  })
   @ApiOkResponse({ type: SeoResponseDto })
   @ApiParam({ name: 'bookVersionId' })
   @ApiBody({
@@ -206,8 +210,12 @@ export class SeoController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.Admin, Role.ContentManager)
-  upsert(@Param('bookVersionId') bookVersionId: string, @Body() dto: UpdateSeoDto) {
-    return this.service.upsertForVersion(bookVersionId, dto);
+  upsert(
+    @Param('bookVersionId') bookVersionId: string,
+    @Query() query: ExpectedRowQueryDto,
+    @Body() dto: UpdateSeoDto,
+  ) {
+    return this.service.upsertForVersion(bookVersionId, dto, query);
   }
 
   // Language-prefixed public resolver (prefix has higher priority than query)

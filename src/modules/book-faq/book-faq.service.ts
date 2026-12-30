@@ -9,6 +9,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { FAQ_ITEM_ORDER, FAQ_ITEMS_MAX, SEO_FAQ_RUN_BUILDING } from '../../shared/constants/faq';
 import { codedConflict } from '../../shared/errors/coded-conflict';
+import { assertRowAsExpected, type ExpectedRow } from '../../shared/dto/expected-row.util';
 import { BOOK_FAQ_TX_OPTIONS, lockBookFaq } from './book-faq.lock';
 import { faqSaveAhead } from '../translation/faq-write/faq-write.data';
 import {
@@ -83,11 +84,17 @@ export class BookFaqService {
     return created;
   }
 
-  async update(id: string, dto: UpdateBookFaqItemDto): Promise<BookFaqItemResponseDto> {
+  /** `expected.expectedUpdatedAt` (`T265`): `updatedAt` пары, который видела вкладка; сверка под замком пар версии. */
+  async update(
+    id: string,
+    dto: UpdateBookFaqItemDto,
+    expected: ExpectedRow = {},
+  ): Promise<BookFaqItemResponseDto> {
     const item = await this.findItem(this.prisma, id);
     const updated = await this.write(item.bookVersionId, async (tx) => {
       // Пару могли удалить, пока ждали замок.
       const current = await this.findItem(tx, id);
+      assertRowAsExpected(current, expected, 'The FAQ item was changed by another editor');
       await this.ensureNotReplacedByRun(tx, item.bookVersionId, current);
       const keywordIds =
         dto.keywordIds === undefined
@@ -251,10 +258,17 @@ export class BookFaqService {
     status: 'draft' | 'read';
     origin: 'llm' | 'editor';
     keywordIds: string[];
+    updatedAt: Date;
   }> {
     const item = await db.faqItem.findUnique({
       where: { id },
-      select: { bookVersionId: true, status: true, origin: true, keywordIds: true },
+      select: {
+        bookVersionId: true,
+        status: true,
+        origin: true,
+        keywordIds: true,
+        updatedAt: true,
+      },
     });
     if (!item) throw new NotFoundException('FAQ item not found');
     return item;

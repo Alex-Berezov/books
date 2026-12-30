@@ -79,3 +79,31 @@ describe('BookVersionController — актёр журнала берётся и�
     expect(service.remove).toHaveBeenCalledWith(VERSION_ID, ACTOR_ID);
   });
 });
+
+/**
+ * `T265`: сверка вкладки едет из query в сервис. Сервис получает `expected` готовым и подмены
+ * не увидит: без этой проводки `PATCH versions/:id?expectedUpdatedAt=...` вернул бы 200 и перезаписал бы
+ * чужую правку.
+ */
+describe('BookVersionController — сверка expectedUpdatedAt доходит до сервиса (T265)', () => {
+  it('PATCH versions/:id передаёт query третьим аргументом', async () => {
+    const service = { update: jest.fn().mockResolvedValue({ id: 'v1' }) };
+    const controller = new BookVersionController(
+      service as unknown as BookVersionService,
+      {} as PublicationGateService,
+      {} as RightsContentHashService,
+      {} as GeoIpCountryService,
+      {} as GeoBlockRuleService,
+      {} as RightsLicenseCoverageService,
+      {} as RightsClaimsService,
+      {} as ModeratorRolesService,
+    );
+    const query = { expectedUpdatedAt: '2026-12-30T10:00:00.000Z' };
+    const dto = { description: 'D' };
+
+    await controller.update('v1', query, dto);
+
+    expect(service.update).toHaveBeenCalledTimes(1);
+    expect(service.update).toHaveBeenCalledWith('v1', dto, query);
+  });
+});

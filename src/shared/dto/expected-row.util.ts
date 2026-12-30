@@ -22,11 +22,13 @@ export function assertRowAsExpected(
   expected: ExpectedRow,
   message: string,
 ): void {
+  // Строки нет, а вкладка видела её `updatedAt`, - тоже сменилась (удалили между чтением и записью):
+  // запись с `expectedUpdatedAt` не создаёт то, что вкладка видела существующим (`T265`).
   const changed = expected.expectedAbsent
     ? existing !== null
-    : existing !== null &&
-      expected.expectedUpdatedAt !== undefined &&
-      existing.updatedAt.getTime() !== new Date(expected.expectedUpdatedAt).getTime();
+    : expected.expectedUpdatedAt !== undefined &&
+      (existing === null ||
+        existing.updatedAt.getTime() !== new Date(expected.expectedUpdatedAt).getTime());
   if (changed) throw recordChanged(message);
 }
 

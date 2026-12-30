@@ -38634,6 +38634,15 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expectedUpdatedAt",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -38664,7 +38673,7 @@
             "description": "No such FAQ item"
           },
           "409": {
-            "description": "SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item"
+            "description": "SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item; RECORD_CHANGED: the item is not what the tab saw (expectedUpdatedAt)"
           }
         },
         "security": [
@@ -38672,7 +38681,7 @@
             "bearer": []
           }
         ],
-        "summary": "Edit an FAQ item; status and origin stay as they are",
+        "summary": "Edit an FAQ item; status and origin stay as they are; 409 RECORD_CHANGED when the item is not what the tab saw (expectedUpdatedAt)",
         "tags": [
           "admin"
         ]
@@ -54766,6 +54775,26 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expectedUpdatedAt",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expectedAbsent",
+            "required": false,
+            "schema": {
+              "enum": [
+                "true"
+              ],
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -54818,7 +54847,7 @@
             "bearer": []
           }
         ],
-        "summary": "Create or update SEO meta for a book version (upsert)",
+        "summary": "Create or update SEO meta for a book version (upsert); 409 RECORD_CHANGED when the meta is not what the tab saw (expectedUpdatedAt, expectedAbsent)",
         "tags": [
           "seo"
         ]
@@ -55702,6 +55731,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expectedUpdatedAt",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -55766,7 +55804,7 @@
             "bearer": []
           }
         ],
-        "summary": "Update version by id",
+        "summary": "Update version by id; 409 RECORD_CHANGED when the row is not what the tab saw (expectedUpdatedAt; with it seoMeta fields are refused, use PUT /versions/:id/seo)",
         "tags": [
           "book-versions"
         ]

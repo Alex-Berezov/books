@@ -3,7 +3,7 @@ import { IsIn, IsOptional } from 'class-validator';
 import { IsIsoDateTimeWithZone } from '../validators/iso-date-time-with-zone.decorator';
 
 /**
- * Сверка записи, которая живёт одной строкой на версию (анализ, пересказ), — в query, а не в теле:
+ * Сверка записи (анализ, пересказ, версия, мета, пара FAQ), — в query, а не в теле:
  * тело этих ручек пишется в колонки целиком или уходит в слияние, и лишнее поле попало бы в запись.
  * `expectedUpdatedAt` — `updatedAt`, который видела вкладка; запись успели изменить — 409.
  */

@@ -376,15 +376,19 @@ describe('BookAnalysis e2e', () => {
     await put(versionId, { language: 'en' }, '?dryRun=yes').expect(400);
   });
 
-  it('expectedUpdatedAt: устаревший - 409 и запись цела, свежий и первое сохранение проходят (LEGACY-496)', async () => {
+  it('expectedUpdatedAt: устаревший - 409 и запись цела, свежий и первое сохранение без сверки проходят (LEGACY-496, T265)', async () => {
     const { versionId } = await createVersion();
     const stale = '2020-01-01T00:00:00.000Z';
-    // Строки ещё нет: сверять не с чем.
-    const first = await put(
+    // Строки ещё нет, а вкладка видела её updatedAt: 409, заново не создаётся (T265).
+    await put(
       versionId,
       { language: 'en', mainIdea: 'First.' },
       `?expectedUpdatedAt=${stale}`,
-    ).expect(200);
+    ).expect(409);
+    await expect(
+      prisma.bookAnalysis.findUnique({ where: { bookVersionId: versionId } }),
+    ).resolves.toBeNull();
+    const first = await put(versionId, { language: 'en', mainIdea: 'First.' }).expect(200);
     const seen = first.body.analysis.updatedAt as string;
 
     await put(

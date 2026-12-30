@@ -56,8 +56,9 @@ describe('BookFaqController (F09-7a)', () => {
     expect(service.reorder).toHaveBeenCalledWith('v1', order);
 
     const update = { isSpoiler: true };
-    await expect(controller.update('f1', update)).resolves.toEqual({ id: 'f1' });
-    expect(service.update).toHaveBeenCalledWith('f1', update);
+    const seen = { expectedUpdatedAt: '2026-12-30T10:00:00.000Z' };
+    await expect(controller.update('f1', seen, update)).resolves.toEqual({ id: 'f1' });
+    expect(service.update).toHaveBeenCalledWith('f1', update, seen);
 
     await expect(controller.remove('f1')).resolves.toBeUndefined();
     expect(service.remove).toHaveBeenCalledWith('f1');

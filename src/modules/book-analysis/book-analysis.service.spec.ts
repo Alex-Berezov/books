@@ -576,13 +576,14 @@ describe('BookAnalysisService', () => {
       expect(tx.bookAnalysis.update).toHaveBeenCalledTimes(1);
     });
 
-    it('строки ещё нет - первое сохранение со сверкой не отбивается', async () => {
+    it('строки нет, а вкладка видела updatedAt - 409, анализ не создаётся заново (T265)', async () => {
       tx.bookAnalysis.findUnique.mockResolvedValue(null);
-      tx.bookAnalysis.create.mockResolvedValue(row());
-      await service.saveForVersion('v1', dto({ mainIdea: 'Idea' }), false, {
-        expectedUpdatedAt: '2026-10-16T00:00:00.000Z',
-      });
-      expect(tx.bookAnalysis.create).toHaveBeenCalledTimes(1);
+      await expect(
+        service.saveForVersion('v1', dto({ mainIdea: 'Idea' }), false, {
+          expectedUpdatedAt: '2026-10-16T00:00:00.000Z',
+        }),
+      ).rejects.toMatchObject({ response: { code: 'RECORD_CHANGED' } });
+      expect(tx.bookAnalysis.create).not.toHaveBeenCalled();
     });
 
     it('expectedAbsent: строка есть - 409 с кодом и записи нет, строки нет - создаётся', async () => {

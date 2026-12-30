@@ -101,3 +101,24 @@ describe('SeoController: тип страницы описан там же, гд�
     });
   });
 });
+
+/** `T265`: сверка вкладки едет из query в сервис; без проводки `PUT versions/:id/seo` перезаписал бы чужую мету. */
+describe('SeoController — сверка меты доходит до сервиса (T265)', () => {
+  it('PUT versions/:id/seo передаёт query третьим аргументом', async () => {
+    const service = { upsertForVersion: jest.fn().mockResolvedValue({ id: 1 }) };
+    const controller = new SeoController(
+      service as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const query = { expectedUpdatedAt: '2026-12-30T10:00:00.000Z' };
+    const dto = { metaTitle: 'T' };
+
+    await controller.upsert('v1', query, dto);
+
+    expect(service.upsertForVersion).toHaveBeenCalledTimes(1);
+    expect(service.upsertForVersion).toHaveBeenCalledWith('v1', dto, query);
+  });
+});

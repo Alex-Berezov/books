@@ -291,7 +291,7 @@ export class BookWorldService {
           select: { updatedAt: true },
         });
         const message = 'The world of this version was changed by another editor';
-        assertWorldAsExpected(latest, expected, message);
+        assertRowAsExpected(latest, expected, message);
         if (
           expected.expectedCount !== undefined &&
           (await tx.bookWorldEntity.count({ where: { bookVersionId } })) !== expected.expectedCount
@@ -393,7 +393,7 @@ export class BookWorldService {
         where: { bookVersionId_key: { bookVersionId, key } },
         select: { updatedAt: true },
       });
-      assertWorldAsExpected(current, expected, 'The entity was changed by another editor');
+      assertRowAsExpected(current, expected, 'The entity was changed by another editor');
       await revalidateChapters(tx, bookVersionId, chapters);
       const [p] = await this.plan(tx, bookVersionId, [input], prefix, chapters);
       const now = new Date();
@@ -890,19 +890,6 @@ async function revalidateChapters(
       (cache.digest.has(n) && cache.digest.get(n) !== now.get(n));
     if (changed) forget(n);
   }
-}
-
-/**
- * Сверка вкладки для мира книги: как `assertRowAsExpected`, но строки нет, а вкладка видела её
- * `updatedAt` — тоже 409 (сущность удалили; у версии — удалили все). У анализа строка не удаляется.
- */
-function assertWorldAsExpected(
-  existing: { updatedAt: Date } | null,
-  expected: ExpectedRow,
-  message: string,
-): void {
-  if (expected.expectedUpdatedAt !== undefined && existing === null) throw recordChanged(message);
-  assertRowAsExpected(existing, expected, message);
 }
 
 function throwIfErrors(errors: readonly WorldRefError[]): void {

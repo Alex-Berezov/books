@@ -41,6 +41,7 @@ import { LicenseCoverageResultDto } from '../rights-licenses/dto/rights-license-
 import { RightsClaimsService } from '../rights-claims/rights-claims.service';
 import { RightsClaimSummaryDto } from '../rights-claims/dto/rights-claim-response.dto';
 import { ChildListQueryDto } from '../../shared/dto/child-list-query.dto';
+import { ExpectedUpdatedAtQueryDto } from '../../shared/dto/expected-updated-at-query.dto';
 import {
   PaginationInfoDto,
   paginatedAll,
@@ -532,7 +533,10 @@ export class BookVersionController {
   }
 
   @Patch('versions/:id')
-  @ApiOperation({ summary: 'Update version by id' })
+  @ApiOperation({
+    summary:
+      'Update version by id; 409 RECORD_CHANGED when the row is not what the tab saw (expectedUpdatedAt; with it seoMeta fields are refused, use PUT /versions/:id/seo)',
+  })
   @ApiBody({
     type: UpdateBookVersionDto,
     examples: {
@@ -578,8 +582,12 @@ export class BookVersionController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.Admin, Role.ContentManager)
-  update(@Param('id') id: string, @Body() dto: UpdateBookVersionDto) {
-    return this.service.update(id, dto);
+  update(
+    @Param('id') id: string,
+    @Query() query: ExpectedUpdatedAtQueryDto,
+    @Body() dto: UpdateBookVersionDto,
+  ) {
+    return this.service.update(id, dto, query);
   }
 
   @Delete('versions/:id')

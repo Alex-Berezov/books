@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Put,
   UseGuards,
 } from '@nestjs/common';
@@ -29,6 +30,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { BookFaqService } from './book-faq.service';
 import { FAQ_ITEMS_MAX, SEO_FAQ_RUN_BUILDING } from '../../shared/constants/faq';
+import { ExpectedUpdatedAtQueryDto } from '../../shared/dto/expected-updated-at-query.dto';
 import { BookFaqItemResponseDto } from './dto/book-faq-item-response.dto';
 import { CreateBookFaqItemDto } from './dto/create-book-faq-item.dto';
 import { ReorderBookFaqDto } from './dto/reorder-book-faq.dto';
@@ -86,19 +88,23 @@ export class BookFaqController {
   }
 
   @Patch('faq-items/:id')
-  @ApiOperation({ summary: 'Edit an FAQ item; status and origin stay as they are' })
+  @ApiOperation({
+    summary:
+      'Edit an FAQ item; status and origin stay as they are; 409 RECORD_CHANGED when the item is not what the tab saw (expectedUpdatedAt)',
+  })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ type: BookFaqItemResponseDto })
   @ApiBadRequestResponse({ description: 'keywordIds outside the main_faq section of the version' })
   @ApiNotFoundResponse({ description: 'No such FAQ item' })
   @ApiConflictResponse({
-    description: `${SEO_FAQ_RUN_BUILDING}: a «Write FAQ» run of the version will replace this model draft item`,
+    description: `${SEO_FAQ_RUN_BUILDING}: a «Write FAQ» run of the version will replace this model draft item; RECORD_CHANGED: the item is not what the tab saw (expectedUpdatedAt)`,
   })
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: ExpectedUpdatedAtQueryDto,
     @Body() dto: UpdateBookFaqItemDto,
   ): Promise<BookFaqItemResponseDto> {
-    return this.faq.update(id, dto);
+    return this.faq.update(id, dto, query);
   }
 
   @Delete('faq-items/:id')

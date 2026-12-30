@@ -9,6 +9,7 @@ import { PUBLIC_BOOK_VERSION_SELECT } from '../../common/selects/public-book.sel
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateBookVersionDto } from './dto/create-book-version.dto';
 import { UpdateBookVersionDto } from './dto/update-book-version.dto';
+import { assertRowAsExpected, type ExpectedRow } from '../../shared/dto/expected-row.util';
 import {
   VERSION_AUTHOR_EMPTY_MESSAGE,
   VERSION_TITLE_MIN_LENGTH,
@@ -1143,7 +1144,20 @@ export class BookVersionService {
     });
   }
 
-  async update(id: string, dto: UpdateBookVersionDto) {
+  /**
+   * `expected.expectedUpdatedAt` (`T265`) - `updatedAt` строки версии, который видела вкладка: сверка
+   * под замком строки, до любой записи. Мета `seoMeta*` лежит в другой строке (`Seo`), её сверка -
+   * у `PUT versions/:id/seo`: вместе со сверкой поля меты отказ 400, иначе правка меты шла бы без неё.
+   */
+  async update(id: string, dto: UpdateBookVersionDto, expected: ExpectedRow = {}) {
+    if (
+      expected.expectedUpdatedAt !== undefined &&
+      (dto.seoMetaTitle !== undefined || dto.seoMetaDescription !== undefined)
+    ) {
+      throw new BadRequestException(
+        'expectedUpdatedAt covers the version row only: write seoMetaTitle and seoMetaDescription with PUT /versions/:id/seo',
+      );
+    }
     const exists = await this.prisma.bookVersion.findUnique({
       where: { id },
       select: { id: true },
@@ -1209,9 +1223,11 @@ export class BookVersionService {
             coverImageUrl: true,
             title: true,
             alternativeTitles: true,
+            updatedAt: true,
           },
         });
         if (!current) throw new NotFoundException('BookVersion not found');
+        assertRowAsExpected(current, expected, 'The version was changed by another editor');
 
         // `null` с 07.10.2026 отбивает DTO (`LEGACY-437`); здесь он, как и отсутствующее поле, значит
         // «не прислано» — на случай вызова мимо DTO. Тот же язык — не смена. В запись `language` не идёт

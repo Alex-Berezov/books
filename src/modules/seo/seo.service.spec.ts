@@ -1,4 +1,4 @@
-import { Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { SeoService } from './seo.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthorService } from '../author/author.service';
@@ -2108,6 +2108,9 @@ describe('SeoService: SEO версии (T61)', () => {
       seo: {
         create: jest.fn().mockResolvedValue({ id: 7, metaTitle: 'new' }),
         update: jest.fn().mockResolvedValue({ id: 5, metaTitle: 'upd' }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ updatedAt: new Date('2026-12-30T10:00:00.000Z') }),
       },
       bookVersion: { update: jest.fn().mockResolvedValue({}) },
     };
@@ -2153,6 +2156,87 @@ describe('SeoService: SEO версии (T61)', () => {
     expect(client.$transaction).toHaveBeenCalledWith(expect.any(Function), {
       timeout: 30_000,
       maxWait: 10_000,
+    });
+  });
+
+  // `T265`: сверка вкладки под замком строки версии, до записи.
+  describe('сверка expectedUpdatedAt / expectedAbsent', () => {
+    it('updatedAt совпал (в другой тайм-зоне тот же момент) - запись идёт', async () => {
+      const { service, tx } = build([{ seoId: 5 }]);
+      await service.upsertForVersion(
+        'v1',
+        { metaTitle: 'x' },
+        {
+          expectedUpdatedAt: '2026-12-30T13:00:00+03:00',
+        },
+      );
+      expect(tx.seo.update).toHaveBeenCalledTimes(1);
+      expect(tx.seo.findUnique).toHaveBeenCalledWith({
+        where: { id: 5 },
+        select: { updatedAt: true },
+      });
+    });
+
+    it('updatedAt другой - 409 RECORD_CHANGED, записи и пересчёта нет', async () => {
+      const { service, tx, seoUsage } = build([{ seoId: 5 }]);
+      const run = service.upsertForVersion(
+        'v1',
+        { metaTitle: 'x' },
+        {
+          expectedUpdatedAt: '2026-12-30T09:00:00.000Z',
+        },
+      );
+      await expect(run).rejects.toBeInstanceOf(ConflictException);
+      await expect(run).rejects.toMatchObject({ response: { code: 'RECORD_CHANGED' } });
+      expect(tx.seo.update).not.toHaveBeenCalled();
+      expect(seoUsage.refreshQuietly).not.toHaveBeenCalled();
+    });
+
+    it('expectedAbsent при существующей мете - 409, без меты - создаётся', async () => {
+      const first = build([{ seoId: 5 }]);
+      await expect(
+        first.service.upsertForVersion('v1', { metaTitle: 'x' }, { expectedAbsent: 'true' }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(first.tx.seo.update).not.toHaveBeenCalled();
+
+      const second = build([{ seoId: null }]);
+      await second.service.upsertForVersion('v1', { metaTitle: 'x' }, { expectedAbsent: 'true' });
+      expect(second.tx.seo.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('expectedUpdatedAt, а меты нет (удалена) - 409, не создаётся заново', async () => {
+      const { service, tx } = build([{ seoId: null }]);
+      await expect(
+        service.upsertForVersion(
+          'v1',
+          { metaTitle: 'x' },
+          {
+            expectedUpdatedAt: '2026-12-30T10:00:00.000Z',
+          },
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(tx.seo.create).not.toHaveBeenCalled();
+    });
+
+    it('оба поля вместе - 400 без транзакции', async () => {
+      const { service, client } = build([{ seoId: 5 }]);
+      await expect(
+        service.upsertForVersion(
+          'v1',
+          { metaTitle: 'x' },
+          {
+            expectedAbsent: 'true',
+            expectedUpdatedAt: '2026-12-30T10:00:00.000Z',
+          },
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(client.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('без сверки строка Seo не читается', async () => {
+      const { service, tx } = build([{ seoId: 5 }]);
+      await service.upsertForVersion('v1', { metaTitle: 'x' });
+      expect(tx.seo.findUnique).not.toHaveBeenCalled();
     });
   });
 

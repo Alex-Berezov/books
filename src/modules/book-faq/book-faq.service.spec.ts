@@ -241,6 +241,23 @@ describe('BookFaqService (F09-7a)', () => {
   });
 
   describe('update', () => {
+    // `T265`: сверка вкладки под замком пар версии, до записи.
+    it('expectedUpdatedAt совпал - правка идёт, другой - 409 RECORD_CHANGED и записи нет', async () => {
+      const { service, tx } = setup({ items: [item('a', 0)] });
+      await service.update('a', { answer: 'B.' }, { expectedUpdatedAt: at.toISOString() });
+      expect(tx.faqItem.update).toHaveBeenCalledTimes(1);
+
+      const other = setup({ items: [item('a', 0)] });
+      const run = other.service.update(
+        'a',
+        { answer: 'B.' },
+        { expectedUpdatedAt: '2026-12-05T09:00:00.000Z' },
+      );
+      await expect(run).rejects.toBeInstanceOf(ConflictException);
+      await expect(run).rejects.toMatchObject({ response: { code: 'RECORD_CHANGED' } });
+      expect(other.tx.faqItem.update).not.toHaveBeenCalled();
+    });
+
     it('edits the text and keeps status and origin (Q2)', async () => {
       const { service, usage } = setup({ items: [item('a', 0, { status: 'draft' })] });
       const updated = await service.update('a', { question: 'New?', isSpoiler: true });

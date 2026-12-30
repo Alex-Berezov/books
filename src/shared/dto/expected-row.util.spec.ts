@@ -32,3 +32,17 @@ describe('recordChanged', () => {
     }
   });
 });
+
+/** `T265`: вкладка видела строку, а её уже нет, - запись не создаёт удалённое заново. */
+describe('assertRowAsExpected: строки нет', () => {
+  it('expectedUpdatedAt и строки нет - 409', () => {
+    expect(() =>
+      assertRowAsExpected(null, { expectedUpdatedAt: '2026-11-14T09:00:00.000Z' }, 'gone'),
+    ).toThrow(ConflictException);
+  });
+
+  it('сверки нет - строки может не быть (первая запись)', () => {
+    expect(() => assertRowAsExpected(null, {}, 'x')).not.toThrow();
+    expect(() => assertRowAsExpected(null, { expectedAbsent: 'true' }, 'x')).not.toThrow();
+  });
+});

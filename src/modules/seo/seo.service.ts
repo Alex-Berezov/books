@@ -8,6 +8,11 @@ import { SeoUsageService } from '../seo-core/seo-usage.service';
 import { GeoBlockScope } from '../geo-block/dto/geo-block.dto';
 import { CategoryType, Language } from '@prisma/client';
 import { UpdateSeoDto } from './dto/update-seo.dto';
+import {
+  assertExpectedRowShape,
+  assertRowAsExpected,
+  type ExpectedRow,
+} from '../../shared/dto/expected-row.util';
 import { ResolveSeoQueryDto, ResolveSeoTypeValue } from './dto/resolve-seo.dto';
 import { getDefaultLanguage, resolveRequestedLanguage } from '../../shared/language/language.util';
 
@@ -205,11 +210,21 @@ export class SeoService {
    * `seoId` уникален, его запись всё равно подняла бы `FOR NO KEY UPDATE` до `FOR UPDATE` посреди
    * транзакции — окно для 40P01 со встречной вставкой глав (решение арбитра 28.09.2026).
    */
-  async upsertForVersion(bookVersionId: string, dto: UpdateSeoDto) {
+  async upsertForVersion(bookVersionId: string, dto: UpdateSeoDto, expected: ExpectedRow = {}) {
+    assertExpectedRowShape(expected);
     const saved = await this.prisma.$transaction(async (tx) => {
       const [version] = await tx.$queryRaw<{ seoId: number | null }[]>`
         SELECT "seoId" FROM "BookVersion" WHERE id = ${bookVersionId} FOR UPDATE`;
       if (!version) throw new NotFoundException('BookVersion not found');
+
+      // Сверка под замком (`T265`): `expectedAbsent` - вкладка видела «меты нет», `expectedUpdatedAt` - её `updatedAt`.
+      // Без сверки строку не читают: у клиентов без неё запись идёт как раньше.
+      if (expected.expectedAbsent || expected.expectedUpdatedAt !== undefined) {
+        const existing = version.seoId
+          ? await tx.seo.findUnique({ where: { id: version.seoId }, select: { updatedAt: true } })
+          : null;
+        assertRowAsExpected(existing, expected, 'The SEO meta was changed by another editor');
+      }
 
       if (version.seoId) {
         return tx.seo.update({ where: { id: version.seoId }, data: seoDtoToData(dto) });

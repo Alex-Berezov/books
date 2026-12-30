@@ -1028,6 +1028,63 @@ describe('BookVersionService', () => {
     expect(createArgs.data.rightsGeoBlockVerifiedByUserId).toBeNull();
   });
 
+  // `T265`: сверка строки версии под замком, до любой записи.
+  describe('сверка expectedUpdatedAt', () => {
+    const stored = new Date('2026-12-30T10:00:00.000Z');
+    const arrange = () => {
+      (prisma.bookVersion.findUnique as jest.Mock).mockResolvedValue({
+        id: 'v1',
+        seoId: null,
+        status: 'draft',
+        description: 'D',
+        coverImageUrl: 'https://cdn.example.com/cover.jpg',
+        language: Language.en,
+        author: 'A',
+        slug: 'karamazovy',
+        updatedAt: stored,
+      } as unknown as BookVersion);
+      (prisma.bookVersion.update as jest.Mock).mockClear();
+    };
+
+    it('updatedAt другой - 409 RECORD_CHANGED, версия не пишется', async () => {
+      arrange();
+      const run = service.update(
+        'v1',
+        { description: 'New' },
+        { expectedUpdatedAt: '2026-12-30T09:00:00.000Z' },
+      );
+      await expect(run).rejects.toBeInstanceOf(ConflictException);
+      await expect(run).rejects.toMatchObject({ response: { code: 'RECORD_CHANGED' } });
+      expect(prisma.bookVersion.update).not.toHaveBeenCalled();
+    });
+
+    it('updatedAt совпал - запись идёт', async () => {
+      arrange();
+      (prisma.bookVersion.update as jest.Mock).mockResolvedValue({ id: 'v1', seo: null });
+      await service.update(
+        'v1',
+        { description: 'New' },
+        { expectedUpdatedAt: '2026-12-30T13:00:00+03:00' },
+      );
+      expect(prisma.bookVersion.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('вместе со сверкой поля меты - 400: у меты своя сверка (PUT seo)', async () => {
+      arrange();
+      await expect(
+        service.update(
+          'v1',
+          { seoMetaDescription: 'D' },
+          { expectedUpdatedAt: stored.toISOString() },
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        service.update('v1', { seoMetaTitle: 'T' }, { expectedUpdatedAt: stored.toISOString() }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.bookVersion.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('updates version and updates existing seo', async () => {
     (prisma.bookVersion.findUnique as jest.Mock).mockResolvedValue({
       id: 'v1',

@@ -217,7 +217,7 @@ describe('BookSummaryService', () => {
       expect(tx.bookSummary.update).not.toHaveBeenCalled();
     });
 
-    it('upsertForVersion: совпадение пишет, строки нет - сверять не с чем', async () => {
+    it('upsertForVersion: совпадение пишет, строки нет - 409 и пересказ не создаётся заново (T265)', async () => {
       prisma.bookVersion.findUnique.mockResolvedValue({ id: 'v1' });
       tx.bookSummary.findFirst.mockResolvedValue({ id: 's1', updatedAt: stored });
       tx.bookSummary.update.mockResolvedValue({ id: 's1' });
@@ -229,13 +229,14 @@ describe('BookSummaryService', () => {
       expect(tx.bookSummary.update).toHaveBeenCalledTimes(1);
 
       tx.bookSummary.findFirst.mockResolvedValue(null);
-      tx.bookSummary.create.mockResolvedValue({ id: 's2' });
-      await service.upsertForVersion(
-        'v1',
-        { summary: 'A' },
-        { expectedUpdatedAt: stored.toISOString() },
-      );
-      expect(tx.bookSummary.create).toHaveBeenCalledTimes(1);
+      await expect(
+        service.upsertForVersion(
+          'v1',
+          { summary: 'A' },
+          { expectedUpdatedAt: stored.toISOString() },
+        ),
+      ).rejects.toMatchObject({ response: { code: 'RECORD_CHANGED' } });
+      expect(tx.bookSummary.create).not.toHaveBeenCalled();
     });
 
     it('upsertForVersion expectedAbsent: строка есть - 409 с кодом и записи нет, строки нет - создаётся', async () => {

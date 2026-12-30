@@ -444,7 +444,7 @@ export interface paths {
     delete: operations['BookFaqController_remove'];
     options?: never;
     head?: never;
-    /** Edit an FAQ item; status and origin stay as they are */
+    /** Edit an FAQ item; status and origin stay as they are; 409 RECORD_CHANGED when the item is not what the tab saw (expectedUpdatedAt) */
     patch: operations['BookFaqController_update'];
     trace?: never;
   };
@@ -4877,7 +4877,7 @@ export interface paths {
     };
     /** Get SEO meta for a book version */
     get: operations['SeoController_get'];
-    /** Create or update SEO meta for a book version (upsert) */
+    /** Create or update SEO meta for a book version (upsert); 409 RECORD_CHANGED when the meta is not what the tab saw (expectedUpdatedAt, expectedAbsent) */
     put: operations['SeoController_upsert'];
     post?: never;
     delete?: never;
@@ -5076,7 +5076,7 @@ export interface paths {
     delete: operations['BookVersionController_remove'];
     options?: never;
     head?: never;
-    /** Update version by id */
+    /** Update version by id; 409 RECORD_CHANGED when the row is not what the tab saw (expectedUpdatedAt; with it seoMeta fields are refused, use PUT /versions/:id/seo) */
     patch: operations['BookVersionController_update'];
     trace?: never;
   };
@@ -19126,7 +19126,9 @@ export interface operations {
   };
   BookFaqController_update: {
     parameters: {
-      query?: never;
+      query?: {
+        expectedUpdatedAt?: string;
+      };
       header?: never;
       path: {
         id: string;
@@ -19161,7 +19163,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item */
+      /** @description SEO_FAQ_RUN_BUILDING: a «Write FAQ» run of the version will replace this model draft item; RECORD_CHANGED: the item is not what the tab saw (expectedUpdatedAt) */
       409: {
         headers: {
           [name: string]: unknown;
@@ -28010,7 +28012,10 @@ export interface operations {
   };
   SeoController_upsert: {
     parameters: {
-      query?: never;
+      query?: {
+        expectedUpdatedAt?: string;
+        expectedAbsent?: 'true';
+      };
       header?: never;
       path: {
         bookVersionId: string;
@@ -28466,7 +28471,9 @@ export interface operations {
   };
   BookVersionController_update: {
     parameters: {
-      query?: never;
+      query?: {
+        expectedUpdatedAt?: string;
+      };
       header?: never;
       path: {
         id: string;
