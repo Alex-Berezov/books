@@ -244,36 +244,64 @@ export function checkQuotes(
 const runWords = (text: string): string[] => normalized(text).match(WORD) ?? [];
 
 /**
+ * Слова предложения без имён - в форме `normalized`: слово с заглавной не в начале предложения
+ * выбрасывается (повтор начала раздела, решение арбитра `F09 | F09-11`; имя героя в первом
+ * предложении требует промпт, его совпадение повтором не считается).
+ */
+export function wordsWithoutNames(sentence: string): string[] {
+  const kept = (sentence.match(WORD) ?? []).filter((w, i) => i === 0 || !/^\p{Lu}/u.test(w));
+  return runWords(kept.join(' '));
+}
+
+/** Текст с подписью для `DUPLICATE_TEXT`: подпись идёт в `where` и в объяснение. */
+export type LabeledText = { label: string; text: string };
+
+/** Текст без цитат `verbatim` (прошли `QUOTE_NOT_VERBATIM`): дословная цитата - не дубль. */
+export const withoutQuotes = (text: string, verbatim: readonly string[]): string =>
+  verbatim.reduce((acc, q) => acc.split(q).join(' '), text);
+
+/**
+ * `DUPLICATE_TEXT`: у `words` и слов одного из `others` совпадают `size` слов подряд - одно окно
+ * на общий дубль (`checkDuplicate`) и на повтор начала раздела (`checkOpeningRepeat`); как резать
+ * текст на слова, решает тот, кто зовёт. На каждого совпавшего - одно замечание.
+ */
+export function repeatedRuns(
+  words: readonly string[],
+  others: ReadonlyArray<{ label: string; words: readonly string[] }>,
+  size: number,
+  note: (label: string) => string,
+): DraftRemark[] {
+  const runs = new Set<string>();
+  for (let i = 0; i + size <= words.length; i++) runs.add(words.slice(i, i + size).join(' '));
+  if (runs.size === 0) return [];
+  return others.flatMap((other) => {
+    for (let i = 0; i + size <= other.words.length; i++) {
+      if (runs.has(other.words.slice(i, i + size).join(' '))) {
+        return [codeRemark('DUPLICATE_TEXT', other.label, note(other.label))];
+      }
+    }
+    return [];
+  });
+}
+
+/**
  * `DUPLICATE_TEXT` (§2.2, §2.3): `DUPLICATE_RUN_WORDS` слов подряд совпадают с одним из `others`.
  * Цитаты из `verbatim` (прошли `QUOTE_NOT_VERBATIM`) вырезаются из обоих текстов до сравнения.
  */
 export function checkDuplicate(
   text: string,
-  others: ReadonlyArray<{ label: string; text: string }>,
+  others: readonly LabeledText[],
   verbatim: readonly string[] = [],
 ): DraftRemark[] {
-  const strip = (t: string) => verbatim.reduce((acc, q) => acc.split(q).join(' '), t);
-  const words = runWords(strip(text));
-  if (words.length < DUPLICATE_RUN_WORDS) return [];
-  const runs = new Set<string>();
-  for (let i = 0; i + DUPLICATE_RUN_WORDS <= words.length; i++) {
-    runs.add(words.slice(i, i + DUPLICATE_RUN_WORDS).join(' '));
-  }
-  return others.flatMap((other) => {
-    const theirs = runWords(strip(other.text));
-    for (let i = 0; i + DUPLICATE_RUN_WORDS <= theirs.length; i++) {
-      if (!runs.has(theirs.slice(i, i + DUPLICATE_RUN_WORDS).join(' '))) continue;
-      return [
-        codeRemark(
-          'DUPLICATE_TEXT',
-          other.label,
-          `${DUPLICATE_RUN_WORDS} or more words in a row repeat ${other.label} word for word. ` +
-            'Say it in other words.',
-        ),
-      ];
-    }
-    return [];
-  });
+  const wordsOf = (t: string) => runWords(withoutQuotes(t, verbatim));
+  return repeatedRuns(
+    wordsOf(text),
+    others.map((o) => ({ label: o.label, words: wordsOf(o.text) })),
+    DUPLICATE_RUN_WORDS,
+    (label) =>
+      `${DUPLICATE_RUN_WORDS} or more words in a row repeat ${label} word for word. ` +
+      'Say it in other words.',
+  );
 }
 
 /**

@@ -38,6 +38,7 @@ import {
 } from './summary-sources';
 import { htmlToParagraphs } from '../content-draft/content-draft.text';
 import { awaitDraftContext } from '../content-draft/draft-context-wait';
+import { LabeledText } from '../draft-quality/text-checks';
 import { SummaryTarget } from './summary-checks';
 import { summaryHtml } from './summary-html';
 import {
@@ -95,6 +96,29 @@ const regenSlot = (index: number): PendingSlot => ({
     return regen ? withItem(data, index, { regen: { ...regen, pending } }) : data;
   },
 });
+
+/**
+ * Текст раздела плана: сохранённый редактором с текстом - его (полный строится из правки,
+ * `product.md` §5), иначе текст хода; нет ни того, ни другого - `null`. Одно правило на тексты
+ * полного (`sectionTexts`) и на соседей сверки начала (`neighboursOf`). `runFirst` - текст хода
+ * раньше сохранённого: сосед шага хода на заполненной версии - новый текст этого хода, а не
+ * старый сохранённый (решение арбитра `F09-11 | круг 3`, Н2).
+ */
+function sectionTextOf(
+  number: number,
+  saved: ReadonlyArray<{ number: number; title: string; text: string }>,
+  items: readonly WriteItem[],
+  { runFirst }: { runFirst: boolean } = { runFirst: false },
+): SectionText | null {
+  const label = `section ${number}`;
+  const own = saved.find((s) => s.number === number);
+  const ownText = own ? htmlToParagraphs(own.text) : '';
+  const fromSaved = own && ownText !== '' ? { label, title: own.title, text: ownText } : null;
+  const item = items.find((i) => i.number === number);
+  const fromRun =
+    item && hasText(item) ? { label, title: item.title ?? '', text: item.text } : null;
+  return runFirst ? (fromRun ?? fromSaved) : (fromSaved ?? fromRun);
+}
 
 /**
  * Шаги хода пересказа (`F06-2`; `features/F06-summary-autofill/tech.md` §4-§5). Одна задача - один
@@ -264,7 +288,10 @@ export class SummaryWriteHandler {
           part: { failed: DRAFT_INPUT_MISSING, target: 'section', source },
         };
       }
-      return { index: data.items.length, part: sectionPart(context, source, null) };
+      const neighbours = await this.neighboursOf(row, data, plan, section.number, {
+        withNext: false,
+      });
+      return { index: data.items.length, part: sectionPart(context, source, null, neighbours) };
     }
     const sectionTexts = await this.sectionTexts(row, data, plan);
     // Полный - только когда текст есть у каждого раздела плана (`product.md` §3).
@@ -311,7 +338,10 @@ export class SummaryWriteHandler {
       const source = sectionSource(section, chapters, row.language);
       if (source.chapters.length === 0)
         return { failed: DRAFT_INPUT_MISSING, target: 'section', source };
-      return sectionPart(context, source, remark);
+      const neighbours = await this.neighboursOf(row, data, plan, section.number, {
+        withNext: true,
+      });
+      return sectionPart(context, source, remark, neighbours);
     }
     const sections = await this.sectionTexts(row, data, plan);
     if (item.target === 'full') {
@@ -324,6 +354,38 @@ export class SummaryWriteHandler {
       (fullItem && hasText(fullItem) ? fullItem.text : null);
     if (fullText === null) return null;
     return briefPart(context, fullText, await this.quoteIndex(row.bookVersionId), remark);
+  }
+
+  /**
+   * Соседи раздела по плану для сверки начала (`checkOpeningRepeat`, решение арбитра
+   * `F09 | F09-11`): у хода предыдущий (следующий ещё не написан), у перегенерации и следующий.
+   * Текст - `sectionTextOf`: у хода текст хода раньше сохранённого, у перегенерации - как у
+   * полного (`F09-11 | круг 3`, Н2); соседа без текста нет.
+   */
+  private async neighboursOf(
+    row: ContentDraft,
+    data: SummaryWriteData,
+    plan: RunPlanSection[],
+    number: number,
+    { withNext }: { withNext: boolean },
+  ): Promise<LabeledText[]> {
+    const at = plan.findIndex((p) => p.number === number);
+    if (at < 0) return [];
+    const near = (withNext ? [plan[at - 1], plan[at + 1]] : [plan[at - 1]]).filter(
+      (p): p is RunPlanSection => p !== undefined,
+    );
+    if (near.length === 0) return [];
+    const saved = await this.prisma.bookSummarySection.findMany({
+      where: { bookVersionId: row.bookVersionId, number: { in: near.map((p) => p.number) } },
+      select: { number: true, title: true, text: true },
+      take: near.length,
+    });
+    const items = sectionItems(data);
+    return near.flatMap((section) => {
+      // У хода - текст хода раньше сохранённого, у перегенерации - сохранённый (правка редактора).
+      const found = sectionTextOf(section.number, saved, items, { runFirst: !withNext });
+      return found ? [{ label: found.label, text: found.text }] : [];
+    });
   }
 
   /**
@@ -345,20 +407,9 @@ export class SummaryWriteHandler {
     const items = sectionItems(data);
     const texts: SectionText[] = [];
     for (const section of plan) {
-      const own = saved.find((s) => s.number === section.number);
-      const ownText = own ? htmlToParagraphs(own.text) : '';
-      const item = items.find((i) => i.number === section.number);
-      if (own && ownText !== '') {
-        texts.push({ label: `section ${section.number}`, title: own.title, text: ownText });
-      } else if (item && hasText(item)) {
-        texts.push({
-          label: `section ${section.number}`,
-          title: item.title ?? '',
-          text: item.text,
-        });
-      } else {
-        return null;
-      }
+      const found = sectionTextOf(section.number, saved, items);
+      if (!found) return null;
+      texts.push(found);
     }
     return texts;
   }

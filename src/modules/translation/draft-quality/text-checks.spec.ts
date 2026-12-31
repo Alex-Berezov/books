@@ -11,6 +11,7 @@ import {
   JUNK_PHRASES,
   QUOTE_MIN_WORDS,
   wordCount,
+  wordsWithoutNames,
 } from './text-checks';
 
 /**
@@ -302,5 +303,33 @@ describe('NAME_MISMATCH', () => {
 describe('wordCount', () => {
   it('counts words with inner apostrophes and hyphens as one', () => {
     expect(wordCount("Anna's well-known house, l’homme; 1905.")).toBe(5);
+  });
+});
+
+/** Слова без имён для повтора начала раздела (решение арбитра `F09 | F09-11`). */
+describe('wordsWithoutNames', () => {
+  it('keeps the first word, drops capitalised ones after it, lower-cases the rest', () => {
+    expect(wordsWithoutNames('Dorian meets Lord Henry in the garden.')).toEqual([
+      'dorian',
+      'meets',
+      'in',
+      'the',
+      'garden',
+    ]);
+    expect(wordsWithoutNames('Анна встречает Вронского на вокзале.')).toEqual([
+      'анна',
+      'встречает',
+      'на',
+      'вокзале',
+    ]);
+  });
+
+  it('a name with an apostrophe or a hyphen is one word and is dropped whole', () => {
+    expect(wordsWithoutNames("He calls O'Brien and Jean-Paul home.")).toEqual([
+      'he',
+      'calls',
+      'and',
+      'home',
+    ]);
   });
 });

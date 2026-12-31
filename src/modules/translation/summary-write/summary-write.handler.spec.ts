@@ -239,3 +239,153 @@ it('the check of the redo is kept in pending with its attempt', async () => {
     },
   ]);
 });
+
+/**
+ * Соседи раздела для сверки начала (решение арбитра `F09 | F09-11`, хвост F): у хода -
+ * предыдущий по плану, у перегенерации - оба; сохранённый редактором текст - раньше текста хода,
+ * сосед без текста не идёт.
+ */
+describe('the neighbours of a section for the check of its opening', () => {
+  const plan = [1, 2, 3].map((number) => ({
+    number,
+    title: `S${number}`,
+    chapters: [number],
+    why: '',
+  }));
+  const item = (number: number, text: string, verdict = 'ok') => ({
+    target: 'section',
+    number,
+    title: `S${number}`,
+    text,
+    verdict,
+  });
+  const row = { bookVersionId: 'v1', language: 'en' };
+
+  function setup(saved: Array<{ number: number; title: string; text: string }>) {
+    const sectionPart = jest.spyOn(parts, 'sectionPart').mockReturnValue({} as never);
+    const db = {
+      chapter: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ number: 2, title: 'Chapter 2', content: '<p>Text.</p>' }]),
+      },
+      bookSummarySection: { findMany: jest.fn().mockResolvedValue(saved) },
+    };
+    const handler = new SummaryWriteHandler(
+      db as unknown as PrismaService,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const inner = handler as unknown as {
+      nextPart: (...a: unknown[]) => Promise<unknown>;
+      partFor: (...a: unknown[]) => Promise<unknown>;
+    };
+    return { sectionPart, inner, findSaved: db.bookSummarySection.findMany };
+  }
+
+  it('a step of the run checks against the previous section only, saved texts of this version', async () => {
+    const { sectionPart, inner, findSaved } = setup([]);
+    const data = { items: [item(1, 'Run one.')] };
+    await inner.nextPart(row, data, plan, {}, null);
+    expect(sectionPart).toHaveBeenCalledTimes(1);
+    expect(sectionPart.mock.calls[0][3]).toEqual([{ label: 'section 1', text: 'Run one.' }]);
+    expect(findSaved).toHaveBeenCalledTimes(1);
+    expect(findSaved).toHaveBeenCalledWith({
+      where: { bookVersionId: 'v1', number: { in: [1] } },
+      select: { number: true, title: true, text: true },
+      take: 1,
+    });
+  });
+
+  it('a regeneration checks against both neighbours; the saved text wins over the text of the run', async () => {
+    const { sectionPart, inner, findSaved } = setup([
+      { number: 1, title: 'S1', text: '<p>Saved one.</p>' },
+    ]);
+    const data = { items: [item(1, 'Run one.'), item(2, 'Two.'), item(3, 'Run three.')] };
+    await inner.partFor(row, data, plan, {}, data.items[1], null);
+    expect(findSaved).toHaveBeenCalledTimes(1);
+    expect(findSaved).toHaveBeenCalledWith({
+      where: { bookVersionId: 'v1', number: { in: [1, 3] } },
+      select: { number: true, title: true, text: true },
+      take: 2,
+    });
+    expect(sectionPart).toHaveBeenCalledTimes(1);
+    expect(sectionPart.mock.calls[0][3]).toEqual([
+      { label: 'section 1', text: 'Saved one.' },
+      { label: 'section 3', text: 'Run three.' },
+    ]);
+  });
+
+  it('a saved section with an empty text gives way to the text of the run', async () => {
+    const { sectionPart, inner } = setup([{ number: 1, title: 'S1', text: '<p></p>' }]);
+    const data = { items: [item(1, 'Run one.'), item(2, 'Two.')] };
+    await inner.partFor(row, data, plan, {}, data.items[1], null);
+    expect(sectionPart).toHaveBeenCalledTimes(1);
+    expect(sectionPart.mock.calls[0][3]).toEqual([{ label: 'section 1', text: 'Run one.' }]);
+  });
+
+  it('the edges of the plan: the first section of the run asks nothing, a regeneration of the last one has one neighbour', async () => {
+    const first = setup([]);
+    await first.inner.nextPart(row, { items: [] }, plan, {}, null);
+    expect(first.findSaved).not.toHaveBeenCalled();
+    expect(first.sectionPart).toHaveBeenCalledTimes(1);
+    expect(first.sectionPart.mock.calls[0][3]).toEqual([]);
+    jest.restoreAllMocks();
+    const last = setup([]);
+    const data = { items: [item(1, 'One.'), item(2, 'Run two.'), item(3, 'Three.')] };
+    await last.inner.partFor(row, data, plan, {}, data.items[2], null);
+    expect(last.findSaved).toHaveBeenCalledTimes(1);
+    expect(last.findSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { bookVersionId: 'v1', number: { in: [2] } }, take: 1 }),
+    );
+    expect(last.sectionPart).toHaveBeenCalledTimes(1);
+    expect(last.sectionPart.mock.calls[0][3]).toEqual([{ label: 'section 2', text: 'Run two.' }]);
+  });
+
+  // Решение арбитра `F09-11 | круг 3` (Н2): на заполненной версии ход сверяет новые соседние начала.
+  it('a step of the run on a version with saved sections takes the text of the run first', async () => {
+    const { sectionPart, inner } = setup([{ number: 1, title: 'S1', text: '<p>Old one.</p>' }]);
+    const data = { items: [item(1, 'Run one.')] };
+    await inner.nextPart(row, data, plan, {}, null);
+    expect(sectionPart).toHaveBeenCalledTimes(1);
+    expect(sectionPart.mock.calls[0][3]).toEqual([{ label: 'section 1', text: 'Run one.' }]);
+  });
+
+  it('a step of the run without a text of the run takes the saved one', async () => {
+    const { sectionPart, inner } = setup([{ number: 1, title: 'S1', text: '<p>Old one.</p>' }]);
+    const data = { items: [item(1, '', 'failed')] };
+    await inner.nextPart(row, data, plan, {}, null);
+    expect(sectionPart).toHaveBeenCalledTimes(1);
+    expect(sectionPart.mock.calls[0][3]).toEqual([{ label: 'section 1', text: 'Old one.' }]);
+  });
+
+  it('a regeneration of the first section has only the next neighbour; a section outside the plan has none', async () => {
+    const first = setup([]);
+    const data = { items: [item(1, 'Run one.'), item(2, 'Run two.')] };
+    await first.inner.partFor(row, data, plan, {}, data.items[0], null);
+    expect(first.findSaved).toHaveBeenCalledTimes(1);
+    expect(first.findSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { bookVersionId: 'v1', number: { in: [2] } }, take: 1 }),
+    );
+    expect(first.sectionPart).toHaveBeenCalledTimes(1);
+    expect(first.sectionPart.mock.calls[0][3]).toEqual([{ label: 'section 2', text: 'Run two.' }]);
+    jest.restoreAllMocks();
+    const outside = setup([]);
+    const neighbours = (
+      outside.inner as unknown as { neighboursOf: (...a: unknown[]) => Promise<unknown> }
+    ).neighboursOf(row, data, plan, 9, { withNext: true });
+    await expect(neighbours).resolves.toEqual([]);
+    expect(outside.findSaved).not.toHaveBeenCalled();
+  });
+
+  it('a neighbour without a text is not compared', async () => {
+    const { sectionPart, inner } = setup([]);
+    const data = { items: [item(1, '', 'failed'), item(2, 'Two.')] };
+    await inner.partFor(row, data, plan, {}, data.items[1], null);
+    expect(sectionPart).toHaveBeenCalledTimes(1);
+    expect(sectionPart.mock.calls[0][3]).toEqual([]);
+  });
+});

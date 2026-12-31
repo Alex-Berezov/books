@@ -5,7 +5,11 @@ import {
   codeRemark,
   DraftRemark,
   isSubheading,
+  LabeledText,
+  repeatedRuns,
+  withoutQuotes,
   wordCount,
+  wordsWithoutNames,
 } from '../draft-quality/text-checks';
 
 /**
@@ -112,9 +116,8 @@ const FULL_MIN_BLOCKS = 2;
 export function checkStructure(part: StructurePart, text: string): DraftRemark[] {
   const remarks: DraftRemark[] = [];
   const paragraphs = blocksOf(text);
-  const textBlocks = paragraphs.filter((p) => !isSubheading(p));
-  const opening = textBlocks[0] ?? '';
-  const first = sentencesOf(opening)[0] ?? '';
+  const textBlocks = textBlocksOf(text);
+  const first = firstSentence(textBlocks);
   if (first.length > FIRST_SENTENCE_MAX_CHARS) {
     remarks.push(
       codeRemark(
@@ -167,6 +170,44 @@ export function checkStructure(part: StructurePart, text: string): DraftRemark[]
     );
   }
   return remarks;
+}
+
+/** Блоки текста без подзаголовков. */
+function textBlocksOf(text: string): string[] {
+  return blocksOf(text).filter((p) => !isSubheading(p));
+}
+
+/** Первое предложение первого блока текста (не подзаголовка): оно идёт в description страницы. */
+function firstSentence(textBlocks: readonly string[]): string {
+  return sentencesOf(textBlocks[0] ?? '')[0] ?? '';
+}
+
+/** Повтор начала раздела - совпадение стольких слов подряд без имён (решение арбитра `F09 | F09-11`). */
+const OPENING_RUN_WORDS = 6;
+
+/**
+ * `DUPLICATE_TEXT` у начала раздела (хвост F `F09-9` п.7a, решение арбитра `F09 | F09-11`):
+ * первое предложение раздела повторяет первое предложение соседа - `OPENING_RUN_WORDS` слов
+ * подряд в нижнем регистре без слов с заглавной не в начале предложения (имена героев).
+ * Порог `DUPLICATE_RUN_WORDS` общей проверки для предложения до `FIRST_SENTENCE_MAX_CHARS` груб.
+ * Цитаты `verbatim` раздела вырезаются из обоих текстов до выделения первого предложения, как
+ * у общей проверки: точка внутри цитаты не режет её на части.
+ */
+export function checkOpeningRepeat(
+  text: string,
+  neighbours: readonly LabeledText[],
+  verbatim: readonly string[] = [],
+): DraftRemark[] {
+  const opening = (t: string) =>
+    wordsWithoutNames(firstSentence(textBlocksOf(withoutQuotes(t, verbatim))));
+  return repeatedRuns(
+    opening(text),
+    neighbours.map((n) => ({ label: n.label, words: opening(n.text) })),
+    OPENING_RUN_WORDS,
+    (label) =>
+      `The first sentence repeats the first sentence of ${label}. Open the section with what ` +
+      'is its own.',
+  );
 }
 
 /** Глава без названия и диапазон без названий по форме языка версии (§2.1). */

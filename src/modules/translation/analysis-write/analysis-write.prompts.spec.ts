@@ -508,6 +508,32 @@ describe('analysis prompts: the delivery rules of the owner (F09-9 7a)', () => {
     expect(system).toContain('this is not a fact about an adaptation');
   });
 
+  // Хвост D (решение арбитра `F09 | F09-11`): тема вне центрального вопроса - GENERIC, только шаг 3.
+  it('the reviewer of step 3 marks a theme off the central question of mainIdea as GENERIC; other steps do not', () => {
+    const rule =
+      ' A theme that does not add up to a facet of the answer to the central question of the ' +
+      'book stated in mainIdea is GENERIC too; where: the path of the theme (themes.<key>).';
+    const reviewOf = (step: 1 | 2 | 3 | 4 | 5, regen: StepRegen | null = null) => {
+      const c = context();
+      return stepInput(step, c, bookFor(step, c), new Map(), regen).review(EMPTY_DRAFT).messages[0]
+        .content;
+    };
+    expect(reviewOf(3)).toContain(
+      '\n- GENERIC: the text is true for any book (replace the title - nothing changes).' + rule,
+    );
+    expect(reviewOf(3, REGEN_THEMES)).toContain(rule);
+    // Перегенерация другого блока шага 3: тем в ответе нет (решение арбитра `F09 | F09-11`, перегенерация).
+    for (const target of ['mainIdea', 'symbols'] as const) {
+      const regen: StepRegen = { target, current: 'Old.', remark: null };
+      expect(reviewOf(3, regen)).toContain(`Only the block "${target}" was rewritten`);
+      expect(reviewOf(3, regen)).not.toContain('central question of the book stated in mainIdea');
+    }
+    for (const step of [1, 2, 4, 5] as const) {
+      expect(reviewOf(step)).toContain('\n- GENERIC: the text is true for any book');
+      expect(reviewOf(step)).not.toContain('central question of the book stated in mainIdea');
+    }
+  });
+
   it('the reviewer of step 4 does not raise NOT_IN_TEXT on the myth of a misreading; steps 1-3 have no myth', () => {
     for (const step of [1, 2, 3] as const) {
       const c = context();

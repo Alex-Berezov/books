@@ -1,5 +1,11 @@
 import { DraftRemark } from '../draft-quality/text-checks';
-import { checkLength, checkStructure, lengthBounds, sectionTitle } from './summary-checks';
+import {
+  checkLength,
+  checkOpeningRepeat,
+  checkStructure,
+  lengthBounds,
+  sectionTitle,
+} from './summary-checks';
 
 /**
  * Объём, строй и название раздела пересказа (`F06-1`; `product.md` §2, §3): каждая проверка
@@ -168,5 +174,110 @@ describe('sectionTitle (§2.1)', () => {
         'en',
       ),
     ).toBe('Prologue – Chapter 2');
+  });
+});
+
+/**
+ * Повтор начала раздела (хвост F, решение арбитра `F09 | F09-11`): 6 слов подряд в первых
+ * предложениях без имён героев - `DUPLICATE_TEXT`; имя героя, другое событие и совпадение
+ * вне первого предложения - не повтор.
+ */
+describe('DUPLICATE_TEXT at the opening of a section', () => {
+  const neighbour = (text: string) => [{ label: 'section 1', text }];
+  const opening = 'Dorian comes back to the old house at night and finds the portrait changed.';
+
+  it('the first sentence of a neighbour repeated with another name is a repeat', () => {
+    const remarks = checkOpeningRepeat(
+      'Basil comes back to the old house at night and sees nothing.\n\nMore text.',
+      neighbour(`${opening}\n\nThe rest.`),
+    );
+    expect(remarks).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_TEXT', where: 'section 1', by: 'code' }),
+    ]);
+  });
+
+  it('a subheading is not the opening: the first sentence of the text is compared', () => {
+    expect(
+      codes(checkOpeningRepeat(`## Part\n\n${opening}`, neighbour(`## Other\n\n${opening}`))),
+    ).toEqual(['DUPLICATE_TEXT']);
+  });
+
+  it('the same character with another event is not a repeat', () => {
+    expect(
+      checkOpeningRepeat(
+        'Dorian Gray meets Lord Henry in the garden of the studio.',
+        neighbour('Dorian Gray sells the house of his mother to Lord Henry.'),
+      ),
+    ).toEqual([]);
+    // Шесть слов подряд - одни имена: без выброса имён это был бы повтор.
+    expect(
+      checkOpeningRepeat(
+        'Lord Henry Wotton and Dorian Gray talk in the garden.',
+        neighbour('Lord Henry Wotton and Dorian Gray leave the theatre.'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('six words in a row are a repeat, five are not', () => {
+    expect(
+      codes(
+        checkOpeningRepeat(
+          'At dawn he walks in the garden of the inn.',
+          neighbour('Alone she walks in the garden of the house.'),
+        ),
+      ),
+    ).toEqual(['DUPLICATE_TEXT']);
+  });
+
+  it('a verified quotation of the section is not a repeat, as in the common check', () => {
+    const quote = 'the night is long and the road is dark';
+    const text = `He says «${quote}» and leaves.`;
+    const other = neighbour(`She hears «${quote}» at the door.`);
+    expect(codes(checkOpeningRepeat(text, other))).toEqual(['DUPLICATE_TEXT']);
+    expect(checkOpeningRepeat(text, other, [quote])).toEqual([]);
+  });
+
+  it('a verified quotation of two sentences is cut out whole: the sentence end inside it does not split it', () => {
+    const quote = 'The night is long and the road is dark. Go home.';
+    const text = `He says «${quote}» and leaves.`;
+    const other = neighbour(`She hears «${quote}» at the door.`);
+    expect(codes(checkOpeningRepeat(text, other))).toEqual(['DUPLICATE_TEXT']);
+    expect(checkOpeningRepeat(text, other, [quote])).toEqual([]);
+  });
+
+  it('Russian: the same opening with other names is a repeat; the same name with another event is not', () => {
+    expect(
+      codes(
+        checkOpeningRepeat(
+          'Анна уезжает из города на рассвете и не оглядывается.',
+          neighbour('Вронский уезжает из города на рассвете и не оглядывается.'),
+        ),
+      ),
+    ).toEqual(['DUPLICATE_TEXT']);
+    expect(
+      checkOpeningRepeat(
+        'Анна Каренина встречает Вронского на вокзале в Москве.',
+        neighbour('Анна Каренина возвращается домой к сыну в Петербург.'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('five words in a row are below the threshold', () => {
+    expect(
+      checkOpeningRepeat(
+        'In the garden of the studio a talk starts.',
+        neighbour('He walks in the garden of the inn alone.'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('a repeat outside the first sentences is left to the common check; no neighbours - no remark', () => {
+    expect(
+      checkOpeningRepeat(
+        `A new day begins.\n\n${opening}`,
+        neighbour(`Night falls.\n\n${opening}`),
+      ),
+    ).toEqual([]);
+    expect(checkOpeningRepeat(opening, [])).toEqual([]);
   });
 });

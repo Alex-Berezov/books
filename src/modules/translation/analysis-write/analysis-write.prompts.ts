@@ -825,6 +825,13 @@ export function stepReviewRequest(input: StepReviewInput): ShapedRequest {
             'misreading, not a fact about an adaptation; only its explanation must rest on the text.'
           : '')) +
     '\n- GENERIC: the text is true for any book (replace the title - nothing changes).' +
+    // Тема вне центрального вопроса - только у шага 3, где он задан в mainIdea, и только когда темы
+    // в ответе: ход или перегенерация тем (решения арбитра `F09 | F09-11`, хвост D и перегенерация);
+    // переделка - общая для замечаний модели.
+    (input.step === MEANING_STEP && (!input.regenTarget || input.regenTarget === 'themes')
+      ? ' A theme that does not add up to a facet of the answer to the central question of the ' +
+        'book stated in mainIdea is GENERIC too; where: the path of the theme (themes.<key>).'
+      : '') +
     '\n- CONTRADICTION: blocks contradict each other or the previous steps (theme, character, ' +
     'symbol).' +
     '\n- RETELLING: a retelling of the plot instead of an interpretation.' +

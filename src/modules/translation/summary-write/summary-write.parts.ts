@@ -14,6 +14,7 @@ import {
   checkNames,
   checkQuotes,
   DraftRemark,
+  LabeledText,
   SUMMARY_REVIEW_REMARK_CODES,
   wordCount,
 } from '../draft-quality/text-checks';
@@ -24,7 +25,13 @@ import {
   withChapterText,
 } from '../content-draft/content-draft.text';
 import { PlanSection, summaryPlanOf } from './summary-sources';
-import { checkLength, checkStructure, sectionTitle, SummaryTarget } from './summary-checks';
+import {
+  checkLength,
+  checkOpeningRepeat,
+  checkStructure,
+  sectionTitle,
+  SummaryTarget,
+} from './summary-checks';
 import {
   SUMMARY_BRIEF_WRITE_STAGE,
   SUMMARY_FULL_WRITE_STAGE,
@@ -195,10 +202,16 @@ const chapterIndex = (chapters: readonly VersionChapter[]): ChapterIndex =>
 /** Пустой индекс цитат - для оценки, где текста ещё нет. */
 export const NO_QUOTES: ChapterIndex = indexChapters(new Map());
 
+/**
+ * `neighbours` - соседние разделы для сверки начала (`checkOpeningRepeat`, решение арбитра
+ * `F09 | F09-11`): у хода предыдущий, у перегенерации оба; оценка цены их не берёт - код-проверка
+ * в цену не входит.
+ */
 export function sectionPart(
   context: SummaryContext,
   source: SectionSource,
   editorNote: string | null,
+  neighbours: readonly LabeledText[] = [],
 ): PartInput {
   const text = chaptersText(source.chapters);
   const words = wordCount(text);
@@ -226,11 +239,15 @@ export function sectionPart(
         glossary: glossaryText(context),
         text: draft,
       }),
-    codeCheck: (draft) => [
-      ...checkLength('section', draft, words),
-      ...checkStructure({ target: 'section' }, draft),
-      ...commonChecks(draft, context, quotes, false).remarks,
-    ],
+    codeCheck: (draft) => {
+      const common = commonChecks(draft, context, quotes, false);
+      return [
+        ...checkLength('section', draft, words),
+        ...checkStructure({ target: 'section' }, draft),
+        ...common.remarks,
+        ...checkOpeningRepeat(draft, neighbours, common.verbatim),
+      ];
+    },
   };
 }
 
