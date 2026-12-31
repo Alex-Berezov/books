@@ -212,11 +212,14 @@ describe('BookSummary sections e2e', () => {
       expect(cleared.body).toMatchObject({ brief: null, briefHasText: false });
     });
 
-    it('HTML без видимого текста — не отказ, а briefHasText = false', async () => {
+    it('HTML без видимого текста — 400 (T266), прежний текст и флаг не тронуты', async () => {
       const v = await createVersion();
       await putSummary(v.versionId).expect(200);
-      const res = await putBrief(v.versionId, { brief: '<p></p>' }).expect(200);
-      expect(res.body.briefHasText).toBe(false);
+      await putBrief(v.versionId, { brief: '<p>Keep</p>' }).expect(200);
+      await putBrief(v.versionId, { brief: '<p></p>' }).expect(400);
+      await putBrief(v.versionId, { brief: '<textarea>текст</textarea>' }).expect(400);
+      const get = await request(http()).get(`/versions/${v.versionId}/summary`).expect(200);
+      expect(get.body).toMatchObject({ brief: '<p>Keep</p>', briefHasText: true });
     });
 
     it('PUT summary без brief не трогает ни brief, ни флаг', async () => {

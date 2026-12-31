@@ -11,15 +11,27 @@ export const RICH_HTML_MAX_LENGTH = {
 } as const;
 
 // Поле с HTML из визуального редактора админки: белый список sanitize-html при записи и предел длины (LEGACY-414).
-export const RichHtml = (maxLength: number) =>
+// `emptyAfterSanitizeIsInvisible`: непустая строка, которую санитайзер вычистил целиком, не должна сойти за явную
+// очистку `""` (поле с `ValidateIf` на пустую строку): вместо `''` остаётся `<p></p>`, и `RichHtmlHasText` её отбивает.
+export const RichHtml = (
+  maxLength: number,
+  options: { emptyAfterSanitizeIsInvisible?: boolean } = {},
+) =>
   applyDecorators(
     Transform(
-      ({ value }: { value: unknown }) =>
-        typeof value === 'string' ? sanitizeRichHtml(value) : value,
+      ({ value }: { value: unknown }) => {
+        if (typeof value !== 'string') return value;
+        const clean = sanitizeRichHtml(value);
+        return options.emptyAfterSanitizeIsInvisible && value !== '' && clean === ''
+          ? NO_VISIBLE_TEXT
+          : clean;
+      },
       { toClassOnly: true },
     ),
     MaxLength(maxLength),
   );
+
+const NO_VISIBLE_TEXT = '<p></p>';
 
 /**
  * HTML из редактора обязан нести видимый текст: пустой редактор отдаёт `<p></p>`, и такой
