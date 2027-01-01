@@ -12,7 +12,8 @@ import {
   SeoPromptKeywords,
 } from '../../seo-core/prompt-keywords';
 import { FENCE_RULE } from '../fenced-data';
-import { ANALYSIS_TARGETS, EMPTY_DRAFT, StepDraft } from './analysis-write.data';
+import { ANALYSIS_TARGETS, EMPTY_DRAFT, emptyAnalysisData, StepDraft } from './analysis-write.data';
+import { pageKeyBlocks } from './analysis-write.fields';
 import { ANALYSIS_REVIEW_STAGE } from './analysis-write.constants';
 import {
   ANALYSIS_KEY_PLACES,
@@ -36,7 +37,9 @@ import {
  * переделка.
  */
 
-const context = (): StepContext => ({
+const context = (): StepContext => withPage(baseContext());
+
+const baseContext = (): Omit<StepContext, 'keyPage'> => ({
   language: 'en',
   dossier: {
     characters: [{ name: 'Ann' }],
@@ -64,6 +67,14 @@ const context = (): StepContext => ({
   ],
   otherKeys: 'theme road - Road',
   originalLanguage: 'ru',
+});
+
+/** Страница ключей хода без пунктов тем же правилом, что у хода (`pageKeyBlocks`). */
+const pageOf = (ctx: Pick<StepContext, 'merged' | 'stored'>): StepContext['keyPage'] =>
+  pageKeyBlocks({ ...emptyAnalysisData({}, {}), merged: ctx.merged }, ctx.stored);
+const withPage = (ctx: Omit<StepContext, 'keyPage'>): StepContext => ({
+  ...ctx,
+  keyPage: pageOf(ctx),
 });
 
 const redoOf = (blocks: StepDraft['blocks']): StepRedo => ({
@@ -162,11 +173,10 @@ const SEO: SeoPromptKeywords = {
   primary: ['book analysis', 'book meaning'],
   secondary: ['book themes'],
 };
-const withSeo = (over: Partial<StepContext> = {}): StepContext => ({
-  ...context(),
-  seo: SEO,
-  ...over,
-});
+const withSeo = (over: Partial<StepContext> = {}): StepContext => {
+  const ctx = { ...context(), seo: SEO, ...over };
+  return { ...ctx, keyPage: over.keyPage ?? pageOf(ctx) };
+};
 const author = (
   step: 1 | 2 | 3 | 4 | 5,
   ctx: StepContext,
@@ -331,6 +341,97 @@ describe('SEO keywords in the author requests of the analysis (F09-5)', () => {
     const redo = author(3, withSeo(), null, redoOf({ themes: [] }));
     expect(redo[1].content).toContain('<<<SEO_KEYWORDS\nPRIMARY:');
     expect(redo[0].content).toContain(seoKeywordRule('SEO_KEYWORDS'));
+  });
+
+  // `LEGACY-522`, решение арбитра `F09 | F09-12` В1: переделка шага 3 и regen «Главной мысли» несут
+  // главные, которые уже стоят в прошлом ответе, с требованием оставить их на месте; без слов о вставке.
+  it('the redo of step 3 keeps the main keys its previous answer already has (KEPT_KEYS)', () => {
+    const keep = 'stand in your previous answer: keep each of them where it stands';
+    const found = redoOf({ mainIdea: 'Book analysis shows a book about home.', themes: [] });
+    for (const regen of [null, { target: 'mainIdea' as const, current: 'Old.', remark: null }]) {
+      const [system, user] = author(3, withSeo(), regen, found);
+      expect(user.content).toContain('<<<KEPT_KEYS\nbook analysis\nKEPT_KEYS>>>');
+      expect(user.content).toContain(`The search phrases in the KEPT_KEYS block ${keep}`);
+      // Не найденный в прошлом ответе главный в ограду не идёт: его место - блок ключей.
+      expect(user.content.split('<<<KEPT_KEYS')[1]).not.toContain('book meaning');
+      expect(`${system.content}${user.content}`).not.toMatch(/\b(insert|add) (it|them|the key)/i);
+    }
+    // Прошлый ответ без главных, первая попытка, шаг без главных (regen другого блока) - ограды нет.
+    for (const messages of [
+      author(3, withSeo(), null, redoOf({ mainIdea: 'A story about home.' })),
+      author(3, withSeo()),
+      author(3, withSeo(), REGEN_THEMES, found),
+      author(3, context(), null, found),
+    ]) {
+      expect(messages[1].content).not.toContain('KEPT_KEYS');
+    }
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 1` Q1: «стоит в цитатах» для шага 3 и regen «Главной мысли» - цитаты
+  // страницы сверки (`keyPage`), а не `merged`: отклонённые «Key quotes» ключ не понижают.
+  // То же у стиля (решение арбитра `F09 | F09-12 круг 2` K3): отклонённый «Style» ключ не понижает.
+  it('step 3 and the main idea regen look for the quote key in the page quotes, not in merged', () => {
+    const quoteSeo = { primary: ['book analysis', 'book quotes'], secondary: [] };
+    const meaningBlock = keywordBlock({
+      primary: ['book analysis'],
+      secondary: ['book quotes'],
+    })[1];
+    const fullBlock = keywordBlock(quoteSeo)[1];
+    const carrying = [
+      { text: 'Line 2.', chapter: 2, interpretation: 'These Book quotes show the return.' },
+    ];
+    const discarded = withSeo({
+      seo: quoteSeo,
+      merged: { ...context().merged, keyQuotes: carrying },
+      keyPage: { keyQuotes: [], style: [] },
+    });
+    const onPage = withSeo({
+      seo: quoteSeo,
+      merged: { mainIdea: 'Old.' },
+      keyPage: { keyQuotes: carrying, style: [] },
+    });
+    const styleDevice = {
+      device: 'Book quotes as a frame',
+      explanation: 'Frames the return.',
+      example: { text: 'Line 2.', chapter: 2 },
+    };
+    const styleGone = withSeo({
+      seo: quoteSeo,
+      merged: { mainIdea: 'Old.', style: [styleDevice] },
+      keyPage: { keyQuotes: [], style: [] },
+    });
+    const styleOn = withSeo({
+      seo: quoteSeo,
+      merged: { mainIdea: 'Old.' },
+      keyPage: { keyQuotes: [], style: [styleDevice] },
+    });
+    for (const regen of [null, { target: 'mainIdea' as const, current: 'Old.', remark: null }]) {
+      expect(author(3, discarded, regen)[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${fullBlock}\nSEO_KEYWORDS>>>`,
+      );
+      expect(author(3, onPage, regen)[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${meaningBlock}\nSEO_KEYWORDS>>>`,
+      );
+      expect(author(3, styleGone, regen)[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${fullBlock}\nSEO_KEYWORDS>>>`,
+      );
+      expect(author(3, styleOn, regen)[1].content).toContain(
+        `<<<SEO_KEYWORDS\n${meaningBlock}\nSEO_KEYWORDS>>>`,
+      );
+    }
+  });
+
+  // Ревью круга 1 (code-review): ограда regen «Главной мысли» - только по её блоку прошлого ответа.
+  it('the redo of the main idea regen keeps only the keys of its own block', () => {
+    const regen = { target: 'mainIdea' as const, current: 'Old.', remark: null };
+    const inThemes = redoOf({
+      mainIdea: 'A story about home.',
+      themes: [{ key: 'home', title: 'Book analysis of home' }],
+    });
+    expect(author(3, withSeo(), regen, inThemes)[1].content).not.toContain('KEPT_KEYS');
+    expect(author(3, withSeo(), null, inThemes)[1].content).toContain(
+      '<<<KEPT_KEYS\nbook analysis\nKEPT_KEYS>>>',
+    );
   });
 
   it('the regen of another block of step 3 gets every keyword as SECONDARY: mainIdea is not in its answer', () => {

@@ -123,6 +123,16 @@ export type ReviewState =
   | { kind: 'answered'; model: string }
   | { kind: Exclude<IndependentOutcome<unknown>['kind'], 'answered'> };
 
+/**
+ * Вердикт текста по замечаниям и проверяющей (§3 - две проверки; решение `F06 | F06-1` В5): `ok` -
+ * замечаний нет и проверяющая ответила, иначе `flags`. Одно правило на цикл качества и вердикты
+ * пунктов хода (шаг, перегенерация, снятие замечания кода).
+ */
+export const reviewedVerdict = (
+  remarks: readonly unknown[],
+  review: ReviewState | null,
+): 'ok' | 'flags' => (remarks.length === 0 && review?.kind === 'answered' ? 'ok' : 'flags');
+
 export type QualityLoopResult<T> =
   | {
       ok: true;
@@ -217,7 +227,7 @@ export async function runQualityLoop<T>(
     draft: r.draft,
     attempt,
     // Без ответа проверяющей текст не проверен моделью: «годен» не ставится (§3 - две проверки).
-    verdict: r.remarks.length === 0 && r.review.kind === 'answered' ? 'ok' : 'flags',
+    verdict: reviewedVerdict(r.remarks, r.review),
     remarks: r.remarks,
     authorModel: r.authorModel,
     review: r.review,

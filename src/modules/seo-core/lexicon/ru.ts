@@ -56,7 +56,7 @@ export const SEO_LEXICON_RU: SeoLexicon = {
   ],
   analysisIntent: ['анализ*', 'сочинени*'],
   quote: ['цитат*'],
-  quoteLike: ['цитат*', 'афоризм*'],
+  quoteLike: ['цитат*', 'афоризм*', 'высказывани*'],
   question: [
     'почему',
     'зачем',

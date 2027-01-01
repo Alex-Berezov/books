@@ -6,6 +6,7 @@ import {
   coreRemark,
   fixDraft,
   importRemarks,
+  quoteKeyRemark,
   innerQuoteRemarks,
   stepRemarks,
   textRemarks,
@@ -13,6 +14,23 @@ import {
 import { STEP_FIX_CODES, StepFix } from './analysis-write.data';
 import { externalChecks } from './analysis-write.external';
 import { ANALYSIS_REVIEW_CODES } from './analysis-write.prompts';
+import type { SeoCoverage } from '../../seo-core/seo-coverage';
+import { seoRuleNames } from '../../seo-core/seo-rule-context';
+
+const DORIAN = seoRuleNames({
+  language: 'en',
+  title: 'The Picture of Dorian Gray',
+  alternativeTitles: null,
+  author: 'Oscar Wilde',
+});
+const coverageOf = (
+  keywords: Array<{ phrase: string; primary: boolean; found: boolean }>,
+): SeoCoverage => ({
+  primaryUsed: keywords.filter((k) => k.primary && k.found).length,
+  primaryTotal: keywords.filter((k) => k.primary).length,
+  keywords: keywords.map((k, i) => ({ id: String(i), exact: k.found ? 1 : 0, ...k })),
+  warnings: [],
+});
 
 /**
  * Код-проверки хода анализа (`features/F07-analysis-autofill/tech.md` §3; решение арбитра
@@ -634,6 +652,10 @@ describe('ANALYSIS_REMARK_CODES (А4)', () => {
       ),
       coreRemark(EMPTY_BOOK_ANALYSIS),
       ...externalChecks({ context: 'Epoch.', facts: { genre: 'novel' } }),
+      quoteKeyRemark(
+        coverageOf([{ phrase: 'dorian gray quotes', primary: true, found: false }]),
+        DORIAN,
+      ),
     ].flatMap((r) => (r ? [r.code] : []));
     expect(new Set(checks)).toEqual(
       new Set([
@@ -644,17 +666,12 @@ describe('ANALYSIS_REMARK_CODES (А4)', () => {
         'QUOTE_NOT_VERBATIM',
         'CORE_MISSING',
         'EXTERNAL_CHECK',
+        'QUOTE_KEY_MISSING',
       ]),
     );
-    // Код, который ход больше не ставит, но которым размечены сохранённые черновики: проверка
-    // цитатного главного снята (пересмотр арбитра `F09 | F09-9 п.7a круг 3` 29.12.2026).
-    const storedOnly = ['QUOTE_KEY_MISSING'];
-    const can = new Set<string>([
-      ...checks,
-      ...STEP_FIX_CODES,
-      ...ANALYSIS_REVIEW_CODES,
-      ...storedOnly,
-    ]);
+    // `QUOTE_KEY_MISSING` снова ставит код - сверка покрытия черновика (`quoteKeyRemark`, решение
+    // арбитра `F09 | F09-12` В2), а не проверка ответа шага.
+    const can = new Set<string>([...checks, ...STEP_FIX_CODES, ...ANALYSIS_REVIEW_CODES]);
     const list = new Set<string>(ANALYSIS_REMARK_CODES);
     expect([...can].filter((code) => !list.has(code))).toEqual([]);
     expect([...list].filter((code) => !can.has(code))).toEqual([]);
@@ -663,5 +680,40 @@ describe('ANALYSIS_REMARK_CODES (А4)', () => {
       expect(SUMMARY_REMARK_CODES).toContain(code);
       expect(list.has(code)).toBe(false);
     }
+  });
+});
+
+// Решение арбитра `F09 | F09-12` В2 (`LEGACY-522`): цитатный главный, которого нет на странице черновика,
+// - замечание кода у «Главной мысли»; прочие главные и найденный цитатный - нет.
+describe('quoteKeyRemark', () => {
+  it('a quote main key missing from the page - QUOTE_KEY_MISSING at mainIdea, by the code', () => {
+    const remark = quoteKeyRemark(
+      coverageOf([
+        { phrase: 'dorian gray quotes', primary: true, found: false },
+        { phrase: 'dorian gray meaning', primary: true, found: true },
+      ]),
+      DORIAN,
+    );
+    expect(remark).toMatchObject({ code: 'QUOTE_KEY_MISSING', where: 'mainIdea', by: 'code' });
+    expect(remark?.note).toContain('"dorian gray quotes"');
+    expect(remark?.note).not.toContain('meaning');
+  });
+
+  it.each<[string, SeoCoverage | null]>([
+    [
+      'the quote key found',
+      coverageOf([{ phrase: 'dorian gray quotes', primary: true, found: true }]),
+    ],
+    [
+      'a missing main key not about quotes',
+      coverageOf([{ phrase: 'dorian gray meaning', primary: true, found: false }]),
+    ],
+    [
+      'a missing secondary quote key',
+      coverageOf([{ phrase: 'dorian gray quotes', primary: false, found: false }]),
+    ],
+    ['no keys', null],
+  ])('%s - no remark', (_, coverage) => {
+    expect(quoteKeyRemark(coverage, DORIAN)).toBeNull();
   });
 });

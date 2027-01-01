@@ -849,6 +849,9 @@ describe('AnalysisWriteHandler: regeneration of a block (F07-1b)', () => {
       expect(saved.data.items[0].regen?.input).toEqual({
         stored: live,
         base: [{ key: 'anna' }],
+        // Страница ключей на начало операции (`F09-12`, решение арбитра `F09 | F09-12 круг 2` K1): у хода
+        // свой пункт цитат без текста на странице - цитат нет; своего стиля нет - сохранённый (пусто).
+        keyPage: { keyQuotes: [], style: [] },
       });
       // Автор зовётся после снимка и по нему: основа - из снимка.
       expect(s.produce.mock.invocationCallOrder[0]).toBeGreaterThan(

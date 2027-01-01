@@ -14,7 +14,7 @@ import {
   ANALYSIS_REVIEW_STAGE,
 } from './analysis-write.constants';
 import { STEP_STAGES } from './analysis-write.prompts';
-import type { AnalysisStepNumber } from './analysis-write.data';
+import { type AnalysisStepNumber, storedKeyPage } from './analysis-write.data';
 import { AnalysisEstimators, analysisPipelineUsd } from './analysis-write.steps';
 
 /** Оценщики этапов хода анализа - общие у оценки ручного старта и оценки запуска (`F07-3b`). */
@@ -75,6 +75,7 @@ export async function analysisUpperUsd(
           author: source.author,
           stored: EMPTY_BOOK_ANALYSIS,
           merged: {},
+          keyPage: storedKeyPage(EMPTY_BOOK_ANALYSIS),
           chapters: withText,
           otherKeys: '',
         },

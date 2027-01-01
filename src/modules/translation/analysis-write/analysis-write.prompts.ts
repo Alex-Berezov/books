@@ -9,8 +9,9 @@ import {
   withSeoRule,
 } from '../../seo-core/prompt-keywords';
 import { seoCoverage } from '../../seo-core/seo-coverage';
-import { isQuoteSeoPhrase } from '../../seo-core/seo-distribute';
+import { isQuoteSeoPhrase, SeoNameOnlyContext } from '../../seo-core/seo-distribute';
 import { normalizeSeoPhrase } from '../../seo-core/seo-normalize';
+import { analysisPage } from '../../seo-core/seo-pages';
 import { seoRuleNames } from '../../seo-core/seo-rule-context';
 import { Shape } from '../dossier/dossier.format';
 import { LANGUAGE_NAMES, shapedRequest, ShapedRequest } from '../dossier/dossier.prompts';
@@ -33,6 +34,7 @@ import {
   AnalysisTarget,
   EXTERNAL_FACTS,
   STEP_TARGETS,
+  StepBlocks,
   StepDraft,
 } from './analysis-write.data';
 
@@ -438,6 +440,7 @@ function messages(
   outside: readonly string[],
   previousOf: (draft: StepDraft) => unknown = (draft) => draft.blocks,
   seo: { at: number; keys: SeoPromptKeywords; where?: string; placed?: boolean } | null = null,
+  kept: readonly string[] = [],
 ): LlmChatMessage[] {
   const all = redo
     ? [
@@ -446,19 +449,28 @@ function messages(
         // ключей, а тело запроса и отпечаток батча должны совпасть - иначе второй оплаченный батч (`T247`).
         ['PREVIOUS_ANSWER', stableJson(previousOf(redo.previous))] as const,
         ['REMARKS', remarksText(redo.remarks)] as const,
+        ...(kept.length > 0 ? [['KEPT_KEYS', kept.join('\n')] as const] : []),
       ]
     : items;
   const fences = fenceAll(all, outside);
   const names = fences.map((f) => f.name);
   const body = fences.slice(0, items.length).map((f) => f.block);
-  const [previous, remarks] = fences.slice(items.length);
+  const [previous, remarks, keptKeys] = fences.slice(items.length);
+  // Главные, что уже стоят в прошлом ответе, - «не убирай», без слов о вставке (решение арбитра
+  // `F09 | F09-12` В1, `LEGACY-522`; вставки 29.12.2026 - `F09 | F09-9 п.7a круг 3`).
+  const keptText = keptKeys
+    ? `The search phrases in the ${keptKeys.name} block stand in your previous answer: keep each ` +
+      'of them where it stands, with its words, while you fix the defects.\n\n' +
+      `${keptKeys.block}\n\n`
+    : '';
   const redoText = redo
     ? `\n\n${previous.block}\n\n` +
       remarksPart(
         `Your previous answer is in the ${previous.name} block;`,
         'answer again so that every defect is fixed; keep what is right.',
         remarks,
-      )
+      ) +
+      keptText
     : '';
   // Правило ключей - после правил качества и перед правилом ограды, с фактическим именем блока.
   const withKeys = withSeoRule(
@@ -660,6 +672,55 @@ export const QUOTE_PRIMARY_RULE =
 export const QUOTES_KEY_PLACES = `${KEY_MAP} ${KEY_SECONDARY} ${QUOTE_PRIMARY_RULE}`;
 
 /**
+ * Какие из фраз стоят в тексте - «найден» `seoCoverage` одной страницей (правило покрытия, а не своя
+ * проверка): общий признак `meaningKeys` и ограды переделки шага 3 (`keptKeys`, решение арбитра
+ * `F09 | F09-12` В1). Пустой текст или нет фраз - пусто.
+ */
+function foundKeys(
+  text: string,
+  phrases: readonly string[],
+  language: Language,
+  names: SeoNameOnlyContext,
+): string[] {
+  if (phrases.length === 0 || text === '') return [];
+  return seoCoverage(
+    [text],
+    language,
+    phrases.map((phrase, i) => ({ id: String(i), phrase, primary: true })),
+    1,
+    new Set(),
+    { ...names, altTitles: names.altTitles ?? [] },
+  )
+    .keywords.filter((k) => k.found)
+    .map((k) => k.phrase);
+}
+
+/** Названия книги входа шага для правил ядра (`seoRuleNames`) - одни на ограду переделки и ключи шага 3. */
+const promptNames = (
+  input: Pick<StepPromptInput, 'language' | 'bookTitle' | 'author' | 'alternativeTitles'>,
+): SeoNameOnlyContext =>
+  seoRuleNames({
+    language: input.language,
+    title: input.bookTitle,
+    alternativeTitles: input.alternativeTitles ?? null,
+    author: input.author,
+  });
+
+/**
+ * Главные шага 3 и regen «Главной мысли», которые уже стоят в прошлом ответе переделки (`LEGACY-522`):
+ * переделка их не теряет - вход несёт их с требованием оставить на месте (решение арбитра
+ * `F09 | F09-12` В1). Не найденных в прошлом ответе здесь нет: их место - обычный блок ключей.
+ */
+function keptKeys(
+  keys: SeoPromptKeywords,
+  previous: StepBlocks,
+  input: Pick<StepPromptInput, 'language' | 'bookTitle' | 'author' | 'alternativeTitles'>,
+): string[] {
+  const names = promptNames(input);
+  return foundKeys(analysisPage(previous), keys.primary, input.language, names);
+}
+
+/**
  * Ключи шага 3 и regen «Главной мысли»: главный о цитатах, высказываниях или афоризмах ставит шаг цитат
  * (`QUOTE_PRIMARY_RULE`) — здесь он дополнительный, если уже стоит в ключевых цитатах с толкованием
  * или в стиле, которые видит шаг (`keyQuoteTexts`, после `verifyQuote`). Нет его там (цитата выброшена, книга из
@@ -673,25 +734,9 @@ export function meaningKeys(
     'language' | 'bookTitle' | 'author' | 'alternativeTitles' | 'keyQuoteTexts'
   >,
 ): SeoPromptKeywords {
-  const names = seoRuleNames({
-    language: input.language,
-    title: input.bookTitle,
-    alternativeTitles: input.alternativeTitles ?? null,
-    author: input.author,
-  });
+  const names = promptNames(input);
   const quote = seo.primary.filter((p) => isQuoteSeoPhrase(normalizeSeoPhrase(p), names));
-  const quotes = (input.keyQuoteTexts ?? []).join('\n');
-  if (quote.length === 0 || quotes === '') return seo;
-  const placed = seoCoverage(
-    [quotes],
-    input.language,
-    quote.map((phrase, i) => ({ id: String(i), phrase, primary: true })),
-    1,
-    new Set(),
-    { ...names, altTitles: names.altTitles ?? [] },
-  )
-    .keywords.filter((k) => k.found)
-    .map((k) => k.phrase);
+  const placed = foundKeys((input.keyQuoteTexts ?? []).join('\n'), quote, input.language, names);
   if (placed.length === 0) return seo;
   return {
     primary: seo.primary.filter((p) => !placed.includes(p)),
@@ -748,6 +793,12 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
   const where = quotes ? QUOTES_KEY_PLACES : ANALYSIS_KEY_PLACES;
   // Блок ключей - последним, после подсчёта позиций: номера `n[]` ведущей фразы не сдвигаются.
   const seo = keys ? { at: items.push(keywordBlock(keys)) - 1, keys, where, placed: quotes } : null;
+  // Перегенерация «Главной мысли» берёт из ответа только целевой блок (`regenRule`): ключ в другом
+  // блоке прошлого ответа выброшен вместе с ним и в ограду не идёт.
+  const previousBlocks =
+    input.redo &&
+    (input.regen ? { mainIdea: input.redo.previous.blocks.mainIdea } : input.redo.previous.blocks);
+  const kept = top && keys && previousBlocks ? keptKeys(keys, previousBlocks, input) : [];
   return shapedRequest(
     STEP_STAGES[input.step],
     STEP_SHAPES[input.step],
@@ -769,6 +820,7 @@ export function stepWriteRequest(input: StepPromptInput): ShapedRequest {
       [],
       undefined,
       seo,
+      kept,
     ),
   );
 }

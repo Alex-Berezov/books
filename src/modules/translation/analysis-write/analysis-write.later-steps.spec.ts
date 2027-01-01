@@ -32,6 +32,8 @@ const context = (merged: StepContext['merged'] = {}): StepContext => ({
   author: 'Ann Author',
   stored: EMPTY_BOOK_ANALYSIS,
   merged,
+  // Как `pageKeyBlocks` хода без пунктов: блоки хода, иначе сохранённые (пусто).
+  keyPage: { keyQuotes: merged.keyQuotes ?? [], style: merged.style ?? [] },
   chapters: [{ number: 1, title: 'C1', content: '<p>Line 1.</p>' }],
   otherKeys: '',
 });

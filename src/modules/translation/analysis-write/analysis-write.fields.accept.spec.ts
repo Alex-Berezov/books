@@ -20,6 +20,7 @@ import {
   targetValue,
   ThemeLinks,
   withItem,
+  withoutRegen,
 } from './analysis-write.data';
 import {
   analysisReadyGate,
@@ -28,10 +29,13 @@ import {
   AnalysisWriteFields,
   draftBlocks,
   planStep,
+  pageKeyBlocks,
+  withQuoteKeyRemark,
   withThemeLinks,
 } from './analysis-write.fields';
 import type { SeoCoverage } from '../../seo-core/seo-coverage';
 import { analysisPage } from '../../seo-core/seo-pages';
+import { seoBookNames } from '../../seo-core/seo-normalize';
 import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { codeRemark } from '../draft-quality/text-checks';
 import { quotePrint } from './analysis-write.steps';
@@ -53,6 +57,7 @@ const LINKS: ThemeLinks = {
   keyQuotes: { [quotePrint(QUOTE.text)]: ['loss'] },
 };
 const ROW = { id: 'd1', bookVersionId: 'v1', language: 'en' as const };
+const ANSWERED = { kind: 'answered' as const, model: 'r' };
 
 function item(target: AnalysisTarget, patch: Partial<AnalysisItem>): AnalysisItem {
   return {
@@ -99,6 +104,13 @@ interface Db {
  * Подменённая база: строка хода, анализ версии и `saveGuarded` в порядке сервиса анализа (`allow`
  * под замком → запись поверх → `done`). `onSave` - вмешательство между чтением без замка и замком.
  */
+/** Названия версии стенда - сверке цитатного главного (`F09-12`). */
+const DORIAN_NAMES = seoBookNames({
+  title: 'The Picture of Dorian Gray',
+  alternativeTitles: null,
+  author: 'Oscar Wilde',
+});
+
 function harness(
   data: AnalysisWriteData,
   stored: StoredBookAnalysis,
@@ -165,8 +177,21 @@ function harness(
   const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   // Шпион на прототипе один на файл: счёт - с этого стенда, а не с прошлых тестов.
   warn.mockClear();
+  // Сводка и названия версии, по которым она считалась (`draftCoverageWithNames`, `F09-12`): названия
+  // есть, когда есть сводка - как у сервиса (нет ключей - ни того, ни другого).
+  const draftCoverage = jest.fn<
+    Promise<SeoCoverage | null>,
+    Parameters<SeoUsageService['draftCoverage']>
+  >(() => Promise.resolve(null));
+  const draftCoverageWithNames = jest
+    .spyOn(seo, 'draftCoverageWithNames')
+    .mockImplementation(async (...args) => {
+      const coverage = await draftCoverage(...args);
+      return { coverage, names: coverage ? DORIAN_NAMES : null };
+    });
   const usage = {
-    draftCoverage: jest.spyOn(seo, 'draftCoverage').mockResolvedValue(null),
+    draftCoverage,
+    draftCoverageWithNames,
     refresh: jest.spyOn(seo, 'refresh').mockResolvedValue(undefined),
     refreshQuietly: jest.spyOn(seo, 'refreshQuietly'),
     quietly: jest.spyOn(seo, 'quietly'),
@@ -1918,6 +1943,172 @@ describe('SEO after Accept (F09-5)', () => {
     expect(h.usage.refreshQuietly).not.toHaveBeenCalled();
   });
 
+  // `LEGACY-522`, решение арбитра `F09 | F09-12` В2: отклонённые «Key quotes» унесли цитатный главный -
+  // замечание кода у «Главной мысли» с флагом; ключ вернулся на страницу - замечание снято, вердикт `ok`.
+  it('Discard of key quotes that carried the quote main key flags the main idea; the key back clears it', async () => {
+    const quoteKey = (found: boolean): SeoCoverage => ({
+      primaryUsed: found ? 1 : 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found, exact: 0 }],
+      warnings: found ? [] : [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    });
+    const data = {
+      ...runData([
+        item('keyQuotes', { outcome: 'proposed' }),
+        item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED }),
+        item('themes', { step: 3, outcome: 'written' }),
+      ]),
+      merged: { mainIdea: 'Beauty corrupts.' },
+    };
+    const h = harness(data, EMPTY_BOOK_ANALYSIS);
+    h.usage.draftCoverage.mockResolvedValue(quoteKey(false));
+    await h.fields.discardItem(ROW, 0);
+    const [, mainIdea, themes] = h.run().items;
+    expect(mainIdea.verdict).toBe('flags');
+    expect(mainIdea.remarks).toEqual([
+      expect.objectContaining({ code: 'QUOTE_KEY_MISSING', where: 'mainIdea', by: 'code' }),
+    ]);
+    expect(themes.remarks).toEqual([]);
+    expect(h.run().seoCoverage).toEqual(quoteKey(false));
+    // Повтор сверки ставит то же замечание один раз.
+    h.usage.draftCoverage.mockResolvedValue(quoteKey(false));
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[1].remarks).toHaveLength(1);
+    h.usage.draftCoverage.mockResolvedValue(quoteKey(true));
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[1]).toMatchObject({ verdict: 'ok', remarks: [] });
+    // Ключей не стало (сводки нет) - прежнее замечание тоже снимается.
+    h.usage.draftCoverage.mockResolvedValue(quoteKey(false));
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[1].remarks).toHaveLength(1);
+    h.usage.draftCoverage.mockResolvedValue(null);
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[1]).toMatchObject({ verdict: 'ok', remarks: [] });
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 1` Q2: без пункта цитат и цитат на странице (книга без цитат) -
+  // только `primary_missing`, замечания кода нет.
+  it('no key quotes in the run and on the page - no QUOTE_KEY_MISSING, primary_missing only', async () => {
+    const h = harness(
+      {
+        ...runData([item('mainIdea', { step: 3, outcome: 'written' })]),
+        merged: { mainIdea: 'Idea.' },
+      },
+      EMPTY_BOOK_ANALYSIS,
+    );
+    const coverage: SeoCoverage = {
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    };
+    h.usage.draftCoverage.mockResolvedValue(coverage);
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[0].remarks).toEqual([]);
+    expect(h.run().seoCoverage).toEqual(coverage);
+  });
+
+  // Решения арбитра `F09 | F09-12 круг 1` Q1, `круг 2` K2-K3: «стоит на странице» шага 3 - страница
+  // сверки, у цитат и у стиля; пункт связей тем - не цитаты хода.
+  it('pageKeyBlocks: page quotes and style without the discarded ones; stored only when the run has none', () => {
+    const q = (text: string) => ({ text, chapter: 1, interpretation: 'Why.' });
+    const d = (device: string) => ({
+      device,
+      explanation: 'E.',
+      example: { text: 'L.', chapter: 1 },
+    });
+    const stored = { keyQuotes: [q('Stored line.')], style: [d('Stored device')] };
+    const own = {
+      ...runData([
+        item('keyQuotes', { outcome: 'proposed' }),
+        item('style', { outcome: 'proposed' }),
+      ]),
+      merged: { keyQuotes: [q('Run line.')], style: [d('Run device')] },
+    };
+    expect(pageKeyBlocks(own, stored)).toEqual({
+      keyQuotes: [q('Run line.')],
+      style: [d('Run device')],
+    });
+    const gone = {
+      ...own,
+      items: [item('keyQuotes', { outcome: 'discarded' }), item('style', { outcome: 'discarded' })],
+    };
+    expect(pageKeyBlocks(gone, stored)).toEqual({ keyQuotes: [], style: [] });
+    expect(pageKeyBlocks({ ...runData([]), merged: { keyQuotes: [] } }, stored).keyQuotes).toEqual(
+      [],
+    );
+    expect(pageKeyBlocks(runData([]), stored)).toEqual(stored);
+    expect(pageKeyBlocks(runData([]), { keyQuotes: null, style: null })).toEqual({
+      keyQuotes: [],
+      style: [],
+    });
+    // Связи тем шага 3 (`links`) - не цитаты хода: сохранённые остаются стоящими.
+    const links = runData([item('keyQuotes', { step: 3, outcome: 'waiting', links: true })]);
+    expect(pageKeyBlocks(links, stored).keyQuotes).toEqual([q('Stored line.')]);
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 2` K2: пункт связей тем без цитат хода замечания не ставит.
+  it('a theme links item on key quotes is not the run quotes - no QUOTE_KEY_MISSING', async () => {
+    const h = harness(
+      {
+        ...runData([
+          item('keyQuotes', { step: 3, outcome: 'written', links: true }),
+          item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED }),
+        ]),
+        merged: { mainIdea: 'Idea.' },
+      },
+      EMPTY_BOOK_ANALYSIS,
+    );
+    h.usage.draftCoverage.mockResolvedValue({
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    });
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[1].remarks).toEqual([]);
+  });
+
+  it('withQuoteKeyRemark: other remarks stay, failed stays failed, a discarded main idea gets none', () => {
+    const remark = codeRemark('QUOTE_KEY_MISSING', 'mainIdea', 'lost');
+    const other = codeRemark('JUNK', 'mainIdea', 'junk');
+    const data = runData([
+      item('mainIdea', { step: 3, outcome: 'written', verdict: 'flags', remarks: [other] }),
+      item('mainIdea', { step: 3, outcome: 'none', verdict: 'failed' }),
+      item('mainIdea', { step: 3, outcome: 'discarded' }),
+      item('mainIdea', { step: 3, outcome: 'proposed', review: ANSWERED }),
+      item('mainIdea', { step: 3, outcome: 'accepted', review: ANSWERED }),
+      item('mainIdea', { step: 3, outcome: 'waiting', review: ANSWERED }),
+      // Ждущий итог перегенерации: его текст ещё не в `merged`, сводка его не видела.
+      item('mainIdea', { step: 3, outcome: 'proposed', review: ANSWERED, pendingDropped: [] }),
+    ]);
+    const marked = withQuoteKeyRemark(data, remark);
+    expect(marked.items.map((i) => [i.verdict, i.remarks.map((r) => r.code)])).toEqual([
+      ['flags', ['JUNK', 'QUOTE_KEY_MISSING']],
+      ['failed', []],
+      ['ok', []],
+      ['flags', ['QUOTE_KEY_MISSING']],
+      ['flags', ['QUOTE_KEY_MISSING']],
+      ['flags', ['QUOTE_KEY_MISSING']],
+      ['ok', []],
+    ]);
+    // Снятие: `ok` только при ответе проверяющей (`F06 | F06-1` В5), иначе `flags`.
+    const unreviewed = runData([
+      item('mainIdea', { step: 3, outcome: 'written', verdict: 'flags', remarks: [remark] }),
+    ]);
+    expect(withQuoteKeyRemark(unreviewed, null).items[0]).toMatchObject({
+      verdict: 'flags',
+      remarks: [],
+    });
+    expect(withQuoteKeyRemark(marked, null).items[3]).toMatchObject({ verdict: 'ok', remarks: [] });
+    expect(withQuoteKeyRemark(marked, remark)).toBe(marked);
+    expect(withQuoteKeyRemark(marked, null).items[0]).toMatchObject({
+      verdict: 'flags',
+      remarks: [other],
+    });
+    expect(withQuoteKeyRemark(data, null)).toBe(data);
+  });
+
   it('draftBlocks: a target is dropped only when every item of it is discarded or none', () => {
     const merged = { mainIdea: 'Idea.', characters: [ANNA], themes: [] };
     const data = {
@@ -1931,6 +2122,133 @@ describe('SEO after Accept (F09-5)', () => {
     expect(draftBlocks(data)).toEqual({ characters: [ANNA], themes: [] });
     expect(data.merged).toBe(merged);
     expect(draftBlocks({ ...data, items: [] })).toEqual(merged);
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 3` C1: пункт связей тем своего текста не пишет - единицу записи
+  // на странице решают пункты текста, у цитат и у героев одинаково.
+  it('draftBlocks: a live theme links item does not keep a discarded block on the page', () => {
+    const quote = { text: 'Line 2.', chapter: 2, interpretation: 'Why.' };
+    const merged = { mainIdea: 'Idea.', characters: [ANNA], keyQuotes: [quote] };
+    const data = {
+      ...runData([
+        item('characters', { outcome: 'discarded' }),
+        item('keyQuotes', { outcome: 'discarded' }),
+        item('characters', { step: 3, outcome: 'written', links: true }),
+        item('keyQuotes', { step: 3, outcome: 'written', links: true }),
+      ]),
+      merged,
+    };
+    expect(draftBlocks(data)).toEqual({ mainIdea: 'Idea.' });
+  });
+
+  it('Discard of key quotes with a live theme links item flags the main idea; the page has no quotes', async () => {
+    const quote = { text: 'Line 2.', chapter: 2, interpretation: 'Dorian Gray quotes at work.' };
+    const data = {
+      ...runData([
+        item('keyQuotes', { outcome: 'proposed' }),
+        item('keyQuotes', { step: 3, outcome: 'written', links: true }),
+        item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED }),
+      ]),
+      merged: { mainIdea: 'Beauty corrupts.', keyQuotes: [quote] },
+    };
+    const h = harness(data, EMPTY_BOOK_ANALYSIS);
+    h.usage.draftCoverage.mockResolvedValue({
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    });
+    await h.fields.discardItem(ROW, 0);
+    // Сверке ушла страница без отклонённых цитат.
+    expect(h.usage.draftCoverage).toHaveBeenCalledTimes(1);
+    expect(h.usage.draftCoverage).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      'analysis',
+      [analysisPage({ mainIdea: 'Beauty corrupts.' })],
+      { db: h.tx },
+    );
+    expect(h.run().items[2].remarks.map((r) => r.code)).toEqual(['QUOTE_KEY_MISSING']);
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 1` Q2, вторая ветка: пункта цитат нет, цитаты на странице есть.
+  it('quote key expected by the quotes on the page alone: the flag is set without a key quotes item', async () => {
+    const quote = { text: 'Line 2.', chapter: 2, interpretation: 'Why.' };
+    const h = harness(
+      {
+        ...runData([item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED })]),
+        merged: { mainIdea: 'Idea.', keyQuotes: [quote] },
+      },
+      EMPTY_BOOK_ANALYSIS,
+    );
+    h.usage.draftCoverage.mockResolvedValue({
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    });
+    await h.fields.noteSeo(ROW, analysisReadyGate);
+    expect(h.run().items[0].remarks.map((r) => r.code)).toEqual(['QUOTE_KEY_MISSING']);
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 4` (b): пункт «не записан» (`none`, сбой импорта) - не текст хода,
+  // страница берёт сохранённые цитаты и флага нет; отклонённый редактором - свой блок, страница пустая.
+  it('a key quotes item that is not written (none) keeps the stored quotes; a discarded one does not', async () => {
+    const quote = { text: 'Line 2.', chapter: 2, interpretation: 'Dorian Gray quotes at work.' };
+    const stored = { ...EMPTY_BOOK_ANALYSIS, keyQuotes: [quote] };
+    const failed = runData([
+      item('keyQuotes', { outcome: 'none', verdict: 'failed', failedReason: 'IMPORT_INVALID' }),
+      item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED }),
+    ]);
+    expect(pageKeyBlocks(failed, stored).keyQuotes).toEqual([quote]);
+    const discarded = runData([
+      item('keyQuotes', { outcome: 'discarded' }),
+      item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED }),
+    ]);
+    expect(pageKeyBlocks(discarded, stored).keyQuotes).toEqual([]);
+    const missing: SeoCoverage = {
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    };
+    const none = harness({ ...failed, merged: { mainIdea: 'Idea.' } }, stored);
+    none.usage.draftCoverage.mockResolvedValue(missing);
+    await none.fields.noteSeo(ROW, analysisReadyGate);
+    expect(none.run().items[1].remarks).toEqual([]);
+    const gone = harness({ ...discarded, merged: { mainIdea: 'Idea.' } }, stored);
+    gone.usage.draftCoverage.mockResolvedValue(missing);
+    await gone.fields.noteSeo(ROW, analysisReadyGate);
+    expect(gone.run().items[1].remarks.map((r) => r.code)).toEqual(['QUOTE_KEY_MISSING']);
+  });
+
+  // Решение арбитра `F09 | F09-12 круг 3` C2: ждущий итог перегенерации флага не получает, а блок до
+  // него (`regen.previous`) - получает: отмена или сбой вернут его со свежим флагом без новой сверки.
+  it('a waiting regen of the main idea: the flag goes to the block before it; a cancel brings it back flagged', () => {
+    const remark = codeRemark('QUOTE_KEY_MISSING', 'mainIdea', 'lost');
+    const previous = item('mainIdea', { step: 3, outcome: 'written', review: ANSWERED });
+    const waiting = item('mainIdea', {
+      step: 3,
+      outcome: 'waiting',
+      review: ANSWERED,
+      pendingDropped: [],
+      regen: { operationId: 'op9', remark: null, pending: null, previous },
+    });
+    const data = runData([waiting]);
+    const marked = withQuoteKeyRemark(data, remark);
+    expect(marked.items[0].remarks).toEqual([]);
+    expect(marked.items[0].regen?.previous?.remarks).toEqual([remark]);
+    expect(marked.items[0].regen?.previous?.verdict).toBe('flags');
+    expect(withQuoteKeyRemark(marked, remark)).toBe(marked);
+    const cancelled = withoutRegen(marked, 0, null);
+    expect(cancelled.items[0]).toMatchObject({
+      outcome: 'written',
+      verdict: 'flags',
+      remarks: [remark],
+    });
+    // Ключ вернулся - снято и с блока до итога.
+    const cleared = withQuoteKeyRemark(marked, null);
+    expect(cleared.items[0].regen?.previous).toMatchObject({ verdict: 'ok', remarks: [] });
   });
 
   it('a failed coverage in the run transaction does not undo the accepted block', async () => {

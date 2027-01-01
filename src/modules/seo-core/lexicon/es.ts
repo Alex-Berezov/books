@@ -62,7 +62,7 @@ export const SEO_LEXICON_ES: SeoLexicon = {
   ],
   analysisIntent: ['análisis', 'analisis', 'ensayo'],
   quote: ['frases', 'citas'],
-  quoteLike: ['frases', 'citas', 'aforismo*'],
+  quoteLike: ['frases', 'citas', 'aforismo*', 'dichos'],
   question: [
     'por qué',
     'por que',

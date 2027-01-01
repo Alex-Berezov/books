@@ -53,6 +53,7 @@ describe('analysisUpperUsd', () => {
         author: 'Author',
         stored: EMPTY_BOOK_ANALYSIS,
         merged: {},
+        keyPage: { keyQuotes: [], style: [] },
         chapters: [chapters[0]],
         otherKeys: '',
       },

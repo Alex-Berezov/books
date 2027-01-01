@@ -79,6 +79,7 @@ import {
   proposalPrint,
   readAnalysisData,
   regenBase,
+  storedKeyPage,
   THEMES_STEP,
   withItem,
   LIST_VALUE_TARGETS,
@@ -575,6 +576,8 @@ export class AnalysisWriteService {
         alternativeTitles: version.alternativeTitles,
         stored: state.stored,
         merged: {},
+        // Ход ещё не шёл: своих цитат и стиля нет - сохранённые.
+        keyPage: storedKeyPage(state.stored),
         chapters,
         otherKeys: '',
         seo,

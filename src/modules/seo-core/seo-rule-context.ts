@@ -1,11 +1,21 @@
-import type { Prisma } from '@prisma/client';
+import type { Language, Prisma } from '@prisma/client';
 import { readerNameForms } from '../book-world/book-world-data';
 import { SEO_LEXICONS } from './lexicon';
 import type { SeoNameOnlyContext } from './seo-distribute';
-import { normalizeSeoPhrase, seoBookNames } from './seo-normalize';
+import { normalizeSeoPhrase, seoBookNames, type SeoBookNames } from './seo-normalize';
 
 /** Потолок сущностей мира версии в затравке и правиле 2. */
 export const SEO_CORE_MAX_ENTITIES = 500;
+
+/**
+ * Названия и автор версии для правил ядра и покрытия (`seoBookNames`, `seoRuleNames`) - один выбор на
+ * сборку ядра, покрытие (`SeoUsageService`) и сверку цитатного главного хода анализа (`F09-12`).
+ */
+export const SEO_RULE_NAMES_SELECT = {
+  title: true,
+  alternativeTitles: true,
+  author: true,
+} satisfies Prisma.BookVersionSelect;
 
 /**
  * Что читать у версии для правила 2: названия, автор, язык и сущности мира по ключу. Один выбор на
@@ -14,9 +24,7 @@ export const SEO_CORE_MAX_ENTITIES = 500;
  */
 export const SEO_RULE_VERSION_SELECT = {
   language: true,
-  title: true,
-  alternativeTitles: true,
-  author: true,
+  ...SEO_RULE_NAMES_SELECT,
   worldEntities: {
     select: {
       id: true,
@@ -39,9 +47,12 @@ export type SeoRuleVersion = Prisma.BookVersionGetPayload<{
 /** Словарь языка, название, альтернативные названия и автор версии — вход правил раскладки. */
 export const seoRuleNames = (
   version: Pick<SeoRuleVersion, 'language' | 'title' | 'alternativeTitles' | 'author'>,
-): SeoNameOnlyContext => ({
-  lexicon: SEO_LEXICONS[version.language],
-  ...seoBookNames(version),
+): SeoNameOnlyContext => seoRuleContextOf(version.language, seoBookNames(version));
+
+/** Контекст правил из уже разобранных названий (`SeoUsageService.draftCoverageWithNames`) и языка. */
+export const seoRuleContextOf = (language: Language, names: SeoBookNames): SeoNameOnlyContext => ({
+  lexicon: SEO_LEXICONS[language],
+  ...names,
 });
 
 /**

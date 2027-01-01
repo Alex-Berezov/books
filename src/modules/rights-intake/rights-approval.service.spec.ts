@@ -232,7 +232,8 @@ describe('RightsApprovalService', () => {
           isCurrent: true,
           publicationGate: 'BLOCK',
           lawyerApprovedAt: new Date('2026-08-01T00:00:00.000Z'),
-          lawyerOpinionValidUntil: new Date('2027-01-01T00:00:00.000Z'),
+          // Срок от текущего дня: фиксированная дата истекала вместе с календарём (01.01.2027 тест упал).
+          lawyerOpinionValidUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
           lawyerReviewBlocking: false,
         },
       });

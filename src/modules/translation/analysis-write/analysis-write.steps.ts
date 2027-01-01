@@ -57,6 +57,7 @@ import {
   StepFix,
   ThemeLinks,
   THEMES_STEP,
+  type KeyPage,
 } from './analysis-write.data';
 import {
   ANALYSIS_REVIEW_CODES,
@@ -515,6 +516,11 @@ export interface StepContext extends PartContext {
   author: string;
   stored: StoredBookAnalysis;
   merged: StepBlocks;
+  /**
+   * Ключевые цитаты и стиль страницы сверки для ключей шага 3 (`pageKeyBlocks`): «стоит на странице» -
+   * то же, что видит сверка покрытия (решения арбитра `F09 | F09-12 круг 1` Q1, `круг 2` K3).
+   */
+  keyPage: KeyPage;
   chapters: ReadonlyArray<{ number: number; title: string; content: string }>;
   /** Ключи анализа этой книги на другом языке (U7) - строкой для промпта. */
   otherKeys: string;
@@ -1044,12 +1050,7 @@ export function stepInput(
         // 29.12.2026, круг 2 /qa).
         keyQuoteTexts:
           step === MEANING_STEP
-            ? [
-                analysisPage({
-                  keyQuotes: context.merged.keyQuotes ?? context.stored.keyQuotes ?? [],
-                  style: context.merged.style ?? context.stored.style ?? [],
-                }),
-              ]
+            ? [analysisPage({ keyQuotes: context.keyPage.keyQuotes, style: context.keyPage.style })]
             : undefined,
         // Внешний шаг пишет без ключей (решение арбитра `F09 | F09-5`).
         seo: step === EXTERNAL_STEP ? null : (context.seo ?? null),

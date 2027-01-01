@@ -355,6 +355,31 @@ describe('the snapshot of the input of a regeneration (T261)', () => {
     expect(back.items[0].regen).not.toHaveProperty('input');
   });
 
+  // `F09-12`, решение арбитра `F09 | F09-12 круг 2` K1: страница ключей снимка переживает запись;
+  // страница не той формы - нет страницы (живой расчёт), а снимок остаётся.
+  it('the key page of the snapshot survives the round trip; a key page of the wrong shape is dropped', () => {
+    const keyPage = { keyQuotes: [{ text: 'Q', chapter: 1 }], style: [] };
+    const withPage = item({
+      regen: {
+        operationId: 'op2',
+        remark: null,
+        pending: null,
+        input: { ...input, keyPage },
+        previous: null,
+      },
+    });
+    const read = readAnalysisData(
+      JSON.parse(JSON.stringify(analysisDataJson(withItems([withPage])))),
+    );
+    expect(read.items[0].regen?.input?.keyPage).toEqual(keyPage);
+    for (const bad of [null, 'x', { keyQuotes: [] }, { keyQuotes: 'x', style: [] }]) {
+      const raw = JSON.parse(JSON.stringify(analysisDataJson(withItems([withPage]))));
+      raw.items[0].regen.input.keyPage = bad;
+      const back = readAnalysisData(raw).items[0].regen?.input;
+      expect(back).toEqual(input);
+    }
+  });
+
   it('a snapshot of the wrong shape is no snapshot', () => {
     for (const bad of [null, 'x', { base: 1 }, { stored: 'x', base: 1 }]) {
       const raw = JSON.parse(JSON.stringify(analysisDataJson(withItems([item()]))));

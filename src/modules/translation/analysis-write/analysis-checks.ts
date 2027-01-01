@@ -12,6 +12,9 @@ import {
 } from '../../book-analysis/dto/book-analysis-blocks.dto';
 import type { UpdateBookAnalysisDto } from '../../book-analysis/dto/update-book-analysis.dto';
 import { NameEntry } from '../check/mechanical-check';
+import type { SeoCoverage } from '../../seo-core/seo-coverage';
+import { isQuoteSeoPhrase, SeoNameOnlyContext } from '../../seo-core/seo-distribute';
+import { normalizeSeoPhrase } from '../../seo-core/seo-normalize';
 import { analysisImportErrors, quoteCheck } from './analysis-import';
 import {
   ChapterIndex,
@@ -585,6 +588,29 @@ export function coreRemark(stored: StoredBookAnalysis): DraftRemark | null {
     'CORE_MISSING',
     'core',
     `The core is not complete: ${core.missing.map((m) => `${m.part} ${m.have} of ${m.need}`).join(', ')}.`,
+  );
+}
+
+/**
+ * `QUOTE_KEY_MISSING` у «Главной мысли» (`F09-12`, решение арбитра `F09 | F09-12` В2): цитатный главный
+ * (`isQuoteSeoPhrase`), которого сводка покрытия страницы черновика (`noteDraftCoverage`) не нашла, -
+ * после записи шага, «Accept» или «Discard» (в том числе отклонённых «Key quotes», `LEGACY-522`).
+ * Флаг без переделки и без вызова модели: «найден» - та же сводка, что `primary_missing`, вторую
+ * проверку покрытия не заводит; в REMARKS переделки не идёт (решение 29.12.2026 о вставках).
+ */
+export function quoteKeyRemark(
+  coverage: SeoCoverage | null,
+  names: SeoNameOnlyContext,
+): DraftRemark | null {
+  const lost = (coverage?.keywords ?? [])
+    .filter((k) => k.primary && !k.found && isQuoteSeoPhrase(normalizeSeoPhrase(k.phrase), names))
+    .map((k) => `"${k.phrase}"`);
+  if (lost.length === 0) return null;
+  return codeRemark(
+    'QUOTE_KEY_MISSING',
+    'mainIdea',
+    `The main key about quotes is not on the page: ${lost.join(', ')}. Regenerate the main idea ` +
+      'to place it, or accept key quotes that carry it.',
   );
 }
 

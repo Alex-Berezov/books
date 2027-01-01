@@ -25,6 +25,7 @@ import {
 import { StepRecord, withoutInvalid, withStep } from './analysis-write.handler';
 import type { SeoCoverage } from '../../seo-core/seo-coverage';
 import { analysisPage } from '../../seo-core/seo-pages';
+import { seoBookNames } from '../../seo-core/seo-normalize';
 import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { quotePrint } from './analysis-write.steps';
 
@@ -87,6 +88,13 @@ interface Db {
  * анализа (`allow` под замком → запись поверх → `done` с перечитанным). `onSave` - вмешательство
  * между чтением без замка и замком (редактор, отмена, отказ ссылок).
  */
+/** Названия версии стенда - сверке цитатного главного (`F09-12`). */
+const DORIAN_NAMES = seoBookNames({
+  title: 'The Picture of Dorian Gray',
+  alternativeTitles: null,
+  author: 'Oscar Wilde',
+});
+
 function harness(
   data: AnalysisWriteData,
   stored: StoredBookAnalysis = EMPTY_BOOK_ANALYSIS,
@@ -156,8 +164,21 @@ function harness(
   const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   // Шпион на прототипе один на файл: счёт - с этого стенда, а не с прошлых тестов.
   warn.mockClear();
+  // Сводка и названия версии, по которым она считалась (`draftCoverageWithNames`, `F09-12`): названия
+  // есть, когда есть сводка - как у сервиса (нет ключей - ни того, ни другого).
+  const draftCoverage = jest.fn<
+    Promise<SeoCoverage | null>,
+    Parameters<SeoUsageService['draftCoverage']>
+  >(() => Promise.resolve(null));
+  const draftCoverageWithNames = jest
+    .spyOn(seo, 'draftCoverageWithNames')
+    .mockImplementation(async (...args) => {
+      const coverage = await draftCoverage(...args);
+      return { coverage, names: coverage ? DORIAN_NAMES : null };
+    });
   const usage = {
-    draftCoverage: jest.spyOn(seo, 'draftCoverage').mockResolvedValue(null),
+    draftCoverage,
+    draftCoverageWithNames,
     refresh: jest.spyOn(seo, 'refresh').mockResolvedValue(undefined),
     refreshQuietly: jest.spyOn(seo, 'refreshQuietly'),
     quietly: jest.spyOn(seo, 'quietly'),
@@ -668,6 +689,40 @@ describe('SEO after a step is written (F09-5)', () => {
     expect(h.usage.refresh).toHaveBeenCalledTimes(1);
     expect(h.usage.refreshQuietly).toHaveBeenCalledTimes(1);
     expect(h.usage.refreshQuietly).toHaveBeenCalledWith('v1', 'analysis');
+  });
+
+  // `F09-12`, решение арбитра `F09 | F09-12` В2: запись шага 3 без цитатного главного на странице при
+  // цитатах хода - замечание кода у «Главной мысли»; названия - выбором правил ядра по своей версии.
+  it('a written step 3 without the quote main key flags the main idea (QUOTE_KEY_MISSING by the code)', async () => {
+    const quotes = [{ text: 'Line 2.', chapter: 2, interpretation: 'The return.' }];
+    const h = harness(
+      withStep(
+        withStep(startData(EMPTY_BOOK_ANALYSIS), record(2, { keyQuotes: quotes })),
+        record(3, { mainIdea: 'Beauty corrupts.' }),
+      ),
+    );
+    h.usage.draftCoverage.mockResolvedValue({
+      primaryUsed: 0,
+      primaryTotal: 1,
+      keywords: [{ id: 'k1', phrase: 'dorian gray quotes', primary: true, found: false, exact: 0 }],
+      warnings: [{ kind: 'primary_missing', phrase: 'dorian gray quotes' }],
+    });
+    await expect(h.settle(3)).resolves.toBe('settled');
+    const mainIdea = h.run().items.find((i) => i.target === 'mainIdea');
+    expect(mainIdea).toMatchObject({ outcome: 'written', verdict: 'flags' });
+    expect(mainIdea?.remarks.map((r) => [r.code, r.by])).toEqual([['QUOTE_KEY_MISSING', 'code']]);
+    // Названия - из того же чтения, что сводка (решение арбитра `F09 | F09-12 круг 2` K5): один зов,
+    // своей версией и в транзакции хода; второго чтения версии нет.
+    expect(h.usage.draftCoverageWithNames).toHaveBeenCalledTimes(1);
+    expect(h.usage.draftCoverageWithNames).toHaveBeenCalledWith(
+      'v1',
+      'en',
+      'analysis',
+      [expect.any(String)],
+      { db: h.tx },
+    );
+    const reads = h.tx.bookVersion.findUnique.mock.calls as unknown as [{ select: object }][];
+    expect(reads.filter(([a]) => 'title' in a.select)).toEqual([]);
   });
 
   it('without keywords: no coverage field in the run data, the step write is the only write', async () => {

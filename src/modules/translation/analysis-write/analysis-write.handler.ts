@@ -20,7 +20,7 @@ import { ContentDraftService } from '../content-draft/content-draft.service';
 import { htmlToParagraphs, withChapterText } from '../content-draft/content-draft.text';
 import { awaitDraftContext } from '../content-draft/draft-context-wait';
 import { DossierDemandService } from '../dossier/dossier-demand.service';
-import { QualityLoopResult, runQualityLoop } from '../draft-quality/quality-loop';
+import { QualityLoopResult, reviewedVerdict, runQualityLoop } from '../draft-quality/quality-loop';
 import {
   clearRegenMarkOf,
   draftRowOf,
@@ -89,6 +89,7 @@ import {
   analysisRunGate,
   AnalysisGate,
   AnalysisWriteFields,
+  pageKeyBlocks,
 } from './analysis-write.fields';
 import { STEP_STAGES, StepRegen } from './analysis-write.prompts';
 import {
@@ -472,6 +473,7 @@ export class AnalysisWriteHandler {
       const input: RegenInput = {
         stored,
         base: regenBase(item, stored),
+        keyPage: pageKeyBlocks(current, stored),
       };
       return withItem(current, index, { regen: { ...item.regen, input } });
     });
@@ -626,14 +628,17 @@ export class AnalysisWriteHandler {
       }),
       keywordsForTarget(this.prisma, row.bookVersionId, 'analysis'),
     ]);
+    const stored = input ? input.stored : storedWith(state.stored, cast);
     return {
       language: row.language,
       dossier,
       glossary: glossary?.data ?? null,
       bookTitle: version?.title ?? '',
       author: version?.author ?? '',
-      stored: input ? input.stored : storedWith(state.stored, cast),
+      stored,
       merged: data.merged,
+      // Страница ключей перегенерации - из снимка (`T261`, решение арбитра `F09 | F09-12 круг 2` K1).
+      keyPage: input?.keyPage ?? pageKeyBlocks(data, stored),
       chapters: withChapterText(chapters),
       otherKeys,
       seo,
@@ -789,7 +794,8 @@ export function withStep(data: AnalysisWriteData, record: StepRecord): AnalysisW
   const n = record.step.step;
   const items = [...data.items];
   const blocks = record.draft?.blocks ?? {};
-  const answered = record.review?.kind === 'answered';
+  // Пункт связей без замечаний: вердикт - по ответу проверяющей.
+  const linksVerdict = reviewedVerdict([], record.review);
   for (const target of STEP_TARGETS[n]) {
     const value = blocksValue(blocks, target);
     const remarks = remarksOfTarget(record.step.remarks, target);
@@ -802,20 +808,20 @@ export function withStep(data: AnalysisWriteData, record: StepRecord): AnalysisW
       items.push(item(target, n, 'failed', remarks, record, 'none', null, 'IMPORT_INVALID'));
       continue;
     }
-    const verdict = remarks.length === 0 && answered ? 'ok' : 'flags';
+    const verdict = reviewedVerdict(remarks, record.review);
     items.push(item(target, n, verdict, remarks, record, 'waiting', value, null));
   }
   const links = record.draft?.themeLinks ?? null;
   if (n === 3 && links) {
     if (Object.keys(links.characters).length > 0) {
       items.push({
-        ...item('characters', 3, answered ? 'ok' : 'flags', [], record, 'waiting', null, null),
+        ...item('characters', 3, linksVerdict, [], record, 'waiting', null, null),
         links: true,
       });
     }
     if (Object.keys(links.keyQuotes).length > 0) {
       items.push({
-        ...item('keyQuotes', 3, answered ? 'ok' : 'flags', [], record, 'waiting', null, null),
+        ...item('keyQuotes', 3, linksVerdict, [], record, 'waiting', null, null),
         links: true,
       });
     }
@@ -862,10 +868,9 @@ function regenResult(record: StepRecord, target: AnalysisItem, value: unknown): 
     ...remarksOfTarget(record.step.remarks, target.target),
     ...(target.target === 'themes' ? record.step.remarks.filter(isThemeKeyRemark) : []),
   ];
-  const answered = record.review?.kind === 'answered';
   return {
     value,
-    verdict: remarks.length === 0 && answered ? 'ok' : 'flags',
+    verdict: reviewedVerdict(remarks, record.review),
     remarks,
     review: record.review,
     droppedQuotes: stepDroppedQuotes(target.step, record.draft?.droppedQuotes ?? []),

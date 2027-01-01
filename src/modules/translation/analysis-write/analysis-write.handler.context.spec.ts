@@ -227,4 +227,44 @@ describe('AnalysisWriteHandler.contextOf - the snapshot of a regeneration (T261)
     const without = await handler().contextOf(row, {}, data);
     expect(without.stored).toBe(live);
   });
+
+  // `F09-12`, решения арбитра `F09 | F09-12 круг 1` Q1 и `круг 2` K1: страница ключей шага - из снимка
+  // перегенерации; без снимка (ход или снимок до `F09-12`) - страница сверки живого хода, а не `merged`.
+  it('the key page of the step: the snapshot one; without it - the page of the live run', async () => {
+    const quote = { text: 'Q.', chapter: 1, interpretation: 'Why.' };
+    const keyPage = { keyQuotes: [quote], style: [] };
+    const data = {
+      ...emptyAnalysisData({}, {}),
+      merged: { keyQuotes: [quote] },
+      items: [
+        {
+          target: 'keyQuotes' as const,
+          step: 2 as const,
+          verdict: 'ok' as const,
+          remarks: [],
+          review: null,
+          outcome: 'discarded' as const,
+          hash: null,
+          value: [quote],
+          failedReason: null,
+          links: false,
+          regen: null,
+          regenFailedReason: null,
+        },
+      ],
+    };
+    const snap = await handler().contextOf(row, {}, data, undefined, {
+      stored: live as never,
+      base: null,
+      keyPage,
+    });
+    expect(snap.keyPage).toBe(keyPage);
+    const old = await handler().contextOf(row, {}, data, undefined, {
+      stored: live as never,
+      base: null,
+    });
+    expect(old.keyPage).toEqual({ keyQuotes: [], style: [] });
+    const run = await handler().contextOf(row, {}, data);
+    expect(run.keyPage).toEqual({ keyQuotes: [], style: [] });
+  });
 });

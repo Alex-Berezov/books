@@ -17,6 +17,7 @@ import { analysisPage, entityPage, pageText, summaryPages, SUMMARY_FOUND_PAGES }
 import { lockExistingSeoCore, SEO_CORE_TX } from './seo-core.lock';
 import { SeoUsageQueue, type SeoUsageAsk } from './seo-usage.queue';
 import { normalizeSeoPhrase, seoBookNames, type SeoBookNames } from './seo-normalize';
+import { SEO_RULE_NAMES_SELECT } from './seo-rule-context';
 import { readerNameForms } from '../book-world/book-world-data';
 import { SUMMARY_SECTION_LIMITS } from '../book-summary/dto/create-book-summary-section.dto';
 import { BOOK_WORLD_LIMITS } from '../book-world/dto/book-world-blocks.dto';
@@ -105,7 +106,7 @@ async function bookNames(
 ): Promise<SeoBookNames | null> {
   const version = await db.bookVersion.findUnique({
     where: { id: versionId },
-    select: { title: true, alternativeTitles: true, author: true },
+    select: SEO_RULE_NAMES_SELECT,
   });
   return version ? seoBookNames(version) : null;
 }
@@ -157,11 +158,29 @@ export class SeoUsageService implements OnModuleDestroy {
     pages: readonly string[],
     opts: { entityKey?: string; foundPages?: number; db?: CoverageReader } = {},
   ): Promise<SeoCoverage | null> {
+    return (await this.draftCoverageWithNames(versionId, language, target, pages, opts)).coverage;
+  }
+
+  /**
+   * То же и названия версии, по которым считалось «найден» (`bookNames`): сверка цитатного главного
+   * хода анализа (`F09-12`) разбирает ключи по тем же названиям, без второго чтения версии (решение
+   * арбитра `F09 | F09-12 круг 2`, K5). Ключей нет - ни сводки, ни названий.
+   */
+  async draftCoverageWithNames(
+    versionId: string,
+    language: Language,
+    target: SeoUsageTarget,
+    pages: readonly string[],
+    opts: { entityKey?: string; foundPages?: number; db?: CoverageReader } = {},
+  ): Promise<{ coverage: SeoCoverage | null; names: SeoBookNames | null }> {
     const db = opts.db ?? this.prisma;
     const rows = await rankedKeywords(db, versionId, target, opts.entityKey);
-    if (rows.length === 0) return null;
+    if (rows.length === 0) return { coverage: null, names: null };
     const book = await bookNames(db, versionId);
-    return seoCoverage(pages, language, coverageInput(rows), opts.foundPages, new Set(), book);
+    return {
+      coverage: seoCoverage(pages, language, coverageInput(rows), opts.foundPages, new Set(), book),
+      names: book,
+    };
   }
 
   /**

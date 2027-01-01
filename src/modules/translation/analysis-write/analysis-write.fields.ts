@@ -17,6 +17,7 @@ import { compactBlock } from '../../../shared/prisma/compact-block.util';
 import { llmTaskConflict } from '../../llm-worker/llm-worker.errors';
 import { analysisPage } from '../../seo-core/seo-pages';
 import { withSeoCoverage } from '../../seo-core/seo-coverage';
+import { seoRuleContextOf } from '../../seo-core/seo-rule-context';
 import { SeoUsageService } from '../../seo-core/seo-usage.service';
 import { analysisImportErrors } from './analysis-import';
 import {
@@ -24,8 +25,9 @@ import {
   acceptReader,
   saveNotingAutoText,
 } from '../content-draft/auto-text-landing';
-import { codeRemark } from '../draft-quality/text-checks';
-import { blockOfPath, coreRemark, withoutOrphanSpeakers } from './analysis-checks';
+import { reviewedVerdict } from '../draft-quality/quality-loop';
+import { codeRemark, DraftRemark } from '../draft-quality/text-checks';
+import { blockOfPath, coreRemark, quoteKeyRemark, withoutOrphanSpeakers } from './analysis-checks';
 import {
   ANALYSIS_BLOCK_CHANGED,
   ANALYSIS_ITEM_NOT_PROPOSED,
@@ -39,7 +41,10 @@ import {
   ANALYSIS_TARGETS,
   analysisDataJson,
   AnalysisItem,
+  AnalysisVerdict,
   AnalysisSource,
+  KeyPage,
+  storedKeyPage,
   AnalysisStepNumber,
   AnalysisTarget,
   AnalysisWriteData,
@@ -1509,7 +1514,8 @@ export class AnalysisWriteFields {
    * снимается (`withSeoCoverage`). Ключи ядра читаются тем же `tx` (B09): второе соединение пула
    * внутри замка не берётся. Сбой запроса в `tx` обрывает транзакцию целиком, поэтому обёртка
    * сбоя (`SeoUsageService.quietly`) стоит вокруг всей транзакции: текст шага или «Accept» уже
-   * записан своей транзакцией и отменяться не должен.
+   * записан своей транзакцией и отменяться не должен. Той же сводкой - `QUOTE_KEY_MISSING` у «Главной
+   * мысли» (`quoteKeyRemark`, решение арбитра `F09 | F09-12` В2).
    */
   private async noteDraftCoverage(
     row: Pick<ContentDraft, 'id' | 'bookVersionId' | 'language'>,
@@ -1517,14 +1523,21 @@ export class AnalysisWriteFields {
   ): Promise<void> {
     await this.seoUsage.quietly(`analysis run ${row.id}`, () =>
       this.mutate(row, gate, async (data, tx) => {
-        const coverage = await this.seoUsage.draftCoverage(
+        const { coverage, names } = await this.seoUsage.draftCoverageWithNames(
           row.bookVersionId,
           row.language,
           'analysis',
           [analysisPage(draftBlocks(data))],
           { db: tx },
         );
-        return withSeoCoverage(data, coverage);
+        const remark =
+          names && isQuoteKeyExpected(data)
+            ? quoteKeyRemark(coverage, seoRuleContextOf(row.language, names))
+            : null;
+        // `null` - писать нечего (`withSeoCoverage`); замечание, которое надо поставить или снять, - пишется.
+        const covered = withSeoCoverage(data, coverage);
+        const marked = withQuoteKeyRemark(covered ?? data, remark);
+        return marked === (covered ?? data) ? covered : marked;
       }),
     );
   }
@@ -1799,6 +1812,100 @@ export function applyPlan(
 }
 
 /**
+ * У хода свой блок: пункт текста блока (`hasOwnItem`: отклонённый тоже, но не пункт связей тем и не
+ * «не записан» - `none`) или блок в `merged`. Тогда «стоит на странице» - только страница сверки,
+ * сохранённое не подставляется (решения арбитра `F09 | F09-12 круг 1` Q1, `круг 2` K2, `круг 4` b).
+ */
+const hasRunBlock = (data: AnalysisWriteData, target: 'keyQuotes' | 'style'): boolean =>
+  hasOwnItem(data, target) || data.merged[target] !== undefined;
+
+/**
+ * У хода есть пункт текста блока: пункт связей тем (`links`) текстом блока не считается (K2), пункт
+ * «не записан» (`none`: сбой импорта или проверки, пустой ответ) - тоже, у хода нет своего текста
+ * (решение арбитра `F09 | F09-12 круг 4`, b). Отклонённый редактором (`discarded`) - свой блок (Q1).
+ */
+const hasOwnItem = (data: AnalysisWriteData, target: AnalysisTarget): boolean =>
+  data.items.some((item) => item.target === target && !item.links && item.outcome !== 'none');
+
+/**
+ * Ключевые цитаты и стиль, которые шаг 3 и regen «Главной мысли» считают стоящими на странице
+ * (`keyQuoteTexts`): блоки страницы сверки (`draftBlocks`, без отклонённых), а у хода без своего
+ * блока - сохранённые (решения арбитра `F09 | F09-12 круг 1` Q1, `круг 2` K3). Связи тем
+ * (`quotesOf`) берут объединение, не это.
+ */
+export function pageKeyBlocks(
+  data: AnalysisWriteData,
+  stored: Pick<StoredBookAnalysis, 'keyQuotes' | 'style'>,
+): KeyPage {
+  const page = draftBlocks(data);
+  const saved = storedKeyPage(stored);
+  return {
+    keyQuotes: hasRunBlock(data, 'keyQuotes') ? (page.keyQuotes ?? []) : saved.keyQuotes,
+    style: hasRunBlock(data, 'style') ? (page.style ?? []) : saved.style,
+  };
+}
+
+/**
+ * Цитатный главный ожидался в цитатах хода: у хода есть пункт `keyQuotes` (не связей тем) или цитаты
+ * на странице черновика. Иначе (книга без цитат, ход без шага цитат) - только `primary_missing`, без
+ * `QUOTE_KEY_MISSING` (решения арбитра `F09 | F09-12 круг 1` Q2, `круг 2` K2).
+ */
+function isQuoteKeyExpected(data: AnalysisWriteData): boolean {
+  return hasOwnItem(data, 'keyQuotes') || (draftBlocks(data).keyQuotes?.length ?? 0) > 0;
+}
+
+/**
+ * Текст пункта стоит на странице черновика: не отброшен редактором и не «не записан» - одно правило
+ * на страницу сводки (`draftBlocks`) и замечание цитатного главного (`withQuoteKeyRemark`).
+ */
+const isItemOnPage = (item: Pick<AnalysisItem, 'outcome'>): boolean =>
+  item.outcome !== 'discarded' && item.outcome !== 'none';
+
+/** Вердикт пункта после смены замечаний кода: `failed` не трогается, иначе `reviewedVerdict`. */
+function verdictAfter(item: AnalysisItem, remarks: readonly DraftRemark[]): AnalysisVerdict {
+  return item.verdict === 'failed' ? 'failed' : reviewedVerdict(remarks, item.review);
+}
+
+/** Пункт с замечанием кода или без него; менять нечего - тот же пункт. */
+function markedItem(item: AnalysisItem, remark: DraftRemark | null): AnalysisItem {
+  const rest = item.remarks.filter((r) => r.code !== 'QUOTE_KEY_MISSING');
+  const taken = isItemOnPage(item) && item.pendingDropped == null;
+  const remarks = [...rest, ...(remark && taken ? [remark] : [])];
+  if (stableJson(remarks) === stableJson(item.remarks)) return item;
+  return { ...item, remarks, verdict: verdictAfter(item, remarks) };
+}
+
+/**
+ * `QUOTE_KEY_MISSING` кода у пунктов «Главной мысли» (`quoteKeyRemark`): прежнее снимается, новое
+ * ставится пункту, чей текст на странице (`isItemOnPage`) и уже в `merged`: ждущий итог перегенерации
+ * (`pendingDropped`) в сводке не учтён, и флаг на нём пометил бы исправление «ключ пропал». У такого
+ * пункта замечание сверяется на блоке до итога (`regen.previous`, он на странице): отмена или сбой
+ * вернут его со свежим флагом без новой сверки (решение арбитра `F09 | F09-12 круг 3` C2). Вердикт -
+ * `verdictAfter` (`ok` только при ответе проверяющей, решение `F06 | F06-1` В5). Идемпотентно: нечего
+ * менять - те же данные (тот же объект; на этом стоит `noteDraftCoverage`, он не пишет без перемен).
+ */
+export function withQuoteKeyRemark(
+  data: AnalysisWriteData,
+  remark: DraftRemark | null,
+): AnalysisWriteData {
+  let changed = false;
+  const items = data.items.map((item) => {
+    if (item.target !== 'mainIdea') return item;
+    const previous = item.regen?.previous;
+    const before = previous ? markedItem(previous, remark) : null;
+    const withPrevious =
+      item.regen && previous && before !== previous
+        ? { ...item, regen: { ...item.regen, previous: before } }
+        : item;
+    const next = markedItem(withPrevious, remark);
+    if (next === item) return item;
+    changed = true;
+    return next;
+  });
+  return changed ? { ...data, items } : data;
+}
+
+/**
  * Блоки страницы черновика анализа для сводки покрытия (`F09-5`): итоги шагов (`merged`) без единиц
  * записи, все пункты которых отброшены редактором (`discarded`) или не записаны (`none`) - их текста
  * на странице нет (решение `F09 | F09-5 круг 4` F, как `draftTexts` пересказа и `draftPage` мира).
@@ -1807,8 +1914,10 @@ export function applyPlan(
 export function draftBlocks(data: AnalysisWriteData): StepBlocks {
   const gone = new Map<AnalysisTarget, boolean>();
   for (const item of data.items) {
-    if (!('target' in item)) continue;
-    const dead = item.outcome === 'discarded' || item.outcome === 'none';
+    // Пункт связей тем своего текста не пишет, он перевязывает сохранённое: единицу записи на странице
+    // решают пункты текста (решение арбитра `F09 | F09-12 круг 3` C1).
+    if (!('target' in item) || item.links) continue;
+    const dead = !isItemOnPage(item);
     gone.set(item.target, (gone.get(item.target) ?? true) && dead);
   }
   let blocks = data.merged;

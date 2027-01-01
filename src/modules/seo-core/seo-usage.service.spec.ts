@@ -7,6 +7,7 @@ import { SUMMARY_SECTION_LIMITS } from '../book-summary/dto/create-book-summary-
 import { SEO_CORE_MAX_KEYWORDS } from './seo-core.limits';
 import { SEO_CORE_TX } from './seo-core.lock';
 import { SEO_USAGE_WAIT_MS, seoKeywordUsageOf, SeoUsageService } from './seo-usage.service';
+import { seoBookNames } from './seo-normalize';
 
 /**
  * Отметка покрытия строк ядра (F09-5): замок ядра первым шагом (L-019), текст раздела — принятый,
@@ -979,6 +980,33 @@ describe('SeoUsageService (F09-5)', () => {
   });
 
   describe('draftCoverage', () => {
+    // `F09-12`, решение арбитра `F09 | F09-12 круг 2` K5: названия, по которым считалось «найден», -
+    // из того же одного чтения версии; ключей нет - ни сводки, ни чтения версии.
+    it('draftCoverageWithNames: the coverage and the names of one read of the version', async () => {
+      const empty = setup({ keywords: { summary: [] } });
+      expect(await empty.service.draftCoverageWithNames('v1', 'en', 'summary', ['text'])).toEqual({
+        coverage: null,
+        names: null,
+      });
+      expect(empty.prisma.bookVersion.findUnique).not.toHaveBeenCalled();
+      const { service, prisma } = setup({ book: { title: 'Oblomov', author: 'Ivan Goncharov' } });
+      const both = await service.draftCoverageWithNames('v1', 'en', 'summary', [
+        'Oblomov on the sofa.',
+      ]);
+      // Один вызов - одно чтение версии, своей, тремя полями названий.
+      expect(prisma.bookVersion.findUnique).toHaveBeenCalledTimes(1);
+      expect(prisma.bookVersion.findUnique).toHaveBeenCalledWith({
+        where: { id: 'v1' },
+        select: { title: true, alternativeTitles: true, author: true },
+      });
+      expect(both.names).toEqual(
+        seoBookNames({ title: 'Oblomov', alternativeTitles: null, author: 'Ivan Goncharov' }),
+      );
+      expect(both.coverage).toEqual(
+        await service.draftCoverage('v1', 'en', 'summary', ['Oblomov on the sofa.']),
+      );
+    });
+
     it('without keywords is null, with keywords - the coverage', async () => {
       const empty = setup({ keywords: { summary: [] } });
       expect(await empty.service.draftCoverage('v1', 'en', 'summary', ['text'])).toBeNull();

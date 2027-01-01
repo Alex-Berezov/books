@@ -1306,6 +1306,38 @@ describe('F09-4: the GSC hint and the measured rule', () => {
     expect(isQuoteSeoPhrase(normalizeSeoPhrase(`${b.title} analysis`), c)).toBe(false);
   });
 
+  // Решение арбитра `F09 | F09-12` В3: «высказывания» на пяти языках; точные формы там, где префикс
+  // ловит глагол или другое значение («what is gatsby saying», «ha dicho», «ditado» - диктант).
+  it.each<[Language, Book, string, readonly string[]]>([
+    [
+      'en',
+      GATSBY,
+      'the great gatsby sayings',
+      ['what is gatsby saying', 'the great gatsby saying'],
+    ],
+    ['ru', OBLOMOV, 'обломов высказывания', ['обломов высказывает']],
+    ['es', SOLEDAD, 'cien años de soledad dichos', ['que ha dicho cien años de soledad']],
+    ['fr', ETRANGER, "l'étranger maximes", ["l'étranger maxi", "l'étranger maxime"]],
+    ['pt', CASMURRO, 'dom casmurro ditados', ['dom casmurro ditado']],
+  ])('%s: isQuoteSeoPhrase sees sayings, not the verb', (language, b, yes, nos) => {
+    const c = ctx(language, b);
+    expect(isQuoteSeoPhrase(normalizeSeoPhrase(yes), c)).toBe(true);
+    for (const no of nos) expect(isQuoteSeoPhrase(normalizeSeoPhrase(no), c)).toBe(false);
+  });
+
+  // Раскладка `quoteLike` не читает: новые маркеры намерение не меняют (тело `LEGACY-522`, круг 5).
+  it.each<[Language, Book, string, string]>([
+    ['ru', OBLOMOV, 'обломов высказывания', 'обломов поговорки'],
+    ['es', SOLEDAD, 'cien años de soledad dichos', 'cien años de soledad refranes'],
+    ['fr', ETRANGER, "l'étranger maximes", "l'étranger proverbes"],
+    ['pt', CASMURRO, 'dom casmurro ditados', 'dom casmurro provérbios'],
+    ['en', GATSBY, 'the great gatsby sayings', 'the great gatsby proverbs'],
+  ])('%s: new quoteLike markers do not change the placement', (language, b, marked, plain) => {
+    const c = ctx(language, b);
+    expect(seoRuleOf(marked, null, c)).toBe(seoRuleOf(plain, null, c));
+    expect(placeSeoPhrase(marked, null, c)).toEqual(placeSeoPhrase(plain, null, c));
+  });
+
   it('quoteLike does not change the placement: aphorisms without a quote marker stay as before', () => {
     const ru = ctx('ru', OBLOMOV);
     expect(seoRuleOf('обломов афоризмы', null, ru)).toBe(seoRuleOf('обломов поговорки', null, ru));

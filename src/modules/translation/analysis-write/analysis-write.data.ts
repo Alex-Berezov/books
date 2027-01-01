@@ -318,6 +318,23 @@ export interface AnalysisRegen {
 }
 
 /**
+ * Ключевые цитаты и стиль, которые шаг 3 и regen «Главной мысли» считают стоящими на странице
+ * (`keyQuoteTexts`, `pageKeyBlocks`; решения арбитра `F09 | F09-12 круг 1` Q1, `круг 2` K3).
+ */
+export interface KeyPage {
+  keyQuotes: NonNullable<StepBlocks['keyQuotes']>;
+  style: NonNullable<StepBlocks['style']>;
+}
+
+/** Страница ключей хода без своих цитат и стиля: сохранённые (оценка до хода, `pageKeyBlocks`). */
+export const storedKeyPage = (
+  stored: Pick<StoredBookAnalysis, 'keyQuotes' | 'style'>,
+): KeyPage => ({
+  keyQuotes: stored.keyQuotes ?? [],
+  style: stored.style ?? [],
+});
+
+/**
  * Вход шага перегенерации на начало операции (`T261`): сохранённый анализ, основа блока для
  * промпта (`regenBase`). Автор и проверка
  * ищутся в батче по телу запроса, а правка анализа редактором, пока шаг ждёт очереди, меняет тело и
@@ -328,6 +345,12 @@ export interface AnalysisRegen {
 export interface RegenInput {
   stored: StoredBookAnalysis;
   base: unknown;
+  /**
+   * Страница ключей на начало операции (`F09-12`, решение арбитра `F09 | F09-12 круг 2` K1): «Discard»
+   * цитат или стиля, пока шаг ждёт батч, не меняет тело запроса. Нет поля (снимок до `F09-12`) - живой
+   * расчёт.
+   */
+  keyPage?: KeyPage;
 }
 
 /**
@@ -737,7 +760,17 @@ function regenOf(v: unknown): AnalysisRegen | null {
 
 function regenInputOf(v: unknown): RegenInput | null {
   if (!isRecord(v) || !isRecord(v.stored) || !('base' in v)) return null;
-  return { stored: readStoredAnalysis(v.stored), base: v.base };
+  const keyPage = keyPageOf(v.keyPage);
+  return { stored: readStoredAnalysis(v.stored), base: v.base, ...(keyPage ? { keyPage } : {}) };
+}
+
+/**
+ * Страница ключей снимка; не той формы - нет (живой расчёт). Пишет её только код (`snapshotRegen`),
+ * читается как блоки сохранённого анализа (`readStoredAnalysis`).
+ */
+function keyPageOf(v: unknown): KeyPage | null {
+  if (!isRecord(v) || !Array.isArray(v.keyQuotes) || !Array.isArray(v.style)) return null;
+  return storedKeyPage(readStoredAnalysis({ keyQuotes: v.keyQuotes, style: v.style }));
 }
 
 /** Блоки шага из одной единицы записи: блок или подполе `facts`; нет значения - пусто. */
