@@ -15,7 +15,8 @@ import type { EnqueueTaskInput, LlmTaskService } from '../../llm-worker/llm-task
  * арбитра `F09 | F09-3` Q2) - таблицы ручек предложения, «Accept», «Regenerate» и владельцев
  * перегенераций строятся по нему.
  */
-export type ProposalRunKind = 'summary_write' | 'analysis_write' | 'world_write';
+/** `text_revise` - ход «Revise» `F10-1`: предложение на цель, «Accept» по одному. */
+export type ProposalRunKind = 'summary_write' | 'analysis_write' | 'world_write' | 'text_revise';
 
 /**
  * Вид строки хода: ходы с предложениями, ход «Build SEO core» `F09-3` (пишет ядро сам), ход
@@ -33,6 +34,7 @@ export const RUN_KINDS: Readonly<Record<RunKind, true>> = {
   summary_write: true,
   analysis_write: true,
   world_write: true,
+  text_revise: true,
   seo_core_write: true,
   seo_meta_write: true,
   faq_write: true,
@@ -43,6 +45,7 @@ const PROPOSAL_RUN_KINDS: Readonly<Record<ProposalRunKind, true>> = {
   summary_write: true,
   analysis_write: true,
   world_write: true,
+  text_revise: true,
 };
 
 export const isRunKind = (kind: string): kind is RunKind => Object.hasOwn(RUN_KINDS, kind);

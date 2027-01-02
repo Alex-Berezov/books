@@ -8,6 +8,7 @@ import {
   SEO_KEYWORDS_LABEL,
   secondaryOnly,
   seoKeywordRule,
+  untakenKeywords,
   withSeoRule,
 } from './prompt-keywords';
 
@@ -312,6 +313,51 @@ describe('prompt-keywords (F09-5)', () => {
       expect(out).not.toContain('title or the first paragraph');
       expect(out).toContain('Use a SECONDARY keyword only where it fits the meaning');
       expect(out).toContain('the SEO_KEYWORDS block lists queries readers search for this page. ');
+    });
+  });
+
+  // F10-1 (задание п.5): ход «Revise» берёт только невзятые ключи раздела по отметке `usage`;
+  // главные - невзятые среди первых пяти по частоте, строка без отметки - `unmarked`.
+  describe('untakenKeywords (F10-1)', () => {
+    const marked = (id: string, volume: number, found: boolean | null) => ({
+      ...row(id, volume),
+      usage: found === null ? null : { found },
+    });
+    const usageOf = (u: Prisma.JsonValue | null) =>
+      u && typeof u === 'object' && !Array.isArray(u) && typeof u.found === 'boolean'
+        ? { found: u.found }
+        : null;
+
+    it('primary - untaken of the first five, secondary - untaken of the rest', async () => {
+      const rows = [
+        marked('a', 90, true),
+        marked('b', 80, false),
+        marked('c', 70, true),
+        marked('d', 60, true),
+        marked('e', 50, true),
+        marked('f', 40, false),
+        marked('g', 30, true),
+      ];
+      const { db, findMany } = dbWith(rows as never);
+      const out = await untakenKeywords(db, 'v1', 'summary', usageOf);
+      expect(out).toEqual({
+        total: 7,
+        unmarked: false,
+        keys: { primary: ['p-b'], secondary: ['p-f'] },
+      });
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { core: { bookVersionId: 'v1' }, target: 'summary' } }),
+      );
+    });
+
+    it('every key taken - keys null; a row without a mark - unmarked', async () => {
+      const { db } = dbWith([marked('a', 9, true), marked('b', 8, null)] as never);
+      await expect(untakenKeywords(db, 'v1', 'analysis', usageOf)).resolves.toEqual({
+        total: 2,
+        unmarked: true,
+        keys: null,
+      });
     });
   });
 });

@@ -67,6 +67,11 @@ export interface QualityLoopSpec<T> {
    * строится той же формой. Свои у пересказа (`SUMMARY_REVIEW_REMARK_CODES`) и анализа.
    */
   reviewCodes: readonly DraftRemarkCode[];
+  /**
+   * Замечание проверяющей в счёт; нет - в счёт все. Ход, чей запрос даёт не все `reviewCodes`
+   * (`F10-1` В8: `REVISE_LENGTH` только при замечании), отбрасывает код, которого не просил.
+   */
+  reviewRemarkKept?: (remark: DraftRemark) => boolean;
   reviewModels: StageModels;
   reviewRequest: (draft: T) => ShapedRequest;
   /**
@@ -212,7 +217,8 @@ export async function runQualityLoop<T>(
       outcome.kind === 'answered'
         ? { kind: 'answered', model: outcome.model }
         : { kind: outcome.kind };
-    const model = outcome.kind === 'answered' ? outcome.answer : [];
+    const answered = outcome.kind === 'answered' ? outcome.answer : [];
+    const model = spec.reviewRemarkKept ? answered.filter(spec.reviewRemarkKept) : answered;
     const checked: Round<T> = { draft, authorModel, remarks: [...code, ...model], review };
     // Бесплатный исход (проверяющей не было или она не по форме не ответила платно) не сохраняется:
     // платить за него не пришлось, а повтор после обрыва должен звать проверяющую заново, а не

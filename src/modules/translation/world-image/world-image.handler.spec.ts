@@ -6,6 +6,11 @@ import { LlmTaskService } from '../../llm-worker/llm-task.service';
 import { LlmTaskContext } from '../../llm-worker/llm-task.types';
 import { TranslationModule } from '../translation.module';
 import {
+  TEXT_REVISE_REVIEW_STAGE,
+  TEXT_REVISE_TASK_KIND,
+  TEXT_REVISE_WRITE_STAGE,
+} from '../text-revise/text-revise.constants';
+import {
   FAQ_REVIEW_STAGE,
   FAQ_WRITE_STAGE,
   FAQ_WRITE_TASK_KIND,
@@ -91,6 +96,7 @@ describe('TranslationModule.onModuleInit (F08-11d-1)', () => {
       other,
       other,
       other,
+      other,
       drain,
     ).onModuleInit();
 
@@ -105,5 +111,9 @@ describe('TranslationModule.onModuleInit (F08-11d-1)', () => {
     expect(stages.get(FAQ_WRITE_STAGE)?.stage).toBe(FAQ_WRITE_STAGE);
     expect(stages.get(FAQ_REVIEW_STAGE)?.stage).toBe(FAQ_REVIEW_STAGE);
     expect(handlers.get(FAQ_WRITE_TASK_KIND)).toBe(stub.handler);
+    // F10-1: ход «Revise» - оба этапа и обработчик задачи цели.
+    expect(stages.get(TEXT_REVISE_WRITE_STAGE)?.stage).toBe(TEXT_REVISE_WRITE_STAGE);
+    expect(stages.get(TEXT_REVISE_REVIEW_STAGE)?.stage).toBe(TEXT_REVISE_REVIEW_STAGE);
+    expect(handlers.get(TEXT_REVISE_TASK_KIND)).toBe(stub.handler);
   });
 });

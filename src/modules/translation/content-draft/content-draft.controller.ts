@@ -84,6 +84,8 @@ import {
   FaqWriteResponseDto,
   FaqWriteStateResponseDto,
 } from '../dto/faq-write-response.dto';
+import { TextReviseRunDto } from '../dto/text-revise-response.dto';
+import { TextReviseService } from '../text-revise/text-revise.service';
 import { FaqWriteService } from '../faq-write/faq-write.service';
 import { isProposalRunKind, type ProposalRunKind, type RunKind } from '../draft-quality/run-regen';
 import { MarkAutoTextReadDto } from '../dto/auto-text-read-request.dto';
@@ -199,6 +201,7 @@ const RUN_RESPONSE = {
       { $ref: getSchemaPath(SummaryWriteDto) },
       { $ref: getSchemaPath(AnalysisWriteDto) },
       { $ref: getSchemaPath(WorldWriteDto) },
+      { $ref: getSchemaPath(TextReviseRunDto) },
     ],
   },
 };
@@ -213,6 +216,7 @@ const DISCARD_RUN_RESPONSE = {
       { $ref: getSchemaPath(SeoCoreWriteDto) },
       { $ref: getSchemaPath(SeoMetaWriteResponseDto) },
       { $ref: getSchemaPath(FaqWriteResponseDto) },
+      { $ref: getSchemaPath(TextReviseRunDto) },
     ],
   },
 };
@@ -224,7 +228,8 @@ type DiscardedRun =
   | WorldWriteDto
   | SeoCoreWriteDto
   | SeoMetaWriteResponseDto
-  | FaqWriteResponseDto;
+  | FaqWriteResponseDto
+  | TextReviseRunDto;
 
 /** Ответ «Accept all»: ход анализа - со списком пропущенных пунктов (решение арбитра `F07 | F07-3`, п.7). */
 const ACCEPT_ALL_RESPONSE = {
@@ -252,6 +257,10 @@ const READ_RUN_KINDS = Object.values(AUTO_TEXT_RUN_KINDS);
 const READ_KIND_PIPE = new ParseEnumPipe(
   Object.fromEntries(READ_RUN_KINDS.map((kind) => [kind, kind])),
 );
+
+/** «Accept» правки `F10-1`: код вида при изменённом тексте (решение арбитра В4). */
+const TEXT_REVISE_CONFLICTS =
+  'TEXT_REVISE_ITEM_UNKNOWN: the revise run has no such target; TEXT_REVISE_ITEM_NOT_PROPOSED: the revision is not a proposal (or not the one with expectedPrint); a revision of a summary text changed after the start - SUMMARY_FIELD_CHANGED, of an analysis block - ANALYSIS_BLOCK_CHANGED (current - its content; the revision becomes stale); SUMMARY_FULL_UNFINISHED: a revision of the brief while the full summary has no text';
 
 const ITEM_CONFLICTS =
   'SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated';
@@ -288,6 +297,7 @@ const ANALYSIS_ITEM_CONFLICTS =
   SeoCoreWriteDto,
   SeoMetaWriteResponseDto,
   FaqWriteResponseDto,
+  TextReviseRunDto,
 )
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.Admin)
@@ -302,6 +312,7 @@ export class ContentDraftController {
     private readonly seoMetaWrite: SeoMetaWriteService,
     private readonly autoTextRead: AutoTextReadService,
     private readonly faqWrite: FaqWriteService,
+    private readonly textRevise: TextReviseService,
   ) {}
 
   /**
@@ -734,6 +745,8 @@ export class ContentDraftController {
       summary_write: () => Promise.reject(new NotFoundException('Run not found')),
       analysis_write: () => this.analysisWrite.proposal(id, index),
       world_write: () => this.worldWrite.proposal(id, index),
+      // Предложение правки - в ответе строки (`before`/`after`): отдельной ручки нет.
+      text_revise: () => Promise.reject(new NotFoundException('Run not found')),
     });
   }
 
@@ -759,12 +772,16 @@ export class ContentDraftController {
     @Param('index', ParseIntPipe) index: number,
     @Body() dto: RegenerateSummaryItemDto,
     @Req() req: { user: RequestUser },
-  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
+  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | TextReviseRunDto> {
     const remark = dto.remark || null;
-    return this.byProposalKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+    return this.byProposalKind<
+      SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | TextReviseRunDto
+    >(id, {
       summary_write: () => this.summaryWrite.regenerate(id, index, remark, req.user.userId),
       analysis_write: () => this.analysisWrite.regenerate(id, index, remark, req.user.userId),
       world_write: () => this.worldWrite.regenerate(id, index, remark, req.user.userId),
+      // Правку не перегенерируют: новая правка - новый старт (задание `F10-1` п.11).
+      text_revise: () => Promise.reject(new NotFoundException('Run not found')),
     });
   }
 
@@ -782,23 +799,26 @@ export class ContentDraftController {
   })
   @ApiNotFoundResponse({ description: 'Run not found (a draft of another kind too)' })
   @ApiConflictResponse({
-    description: `${READ_CONFLICTS}; ${ITEM_CONFLICTS}; SUMMARY_ITEM_NOT_PROPOSED: not a proposal; SUMMARY_FIELD_CHANGED: the field changed after the proposal (current - its content); SUMMARY_CHAPTER_CHANGE: the section moves to other reader chapters, repeat with confirmChapterChange; ${ANALYSIS_ITEM_CONFLICTS}; ANALYSIS_ITEM_NOT_PROPOSED: not a proposal; ANALYSIS_BLOCK_CHANGED: the block changed after the proposal (current - its content); ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint (it was regenerated); ANALYSIS_WRITE_REFUSED: the analysis refused the write, the references do not fit (errors); ${WORLD_ITEM_CONFLICTS}; WORLD_ITEM_NOT_PROPOSED: not a proposal; WORLD_BLOCK_CHANGED: the block of the entity changed after the proposal (current - its content); WORLD_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint; WORLD_WRITE_REFUSED: the world import refused the write (errors)`,
+    description: `${READ_CONFLICTS}; ${ITEM_CONFLICTS}; SUMMARY_ITEM_NOT_PROPOSED: not a proposal; SUMMARY_FIELD_CHANGED: the field changed after the proposal (current - its content); SUMMARY_CHAPTER_CHANGE: the section moves to other reader chapters, repeat with confirmChapterChange; ${ANALYSIS_ITEM_CONFLICTS}; ANALYSIS_ITEM_NOT_PROPOSED: not a proposal; ANALYSIS_BLOCK_CHANGED: the block changed after the proposal (current - its content); ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint (it was regenerated); ANALYSIS_WRITE_REFUSED: the analysis refused the write, the references do not fit (errors); ${WORLD_ITEM_CONFLICTS}; WORLD_ITEM_NOT_PROPOSED: not a proposal; WORLD_BLOCK_CHANGED: the block of the entity changed after the proposal (current - its content); WORLD_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint; WORLD_WRITE_REFUSED: the world import refused the write (errors); ${TEXT_REVISE_CONFLICTS}`,
   })
   async accept(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('index', ParseIntPipe) index: number,
     @Body() dto: AcceptSummaryItemDto,
     @Req() req: { user: RequestUser },
-  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
+  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | TextReviseRunDto> {
     const confirm = {
       expectedPrint: dto.expectedPrint,
       readerId: readerOf(dto.readConfirmed, req),
     };
-    return this.byProposalKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+    return this.byProposalKind<
+      SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | TextReviseRunDto
+    >(id, {
       summary_write: () =>
         this.summaryWrite.accept(id, index, dto.confirmChapterChange === true, confirm),
       analysis_write: () => this.analysisWrite.accept(id, index, confirm),
       world_write: () => this.worldWrite.accept(id, index, dto.expectedPrint),
+      text_revise: () => this.textRevise.accept(id, index, confirm),
     });
   }
 
@@ -821,11 +841,14 @@ export class ContentDraftController {
   async discardItem(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('index', ParseIntPipe) index: number,
-  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto> {
-    return this.byProposalKind<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto>(id, {
+  ): Promise<SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | TextReviseRunDto> {
+    return this.byProposalKind<
+      SummaryWriteDto | AnalysisWriteDto | WorldWriteDto | TextReviseRunDto
+    >(id, {
       summary_write: () => this.summaryWrite.discardItem(id, index),
       analysis_write: () => this.analysisWrite.discardItem(id, index),
       world_write: () => this.worldWrite.discardItem(id, index),
+      text_revise: () => this.textRevise.discardItem(id, index),
     });
   }
 
@@ -850,6 +873,7 @@ export class ContentDraftController {
       seo_core_write: () => this.seoCoreWrite.discard(id),
       seo_meta_write: () => this.seoMetaWrite.discard(id),
       faq_write: () => this.faqWrite.discard(id),
+      text_revise: () => this.textRevise.discard(id),
     });
   }
 
@@ -868,7 +892,7 @@ export class ContentDraftController {
   })
   @ApiNotFoundResponse({ description: 'Run not found (a draft of another kind too)' })
   @ApiConflictResponse({
-    description: `${READ_CONFLICTS}; ${ITEM_CONFLICTS}; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS, ANALYSIS_PROPOSAL_CHANGED) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass`,
+    description: `${READ_CONFLICTS}; ${ITEM_CONFLICTS}; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS, ANALYSIS_PROPOSAL_CHANGED) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass; TEXT_REVISE_ONE_BY_ONE: a revise run - every proposal is accepted on its own`,
   })
   async acceptAll(
     @Param('id', ParseUUIDPipe) id: string,
@@ -881,6 +905,8 @@ export class ContentDraftController {
       summary_write: () => this.summaryWrite.acceptAll(id, confirm),
       analysis_write: () => this.analysisWrite.acceptAll(id, confirm),
       world_write: () => this.worldWrite.acceptAll(id, dto.items),
+      // Правки принимаются по одной (решение арбитра `F10 | F10-1` В2).
+      text_revise: () => Promise.resolve(this.textRevise.acceptAll()),
     });
   }
 }

@@ -191,6 +191,53 @@ export async function longestNoPageKeywords(
   return splitPromptKeywords(longest);
 }
 
+/** Разбор отметки покрытия строки (`seoKeywordUsageOf`): не той формы или нет - `null`. */
+export type KeywordUsageReader = (usage: Prisma.JsonValue | null) => { found: boolean } | null;
+
+/** Невзятые ключи раздела: сколько строк в разделе, есть ли строка без отметки и ключи для промпта. */
+export interface UntakenKeywords {
+  total: number;
+  unmarked: boolean;
+  keys: SeoPromptKeywords | null;
+}
+
+/**
+ * Невзятые ключи раздела для правки «Revise» (`F10-1`, `features/F10-text-revision/tech.md` §3 п.1):
+ * строки раздела в порядке `rankedKeywords` с отметкой покрытия `found === false`. Главные - невзятые
+ * из первых `SEO_PRIMARY_LIMIT` строк раздела (ранг «главного» - по всему разделу, как у отметки
+ * `usage.primary`), дополнительные - невзятые из остальных, до `SEO_SECONDARY_LIMIT`. Отметки нет
+ * хотя бы у одной строки - `unmarked`: покрытие не посчитано (тихий пересчёт упал), и отбор идёт
+ * после пересчёта, а строка без отметки в ключи не берётся. Ключи чужого раздела не идут по
+ * построению: отбор - по своему разделу. `usageOf` - разбор `seoKeywordUsageOf` (сервис покрытия
+ * сам читает этот файл).
+ */
+export async function untakenKeywords(
+  db: KeywordReader,
+  versionId: string,
+  target: Exclude<SeoPromptTarget, 'world_entity'>,
+  usageOf: KeywordUsageReader,
+): Promise<UntakenKeywords> {
+  const rows = await db.seoKeyword.findMany({
+    where: { core: { bookVersionId: versionId }, target },
+    select: { ...RANK_SELECT, usage: true },
+    orderBy: RANK_ORDER,
+    take: SEO_CORE_MAX_KEYWORDS,
+  });
+  rows.sort(compareSeoRank);
+  const marks = rows.map((row) => usageOf(row.usage));
+  const untaken = (from: number, to: number) =>
+    rows
+      .slice(from, to)
+      .flatMap((row, i) => (marks[from + i]?.found === false ? [row.phrase] : []));
+  const primary = untaken(0, SEO_PRIMARY_LIMIT);
+  const secondary = untaken(SEO_PRIMARY_LIMIT, rows.length).slice(0, SEO_SECONDARY_LIMIT);
+  return {
+    total: rows.length,
+    unmarked: marks.some((mark) => mark === null),
+    keys: primary.length + secondary.length === 0 ? null : { primary, secondary },
+  };
+}
+
 /** Главные и дополнительные по порядку `rankedKeywords`. */
 export function splitPromptKeywords(rows: readonly SeoKeywordRank[]): SeoPromptKeywords {
   return {

@@ -67,6 +67,13 @@ import {
 import { SummaryWriteFields } from './summary-write/summary-write.fields';
 import { SummaryWriteHandler } from './summary-write/summary-write.handler';
 import { SummaryWriteService } from './summary-write/summary-write.service';
+import {
+  registerTextReviseStages,
+  TEXT_REVISE_TASK_KIND,
+} from './text-revise/text-revise.constants';
+import { TextReviseController } from './text-revise/text-revise.controller';
+import { TextReviseHandler } from './text-revise/text-revise.handler';
+import { TextReviseService } from './text-revise/text-revise.service';
 import { BookSummaryModule } from '../book-summary/book-summary.module';
 import { BookAnalysisModule } from '../book-analysis/book-analysis.module';
 import { SourceFetchModule } from '../source-fetch/source-fetch.module';
@@ -136,6 +143,7 @@ import { FaqWriteService } from './faq-write/faq-write.service';
     TranslationRunController,
     TranslationChunksController,
     ContentDraftController,
+    TextReviseController,
     WorldImageController,
   ],
   providers: [
@@ -178,6 +186,8 @@ import { FaqWriteService } from './faq-write/faq-write.service';
     SeoMetaWriteService,
     FaqWriteHandler,
     FaqWriteService,
+    TextReviseHandler,
+    TextReviseService,
     ContentAutostartHandler,
     WorldImageService,
     WorldImageHandler,
@@ -199,6 +209,7 @@ export class TranslationModule implements OnModuleInit {
     private readonly seoCoreWriteTasks: SeoCoreWriteHandler,
     private readonly seoMetaWriteTasks: SeoMetaWriteHandler,
     private readonly faqWriteTasks: FaqWriteHandler,
+    private readonly textReviseTasks: TextReviseHandler,
     private readonly autostartTasks: ContentAutostartHandler,
     private readonly worldImageTasks: WorldImageHandler,
   ) {}
@@ -238,6 +249,9 @@ export class TranslationModule implements OnModuleInit {
     registerFaqWriteStages(this.stages);
     // Ход «Write FAQ» (`F09-7a`): операция вида `draft` - «Continue» и отмена через `draftTasks`.
     this.handlers.register(FAQ_WRITE_TASK_KIND, this.faqWriteTasks.handler);
+    registerTextReviseStages(this.stages);
+    // Ход «Revise» (`F10-1`): операция цели вида `draft` - «Continue» и отмена через `draftTasks`.
+    this.handlers.register(TEXT_REVISE_TASK_KIND, this.textReviseTasks.handler);
     // Автозапуск раздела по `done` языка (`F06-5`): операция вида `draft` - «Continue» и отмена
     // идут через `draftTasks` (решение арбитра `F06 | F06-5`, Р4).
     this.handlers.register(CONTENT_AUTOSTART_TASK_KIND, this.autostartTasks.handler);

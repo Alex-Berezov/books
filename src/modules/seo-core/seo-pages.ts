@@ -57,6 +57,10 @@ const SERVICE_FIELDS: ReadonlySet<string> = new Set([
 ]);
 const SERVICE_SUFFIX = /(?:Key|Keys|Id|Ids|Url)$/u;
 
+/** Служебное поле JSON раздела - не текст страницы; одно правило на `jsonTexts` и скелет правки `F10-1`. */
+export const isServiceField = (name: string): boolean =>
+  SERVICE_FIELDS.has(name) || SERVICE_SUFFIX.test(name);
+
 /**
  * Тексты раздела из JSON-поля: строковые листья всех полей, кроме служебных (`SERVICE_FIELDS`).
  * Значение строки не разбирается — «Санкт-Петербург» и «D'Artagnan» остаются текстом.
@@ -66,7 +70,7 @@ export function jsonTexts(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(jsonTexts);
   if (value && typeof value === 'object') {
     return Object.entries(value)
-      .filter(([name]) => !SERVICE_FIELDS.has(name) && !SERVICE_SUFFIX.test(name))
+      .filter(([name]) => !isServiceField(name))
       .flatMap(([, v]) => jsonTexts(v));
   }
   return [];

@@ -6,6 +6,7 @@ import type { WorldWriteService } from '../world-write/world-write.service';
 import type { SeoCoreWriteService } from '../seo-core-write/seo-core-write.service';
 import type { SeoMetaWriteService } from '../seo-meta-write/seo-meta-write.service';
 import type { FaqWriteService } from '../faq-write/faq-write.service';
+import { TextReviseService } from '../text-revise/text-revise.service';
 import { ContentDraftController } from './content-draft.controller';
 import type { ContentDraftService } from './content-draft.service';
 
@@ -21,7 +22,8 @@ type Kind =
   | 'world_write'
   | 'seo_core_write'
   | 'seo_meta_write'
-  | 'faq_write';
+  | 'faq_write'
+  | 'text_revise';
 const user = { user: { userId: 'u1' } };
 
 function setup(kind: Kind | Error) {
@@ -59,6 +61,11 @@ function setup(kind: Kind | Error) {
     mark: jest.fn().mockResolvedValue({ read: true }),
     unmark: jest.fn().mockResolvedValue(undefined),
   };
+  // «Accept all» правки - настоящий метод сервиса: он отказывает без базы (В2).
+  const revise = {
+    ...methods(),
+    acceptAll: jest.fn(() => TextReviseService.prototype.acceptAll()),
+  };
   const drafts = {
     runKindOf:
       kind instanceof Error ? jest.fn().mockRejectedValue(kind) : jest.fn().mockResolvedValue(kind),
@@ -72,6 +79,7 @@ function setup(kind: Kind | Error) {
     meta as unknown as SeoMetaWriteService,
     autoTextRead as unknown as AutoTextReadService,
     faq as unknown as FaqWriteService,
+    revise as unknown as TextReviseService,
   );
   const calls = {
     accept: () =>
@@ -81,7 +89,19 @@ function setup(kind: Kind | Error) {
     discardRun: () => controller.discardRun('d1'),
     acceptAll: () => controller.acceptAll('d1', undefined, user),
   };
-  return { controller, summary, analysis, world, seo, meta, faq, drafts, calls, autoTextRead };
+  return {
+    controller,
+    summary,
+    analysis,
+    world,
+    seo,
+    meta,
+    faq,
+    revise,
+    drafts,
+    calls,
+    autoTextRead,
+  };
 }
 
 const ROUTES = [
@@ -93,6 +113,40 @@ const ROUTES = [
 ] as const;
 
 describe('ContentDraftController: the fork by the kind of the run (F07-1b)', () => {
+  // F10-1 (задание п.10-11): «Accept», «Discard» и «Discard run» правки - в её сервис;
+  // «Regenerate» и содержимое предложения - 404; «Accept all» - 409 TEXT_REVISE_ONE_BY_ONE.
+  it.each([
+    ['accept', 'accept', ['d1', 2, expect.objectContaining({ expectedPrint: 'p1' })]],
+    ['discardItem', 'discardItem', ['d1', 2]],
+    ['discardRun', 'discard', ['d1']],
+  ] as const)('%s of a revise run goes to the revise service', async (route, method, args) => {
+    const { summary, analysis, world, revise, calls } = setup('text_revise');
+    await calls[route]();
+    expect(revise[method]).toHaveBeenCalledTimes(1);
+    expect(revise[method]).toHaveBeenCalledWith(...args);
+    for (const service of [summary, analysis, world])
+      expect(service[method]).not.toHaveBeenCalled();
+  });
+
+  it('accept of a revise run passes the print and the reader', async () => {
+    const { controller, revise } = setup('text_revise');
+    await controller.accept('d1', 2, { expectedPrint: 'p1', readConfirmed: true }, user);
+    expect(revise.accept).toHaveBeenCalledTimes(1);
+    expect(revise.accept).toHaveBeenCalledWith('d1', 2, { expectedPrint: 'p1', readerId: 'u1' });
+  });
+
+  it('regenerate and proposal of a revise run are 404; accept-all is 409 one by one', async () => {
+    const { controller, revise, summary, calls } = setup('text_revise');
+    await expect(calls.regenerate()).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controller.proposal('d1', 2)).rejects.toBeInstanceOf(NotFoundException);
+    expect(revise.regenerate).not.toHaveBeenCalled();
+    await expect(calls.acceptAll()).rejects.toMatchObject({
+      response: { code: 'TEXT_REVISE_ONE_BY_ONE' },
+      status: 409,
+    });
+    expect(summary.acceptAll).not.toHaveBeenCalled();
+  });
+
   it.each(ROUTES)(
     '%s of a summary run goes to the summary service, as before',
     async (route, method) => {

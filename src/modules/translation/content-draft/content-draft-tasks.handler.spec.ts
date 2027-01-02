@@ -7,6 +7,7 @@ import { ContentDraftService } from './content-draft.service';
 import { SummaryWriteHandler } from '../summary-write/summary-write.handler';
 import { AnalysisWriteHandler } from '../analysis-write/analysis-write.handler';
 import { WorldWriteHandler } from '../world-write/world-write.handler';
+import { TextReviseHandler } from '../text-revise/text-revise.handler';
 
 /**
  * Обработчик операций `draft` на подменённой базе: у задачи `content_draft` своих шагов нет -
@@ -69,6 +70,10 @@ function setup(row: ContentDraft | null) {
     regenResume: jest.fn().mockResolvedValue([]),
     onRegenCancelled: jest.fn().mockResolvedValue(undefined),
   };
+  const textRevise = {
+    regenResume: jest.fn().mockResolvedValue([{ kind: 'text_revise', operationId: 'op1' }]),
+    onRegenCancelled: jest.fn().mockResolvedValue(undefined),
+  };
   const handler = new ContentDraftTasksHandler(
     prisma as unknown as PrismaService,
     tasks as unknown as LlmTaskService,
@@ -76,8 +81,19 @@ function setup(row: ContentDraft | null) {
     summaryWrite as unknown as SummaryWriteHandler,
     analysisWrite as unknown as AnalysisWriteHandler,
     worldWrite as unknown as WorldWriteHandler,
+    textRevise as unknown as TextReviseHandler,
   );
-  return { handler, prisma, tasks, tx, drafts, summaryWrite, analysisWrite, worldWrite };
+  return {
+    handler,
+    prisma,
+    tasks,
+    tx,
+    drafts,
+    summaryWrite,
+    analysisWrite,
+    worldWrite,
+    textRevise,
+  };
 }
 
 describe('ContentDraftTasksHandler (F06-3, F07-3a)', () => {
@@ -186,6 +202,24 @@ describe('ContentDraftTasksHandler (F06-3, F07-3a)', () => {
       where: { operationId: 'op1', status: 'building' },
       data: { status: 'failed', failedReason: 'DRAFT_CANCELLED' },
     });
+  });
+
+  // F10-1 (задание п.13): строка «Revise» - `ready` сразу, её операция - операция первой цели;
+  // «Continue» этой операции идёт путём перегенерации, а не «строка не строится - []».
+  it('«Continue» of the first target of a ready revise row resumes the target by its operation mark', async () => {
+    const { handler, textRevise } = setup(draftRow({ kind: 'text_revise', status: 'ready' }));
+    await expect(handler.resumeTasks({ id: 'op1' } as never)).resolves.toEqual([
+      { kind: 'text_revise', operationId: 'op1' },
+    ]);
+    expect(textRevise.regenResume).toHaveBeenCalledTimes(1);
+    expect(textRevise.regenResume).toHaveBeenCalledWith({ id: 'op1' });
+  });
+
+  it('a cancelled operation clears the mark of a revise target too', async () => {
+    const { handler, textRevise } = setup(null);
+    const tx = { contentDraft: { updateMany: jest.fn() } };
+    await handler.onCancelled({ id: 'op9' } as never, tx as unknown as Prisma.TransactionClient);
+    expect(textRevise.onRegenCancelled).toHaveBeenCalledTimes(1);
   });
 });
 

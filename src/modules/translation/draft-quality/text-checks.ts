@@ -85,6 +85,14 @@ export const DRAFT_REMARK_CODES = [
   // (решение арбитра `F09 | F09-12` В2); шаги и переделка его не ставят (проверка ответа шага снята
   // 29.12.2026, `F09 | F09-9 п.7a круг 3`).
   'QUOTE_KEY_MISSING',
+  // Ход «Revise» `F10-1` (`features/F10-text-revision/tech.md` §3 п.3): длина ушла больше ±15 %
+  // (код - без замечания у текстов от трёх предложений, проверяющая - при замечании, которое об этом
+  // не просит; решение арбитра `F10 | F10-1` В8), потерян или изменён элемент (цитата, имя, медиа,
+  // ссылка, разметка, скелет блока), изменено слишком много предложений (В7), переспам ключей.
+  'REVISE_LENGTH',
+  'REVISE_LOST_ELEMENT',
+  'REVISE_TOO_WIDE',
+  'REVISE_OVERSPAM',
 ] as const;
 export type DraftRemarkCode = (typeof DRAFT_REMARK_CODES)[number];
 
@@ -190,7 +198,7 @@ export function wordCount(text: string): number {
  * перевод строки не считается: одиночная кавычка («5"», незакрытая реплика) иначе склеила бы
  * в «цитату» текст до следующей кавычки в другом абзаце.
  */
-function quotedFragments(text: string): string[] {
+export function quotedFragments(text: string): string[] {
   const found: string[] = [];
   for (const m of text.matchAll(/«([^«»\n]+)»|“([^“”\n]+)”|„([^„“”\n]+)[“”]|"([^"\n]+)"/gu)) {
     const inner = m[1] ?? m[2] ?? m[3] ?? m[4];

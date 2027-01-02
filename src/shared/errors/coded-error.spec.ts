@@ -14,6 +14,21 @@ describe('coded errors', () => {
     });
   });
 
+  it('codedBadRequest: свои поля рядом с кодом не затирают форму тела', () => {
+    const e = codedBadRequest('TEXT_REVISE_NOTHING_TO_DO', 'nothing', {
+      reason: 'no_seo_core',
+      code: 'X',
+      statusCode: 500,
+    });
+    expect(e.getResponse()).toEqual({
+      reason: 'no_seo_core',
+      statusCode: 400,
+      error: 'Bad Request',
+      message: 'nothing',
+      code: 'TEXT_REVISE_NOTHING_TO_DO',
+    });
+  });
+
   it('codedPayloadTooLarge: 413 с кодом', () => {
     const e = codedPayloadTooLarge('WORLD_IMAGE_TOO_LARGE', 'big');
     expect(e).toBeInstanceOf(PayloadTooLargeException);

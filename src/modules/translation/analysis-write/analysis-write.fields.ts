@@ -1183,7 +1183,7 @@ function syncLinks(
 }
 
 /** Тело импорта с одним блоком: подполе `facts` - в сохранённые подполя (импорт заменяет блок целиком). */
-function importBodyOf(
+export function importBodyOf(
   target: AnalysisTarget,
   value: unknown,
   stored: StoredBookAnalysis,
@@ -1207,6 +1207,21 @@ function refusalErrors(error: BadRequestException): string[] {
   const message = body.message;
   if (Array.isArray(message)) return message.filter((m): m is string => typeof m === 'string');
   return [typeof message === 'string' ? message : error.message];
+}
+
+/**
+ * Отказ записи блока анализа (400 проверки ссылок `saveGuarded`) - 409 `ANALYSIS_WRITE_REFUSED`
+ * с ошибками: одно тело на «Accept» хода анализа и хода «Revise» (`F10-1`).
+ */
+export function analysisWriteRefused(error: BadRequestException): ConflictException {
+  const errors = refusalErrors(error);
+  return new ConflictException({
+    statusCode: 409,
+    error: 'Conflict',
+    code: ANALYSIS_WRITE_REFUSED,
+    message: `The analysis refused this block: ${errors.join('; ')}`,
+    errors,
+  });
 }
 
 /**
@@ -1434,16 +1449,7 @@ export class AnalysisWriteFields {
         }
       } catch (error) {
         if (error instanceof AnalysisRunGone) throw notProposed();
-        if (error instanceof BadRequestException) {
-          const errors = refusalErrors(error);
-          throw new ConflictException({
-            statusCode: 409,
-            error: 'Conflict',
-            code: ANALYSIS_WRITE_REFUSED,
-            message: `The analysis refused this block: ${errors.join('; ')}`,
-            errors,
-          });
-        }
+        if (error instanceof BadRequestException) throw analysisWriteRefused(error);
         throw error;
       }
       if (!again.retry) break;

@@ -3290,6 +3290,57 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/admin/versions/{id}/revisions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** «Revise»: edit the saved texts of the targets (summary brief, full, a section; analysis blocks of steps 1-4) so that they carry the keywords not taken yet and follow the remark; each target under its own operation in the background; the result is always a proposal - nothing is written until Accept; the targets are added to the open revise run of the version */
+    post: operations['TextReviseController_start'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/revisions/estimate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Upper cost estimate of revising the targets: per target (author + reviewer) × 2 and the default limit; the same checks as the start */
+    get: operations['TextReviseController_estimate'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/versions/{id}/revisions/{draftId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A revise run of the version with its targets, proposals and coverage */
+    get: operations['TextReviseController_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/admin/versions/{id}/rights-claims': {
     parameters: {
       query?: never;
@@ -14950,6 +15001,17 @@ export interface components {
        */
       metaOnly: boolean;
     };
+    StartTextReviseDto: {
+      /**
+       * Format: decimal
+       * @description Limit of the whole request: shared between the targets by their estimates (limitUsd × target usd / stageUsd), so the operations together never spend more; below stageUsd of the estimate - 400 DRAFT_LIMIT_TOO_LOW; default - the estimate of each target × 1.5
+       * @example 100
+       */
+      limitUsd?: string;
+      /** @description What the editor asks to change in every target: it goes to the author prompt */
+      remark?: string;
+      targets: components['schemas']['TextReviseTargetDto'][];
+    };
     StartTranslationCompareDto: {
       /** @description Reader chapter number */
       chapterNumber: number;
@@ -15595,6 +15657,268 @@ export interface components {
       targetCountryCount: number;
       targetedCountryCount: number;
       undecidedCountryCount: number;
+    };
+    TextReviseDto: {
+      /** Format: uuid */
+      bookVersionId: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      items: components['schemas']['TextReviseItemDto'][];
+      /** @enum {string} */
+      language: 'en' | 'es' | 'fr' | 'pt' | 'ru';
+      /**
+       * @description ready while open (targets build inside it); discarded after discard-run
+       * @enum {string}
+       */
+      status: 'building' | 'ready' | 'failed' | 'discarded';
+      /** Format: date-time */
+      updatedAt: string;
+    };
+    TextReviseEstimateDto: {
+      /**
+       * Format: decimal
+       * @description Sum of the targets
+       * @example 100.00000000
+       */
+      stageUsd: string;
+      /**
+       * Format: decimal
+       * @description Default limit of all operations together: estimate × 1.5; limitUsd of the start is for the whole request and must be at least stageUsd
+       * @example 100.00000000
+       */
+      suggestedLimitUsd: string;
+      targets: components['schemas']['TextReviseTargetEstimateDto'][];
+    };
+    TextReviseItemDto: {
+      /** @description The revision in the same form as before; null - none yet */
+      after: string | null;
+      /** @enum {number} */
+      attempt: 1 | 2;
+      authorModel: string | null;
+      /** @description Print of the saved text at the start: accept compares it with the text now */
+      basePrint: string;
+      /** @description The saved text at the start: summary - its HTML, analysis - the JSON of the block as a string */
+      before: string;
+      coverageAfter: components['schemas']['SeoCoverageResponseDto'] | null;
+      coverageBefore: components['schemas']['SeoCoverageResponseDto'] | null;
+      /** @description failed: a code of the refusal (STYLE_POOR, REVISE_*, LENGTH_OUT, DRAFT_TOO_LONG, DRAFT_INVALID_RESPONSE, DRAFT_CANCELLED) */
+      failedReason: string | null;
+      /** @description Index of the target in the run: the address of accept and discard */
+      index: number;
+      /** @description Keywords of the section the text did not carry at the start; null - none given */
+      keywords: components['schemas']['TextReviseKeywordsDto'] | null;
+      /**
+       * Format: uuid
+       * @description The operation of this target
+       */
+      operationId: string;
+      /**
+       * @description While building
+       * @enum {string|null}
+       */
+      operationStatus: 'active' | 'paused' | 'cancelled' | 'done' | 'failed' | null;
+      /** @enum {string} */
+      outcome: 'building' | 'proposed' | 'accepted' | 'discarded' | 'failed' | 'stale';
+      /**
+       * @description While building and paused
+       * @enum {string|null}
+       */
+      pauseReason:
+        | 'LIMIT_REACHED'
+        | 'CEILING_REACHED'
+        | 'NO_COMPLIANT_PROVIDER'
+        | 'DOSSIER_STALE'
+        | 'DOSSIER_PAUSED'
+        | 'INSUFFICIENT_FUNDS'
+        | 'STEP_FAILED'
+        | null;
+      /** @description Print of the proposal: expectedPrint of accept; null - no proposal */
+      print: string | null;
+      remark: string | null;
+      remarks: components['schemas']['TextReviseRemarkDto'][];
+      review: components['schemas']['TextReviseReviewDto'] | null;
+      /** @description The bulk run of the target (F10-4); always null for a single revision */
+      runId: string | null;
+      target: components['schemas']['TextReviseTargetResponseDto'];
+      /** @enum {string|null} */
+      verdict: 'ok' | 'flags' | 'failed' | null;
+    };
+    TextReviseKeywordsDto: {
+      primary: string[];
+      secondary: string[];
+    };
+    TextReviseRemarkDto: {
+      /** @enum {string} */
+      by: 'code' | 'model';
+      /** @enum {string} */
+      code:
+        | 'FACT_UNSUPPORTED'
+        | 'STYLE_POOR'
+        | 'NAME_MISMATCH'
+        | 'REVISE_LENGTH'
+        | 'REVISE_LOST_ELEMENT'
+        | 'REVISE_TOO_WIDE'
+        | 'REVISE_OVERSPAM'
+        | 'LENGTH_OUT';
+      /** @description What is wrong, in English */
+      note: string;
+      /** @description A short fragment of the text */
+      where: string;
+    };
+    TextReviseReviewDto: {
+      /** @enum {string} */
+      kind: 'answered' | 'not_independent' | 'too_long' | 'invalid' | 'no_provider' | 'unavailable';
+      /** @description The reviewer model (answered) */
+      model: string | null;
+    };
+    TextReviseRunDto: {
+      /** Format: uuid */
+      bookVersionId: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      items: components['schemas']['TextReviseRunItemDto'][];
+      /** @enum {string} */
+      language: 'en' | 'es' | 'fr' | 'pt' | 'ru';
+      /**
+       * @description ready while open (targets build inside it); discarded after discard-run
+       * @enum {string}
+       */
+      status: 'building' | 'ready' | 'failed' | 'discarded';
+      /** Format: date-time */
+      updatedAt: string;
+    };
+    TextReviseRunItemDto: {
+      /** @description The revision in the same form as before; null - none yet */
+      after: string | null;
+      /** @enum {number} */
+      attempt: 1 | 2;
+      authorModel: string | null;
+      /** @description Print of the saved text at the start: accept compares it with the text now */
+      basePrint: string;
+      /** @description The saved text at the start: summary - its HTML, analysis - the JSON of the block as a string */
+      before: string;
+      /** @description failed: a code of the refusal (STYLE_POOR, REVISE_*, LENGTH_OUT, DRAFT_TOO_LONG, DRAFT_INVALID_RESPONSE, DRAFT_CANCELLED) */
+      failedReason: string | null;
+      /** @description Index of the target in the run: the address of accept and discard */
+      index: number;
+      /** @description Keywords of the section the text did not carry at the start; null - none given */
+      keywords: components['schemas']['TextReviseKeywordsDto'] | null;
+      /**
+       * Format: uuid
+       * @description The operation of this target
+       */
+      operationId: string;
+      /**
+       * @description While building
+       * @enum {string|null}
+       */
+      operationStatus: 'active' | 'paused' | 'cancelled' | 'done' | 'failed' | null;
+      /** @enum {string} */
+      outcome: 'building' | 'proposed' | 'accepted' | 'discarded' | 'failed' | 'stale';
+      /**
+       * @description While building and paused
+       * @enum {string|null}
+       */
+      pauseReason:
+        | 'LIMIT_REACHED'
+        | 'CEILING_REACHED'
+        | 'NO_COMPLIANT_PROVIDER'
+        | 'DOSSIER_STALE'
+        | 'DOSSIER_PAUSED'
+        | 'INSUFFICIENT_FUNDS'
+        | 'STEP_FAILED'
+        | null;
+      /** @description Print of the proposal: expectedPrint of accept; null - no proposal */
+      print: string | null;
+      remark: string | null;
+      remarks: components['schemas']['TextReviseRemarkDto'][];
+      review: components['schemas']['TextReviseReviewDto'] | null;
+      /** @description The bulk run of the target (F10-4); always null for a single revision */
+      runId: string | null;
+      target: components['schemas']['TextReviseTargetResponseDto'];
+      /** @enum {string|null} */
+      verdict: 'ok' | 'flags' | 'failed' | null;
+    };
+    TextReviseTargetDto: {
+      /**
+       * @description Analysis: the block of steps 1-4 (a facts subfield - facts.<name>)
+       * @enum {string}
+       */
+      block?:
+        | 'facts.settingPlace'
+        | 'facts.settingTime'
+        | 'facts.narrator'
+        | 'facts.structure'
+        | 'characters'
+        | 'keyQuotes'
+        | 'style'
+        | 'mainIdea'
+        | 'themes'
+        | 'symbols'
+        | 'titleMeaning'
+        | 'endingMeaning'
+        | 'misreadings'
+        | 'discussionQuestions'
+        | 'faq';
+      /**
+       * @description Tab of the text
+       * @enum {string}
+       */
+      kind: 'summary' | 'analysis';
+      /** @description Summary section: its number */
+      number?: number;
+      /**
+       * @description Summary: the very short, the full summary or a section
+       * @enum {string}
+       */
+      part?: 'brief' | 'full' | 'section';
+    };
+    TextReviseTargetEstimateDto: {
+      /** @description Keywords the revision gets */
+      keywords: number;
+      target: components['schemas']['TextReviseTargetResponseDto'];
+      /**
+       * Format: decimal
+       * @description Upper estimate: (author + reviewer) × 2
+       * @example 100.00000000
+       */
+      usd: string;
+    };
+    TextReviseTargetResponseDto: {
+      /**
+       * @description Analysis only
+       * @enum {string|null}
+       */
+      block:
+        | 'facts.settingPlace'
+        | 'facts.settingTime'
+        | 'facts.narrator'
+        | 'facts.structure'
+        | 'characters'
+        | 'keyQuotes'
+        | 'style'
+        | 'mainIdea'
+        | 'themes'
+        | 'symbols'
+        | 'titleMeaning'
+        | 'endingMeaning'
+        | 'misreadings'
+        | 'discussionQuestions'
+        | 'faq'
+        | null;
+      /** @enum {string} */
+      kind: 'summary' | 'analysis';
+      /** @description Summary section only */
+      number: number | null;
+      /**
+       * @description Summary only
+       * @enum {string|null}
+       */
+      part: 'brief' | 'full' | 'section' | null;
     };
     ToggleLikeResponseDto: {
       dislikes: number;
@@ -18695,7 +19019,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description AUTO_TEXT_READ_REQUIRED: the version is published and readConfirmed or the print is missing; AUTO_TEXT_NOT_READ: the version is published and earlier model text of the tab is not marked read; SUMMARY_PROPOSAL_CHANGED: the summary proposal is not the one with the print; SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS, ANALYSIS_PROPOSAL_CHANGED) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass */
+      /** @description AUTO_TEXT_READ_REQUIRED: the version is published and readConfirmed or the print is missing; AUTO_TEXT_NOT_READ: the version is published and earlier model text of the tab is not marked read; SUMMARY_PROPOSAL_CHANGED: the summary proposal is not the one with the print; SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; ACCEPT_ALL_CHAPTER_CHANGE: a section moves to other reader chapters, accept it alone; SUMMARY_FIELD_CHANGED: a field changed after its proposal; a refusal in the middle of the pass carries acceptedIndexes and stoppedIndex (the item the pass stopped on); ANALYSIS_WRITE_NOT_READY: the analysis run is not ready (skipped - the items left as proposals before the stop). An analysis proposal refused on its own (ANALYSIS_WRITE_REFUSED, ANALYSIS_BLOCK_CHANGED, ANALYSIS_REGEN_IN_PROGRESS, ANALYSIS_PROPOSAL_CHANGED) is skipped: it stays a proposal, the answer is 200 and lists it in skipped with its code; a world proposal the same way (WORLD_WRITE_REFUSED, WORLD_BLOCK_CHANGED, WORLD_REGEN_IN_PROGRESS), WORLD_WRITE_NOT_READY stops the pass; TEXT_REVISE_ONE_BY_ONE: a revise run - every proposal is accepted on its own */
       409: {
         headers: {
           [name: string]: unknown;
@@ -18726,7 +19050,8 @@ export interface operations {
             | components['schemas']['WorldWriteDto']
             | components['schemas']['SeoCoreWriteDto']
             | components['schemas']['SeoMetaWriteResponseDto']
-            | components['schemas']['FaqWriteResponseDto'];
+            | components['schemas']['FaqWriteResponseDto']
+            | components['schemas']['TextReviseRunDto'];
         };
       };
       /** @description Run not found (a draft of another kind too) */
@@ -18814,7 +19139,8 @@ export interface operations {
           'application/json':
             | components['schemas']['SummaryWriteDto']
             | components['schemas']['AnalysisWriteDto']
-            | components['schemas']['WorldWriteDto'];
+            | components['schemas']['WorldWriteDto']
+            | components['schemas']['TextReviseRunDto'];
         };
       };
       /** @description SUMMARY_ITEM_UNKNOWN, ANALYSIS_ITEM_UNKNOWN: the run has no such text or block */
@@ -18831,7 +19157,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description AUTO_TEXT_READ_REQUIRED: the version is published and readConfirmed or the print is missing; AUTO_TEXT_NOT_READ: the version is published and earlier model text of the tab is not marked read; SUMMARY_PROPOSAL_CHANGED: the summary proposal is not the one with the print; SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; SUMMARY_ITEM_NOT_PROPOSED: not a proposal; SUMMARY_FIELD_CHANGED: the field changed after the proposal (current - its content); SUMMARY_CHAPTER_CHANGE: the section moves to other reader chapters, repeat with confirmChapterChange; ANALYSIS_WRITE_NOT_READY: the run is building, failed or discarded; ANALYSIS_REGEN_IN_PROGRESS: this block is being regenerated; ANALYSIS_ITEM_NOT_PROPOSED: not a proposal; ANALYSIS_BLOCK_CHANGED: the block changed after the proposal (current - its content); ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint (it was regenerated); ANALYSIS_WRITE_REFUSED: the analysis refused the write, the references do not fit (errors); WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated; WORLD_ITEM_NOT_PROPOSED: not a proposal; WORLD_BLOCK_CHANGED: the block of the entity changed after the proposal (current - its content); WORLD_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint; WORLD_WRITE_REFUSED: the world import refused the write (errors) */
+      /** @description AUTO_TEXT_READ_REQUIRED: the version is published and readConfirmed or the print is missing; AUTO_TEXT_NOT_READ: the version is published and earlier model text of the tab is not marked read; SUMMARY_PROPOSAL_CHANGED: the summary proposal is not the one with the print; SUMMARY_WRITE_NOT_READY: the run is building, failed or discarded; SUMMARY_REGEN_IN_PROGRESS: this text is being regenerated; SUMMARY_ITEM_NOT_PROPOSED: not a proposal; SUMMARY_FIELD_CHANGED: the field changed after the proposal (current - its content); SUMMARY_CHAPTER_CHANGE: the section moves to other reader chapters, repeat with confirmChapterChange; ANALYSIS_WRITE_NOT_READY: the run is building, failed or discarded; ANALYSIS_REGEN_IN_PROGRESS: this block is being regenerated; ANALYSIS_ITEM_NOT_PROPOSED: not a proposal; ANALYSIS_BLOCK_CHANGED: the block changed after the proposal (current - its content); ANALYSIS_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint (it was regenerated); ANALYSIS_WRITE_REFUSED: the analysis refused the write, the references do not fit (errors); WORLD_WRITE_NOT_READY: the run is building, failed or discarded; WORLD_REGEN_IN_PROGRESS: this block is being regenerated; WORLD_ITEM_NOT_PROPOSED: not a proposal; WORLD_BLOCK_CHANGED: the block of the entity changed after the proposal (current - its content); WORLD_PROPOSAL_CHANGED: the proposal is not the one with expectedPrint; WORLD_WRITE_REFUSED: the world import refused the write (errors); TEXT_REVISE_ITEM_UNKNOWN: the revise run has no such target; TEXT_REVISE_ITEM_NOT_PROPOSED: the revision is not a proposal (or not the one with expectedPrint); a revision of a summary text changed after the start - SUMMARY_FIELD_CHANGED, of an analysis block - ANALYSIS_BLOCK_CHANGED (current - its content; the revision becomes stale); SUMMARY_FULL_UNFINISHED: a revision of the brief while the full summary has no text */
       409: {
         headers: {
           [name: string]: unknown;
@@ -18860,7 +19186,8 @@ export interface operations {
           'application/json':
             | components['schemas']['SummaryWriteDto']
             | components['schemas']['AnalysisWriteDto']
-            | components['schemas']['WorldWriteDto'];
+            | components['schemas']['WorldWriteDto']
+            | components['schemas']['TextReviseRunDto'];
         };
       };
       /** @description SUMMARY_ITEM_UNKNOWN, ANALYSIS_ITEM_UNKNOWN: the run has no such text or block */
@@ -18910,7 +19237,8 @@ export interface operations {
           'application/json':
             | components['schemas']['SummaryWriteDto']
             | components['schemas']['AnalysisWriteDto']
-            | components['schemas']['WorldWriteDto'];
+            | components['schemas']['WorldWriteDto']
+            | components['schemas']['TextReviseRunDto'];
         };
       };
       /** @description SUMMARY_ITEM_UNKNOWN, ANALYSIS_ITEM_UNKNOWN: the run has no such text or block */
@@ -24699,6 +25027,135 @@ export interface operations {
         content: {
           'application/json': components['schemas']['VersionRecheckDto'];
         };
+      };
+    };
+  };
+  TextReviseController_start: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['StartTextReviseDto'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TextReviseDto'];
+        };
+      };
+      /** @description TEXT_REVISE_TARGET_UNKNOWN: a target is not summary brief|full|section with a number or an analysis block of steps 1-4, or a target is repeated in the request; TEXT_REVISE_NOTHING_TO_DO: without a remark there is nothing to revise, reason - no_keys_for_target, no_seo_core, all_keys_taken (checked in this order); DRAFT_LIMIT_TOO_LOW: limitUsd is below stageUsd of the estimate (the message names the least sum); the body does not fit */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description TEXT_REVISE_NO_TEXT: a target has no saved text; TEXT_REVISE_TARGET_BUSY: a target is being revised or waits for a decision in the open revise run of the version; LLM_NO_PRICE; LLM_STAGE_DISABLED; TEXT_REVISE_ROW_FULL: the open run would hold more than 200 targets; LLM_CEILING_REACHED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description LLM_DISABLED: no OpenRouter key */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  TextReviseController_estimate: {
+    parameters: {
+      query: {
+        /** @description The targets as a JSON array, the same form as targets of the start */
+        targets: string;
+        /** @description The editor remark: without it a section of the summary has nothing to revise */
+        remark?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TextReviseEstimateDto'];
+        };
+      };
+      /** @description TEXT_REVISE_TARGET_UNKNOWN: a target is not summary brief|full|section with a number or an analysis block of steps 1-4, or a target is repeated in the request; TEXT_REVISE_NOTHING_TO_DO: without a remark there is nothing to revise, reason - no_keys_for_target, no_seo_core, all_keys_taken (checked in this order) */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Book version not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description TEXT_REVISE_NO_TEXT: a target has no saved text; TEXT_REVISE_TARGET_BUSY: a target is being revised or waits for a decision in the open revise run of the version; LLM_NO_PRICE; LLM_STAGE_DISABLED */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  TextReviseController_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        draftId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TextReviseDto'];
+        };
+      };
+      /** @description Revision run not found (of another version too) */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

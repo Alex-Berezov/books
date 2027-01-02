@@ -85,7 +85,7 @@ function chapterSummaries(dossier: unknown, section: PlanSection): string {
 }
 
 /** Герои, хронология и место действия досье - вход полного (`tech.md` §3). */
-function dossierFacts(dossier: unknown): string {
+export function dossierFacts(dossier: unknown): string {
   const d = dossierOf(dossier);
   return JSON.stringify({
     characters: d.characters ?? [],

@@ -706,6 +706,22 @@ describe('runQualityLoop', () => {
     expect(await run(remarksEmpty)).toMatchObject({ attempt: 1, verdict: 'ok', remarks: [] });
   });
 
+  it('reviewRemarkKept: a remark of a code the request did not give is dropped - no redo, verdict ok (F10-1 В8)', async () => {
+    const { llm, calls } = fakeLlm(
+      {
+        [AUTHOR_STAGE]: [{ json: { text: 'clean' }, model: 'z-ai/glm-5.3' }],
+        [REVIEW_STAGE]: [{ json: styleRemark, model: 'openai/gpt-6-luna' }],
+      },
+      ['openai/gpt-6-luna'],
+    );
+    const result = await runQualityLoop(llm, 'op', ctx, {
+      ...spec(() => [], []),
+      reviewRemarkKept: (r) => r.code !== 'STYLE_POOR',
+    });
+    expect(result).toMatchObject({ attempt: 1, verdict: 'ok', remarks: [] });
+    expect(calls.map((c) => c.stage)).toEqual([AUTHOR_STAGE, REVIEW_STAGE]);
+  });
+
   it('a redo without text by the form still counts its paid answers in the cost', async () => {
     const { llm } = fakeLlm(
       {

@@ -87,6 +87,15 @@ function coverageInput(rows: readonly SeoKeywordRank[]) {
   return rows.map((r, i) => ({ id: r.id, phrase: r.phrase, primary: i < SEO_PRIMARY_LIMIT }));
 }
 
+/**
+ * Покрытие по набору страниц (`SeoUsageService.pagesCoverage`): названия версии, по которым
+ * считается «найден», и сводка на страницах; «найден» - на первых `foundPages`.
+ */
+export type SeoPagesCoverage = {
+  names: SeoBookNames | null;
+  of: (pages: readonly string[], foundPages?: number) => SeoCoverage;
+};
+
 /** Страницы принятого текста раздела: по ключу сущности (`undefined` — раздел версии целиком). */
 type AcceptedPages = Array<{ key: string | undefined; pages: string[]; foundPages?: number }>;
 
@@ -173,13 +182,31 @@ export class SeoUsageService implements OnModuleDestroy {
     pages: readonly string[],
     opts: { entityKey?: string; foundPages?: number; db?: CoverageReader } = {},
   ): Promise<{ coverage: SeoCoverage | null; names: SeoBookNames | null }> {
+    const cover = await this.pagesCoverage(versionId, language, target, opts);
+    return cover
+      ? { coverage: cover.of(pages, opts.foundPages), names: cover.names }
+      : { coverage: null, names: null };
+  }
+
+  /**
+   * Покрытие по набору страниц: ключи раздела и названия версии читаются один раз, сводка
+   * считается на любом наборе страниц тем же правилом, что `draftCoverage` (ход «Revise» сверяет
+   * было/стало на одних ключах, `F10-1`). Ключей нет - `null`. Внутри транзакции `db` - её `tx` (B09).
+   */
+  async pagesCoverage(
+    versionId: string,
+    language: Language,
+    target: SeoUsageTarget,
+    opts: { entityKey?: string; db?: CoverageReader } = {},
+  ): Promise<SeoPagesCoverage | null> {
     const db = opts.db ?? this.prisma;
     const rows = await rankedKeywords(db, versionId, target, opts.entityKey);
-    if (rows.length === 0) return { coverage: null, names: null };
+    if (rows.length === 0) return null;
     const book = await bookNames(db, versionId);
+    const inputs = coverageInput(rows);
     return {
-      coverage: seoCoverage(pages, language, coverageInput(rows), opts.foundPages, new Set(), book),
       names: book,
+      of: (pages, foundPages) => seoCoverage(pages, language, inputs, foundPages, new Set(), book),
     };
   }
 

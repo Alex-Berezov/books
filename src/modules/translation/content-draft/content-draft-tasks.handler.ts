@@ -22,6 +22,7 @@ import { WorldWriteHandler, worldWriteTaskInput } from '../world-write/world-wri
 import { seoCoreWriteTaskInput } from '../seo-core-write/seo-core-write.handler';
 import { seoMetaWriteTaskInput } from '../seo-meta-write/seo-meta-write.handler';
 import { faqWriteTaskInput } from '../faq-write/faq-write.handler';
+import { textReviseTaskInput, TextReviseHandler } from '../text-revise/text-revise.handler';
 
 /** Задача хода своего вида (Л1 `F07-1a`): задача заготовки отбила бы строку чужого вида. */
 const RUN_TASK: Record<RunKind, typeof analysisWriteTaskInput> = {
@@ -31,6 +32,8 @@ const RUN_TASK: Record<RunKind, typeof analysisWriteTaskInput> = {
   seo_core_write: seoCoreWriteTaskInput,
   seo_meta_write: seoMetaWriteTaskInput,
   faq_write: faqWriteTaskInput,
+  // Строка «Revise» строится целями: задача цели - с её номером, по отметке операции (`regenResume`).
+  text_revise: (row, operationId, index) => textReviseTaskInput(row, operationId, index ?? 0),
 };
 
 /** Обработчик хода с перегенерациями: «Continue» и отмена её операции. */
@@ -55,6 +58,7 @@ export class ContentDraftTasksHandler implements LlmOperationKindHandler {
     private readonly summaryWrite: SummaryWriteHandler,
     private readonly analysisWrite: AnalysisWriteHandler,
     private readonly worldWrite: WorldWriteHandler,
+    private readonly textRevise: TextReviseHandler,
   ) {}
 
   /**
@@ -66,6 +70,7 @@ export class ContentDraftTasksHandler implements LlmOperationKindHandler {
       summary_write: this.summaryWrite,
       analysis_write: this.analysisWrite,
       world_write: this.worldWrite,
+      text_revise: this.textRevise,
     };
   }
 
@@ -84,6 +89,9 @@ export class ContentDraftTasksHandler implements LlmOperationKindHandler {
   async resumeTasks(op: LlmOperation): Promise<EnqueueTaskInput[]> {
     const row = await this.prisma.contentDraft.findUnique({ where: { operationId: op.id } });
     if (!row) return isRunOperation(op) ? [] : this.regenResume(op);
+    // Строка «Revise» (`F10-1`, В1) - `ready` сразу, её операция - операция первой цели: цель
+    // продолжается по отметке операции, как перегенерация, а не «строка не строится».
+    if (row.kind === 'text_revise') return this.textRevise.regenResume(op);
     if (row.status !== 'building') return [];
     // Ход - своей задачей по таблице вида; строка снятого вида - задачей, которая её отбросит.
     return isRunKind(row.kind) ? [RUN_TASK[row.kind](row, row.operationId)] : [draftTaskInput(row)];
