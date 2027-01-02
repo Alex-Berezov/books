@@ -5,6 +5,7 @@ import {
   reviseReviewRequest,
 } from './text-revise.prompts';
 import { ReviseTarget } from './text-revise.data';
+import { promptText } from './text-revise.sources';
 import { DraftRemark } from '../draft-quality/text-checks';
 
 /**
@@ -43,6 +44,15 @@ const lengthRemark: DraftRemark = { code: 'REVISE_LENGTH', where: 'x', note: 'y'
 const factRemark: DraftRemark = { code: 'FACT_UNSUPPORTED', where: 'x', note: 'y', by: 'model' };
 
 describe('text-revise prompts (F10-1)', () => {
+  it('F10-1a п.3: факт facts.* - в промпт простым текстом, ответ - простым текстом, не JSON', () => {
+    const fact: ReviseTarget = { kind: 'analysis', block: 'facts.settingPlace' };
+    expect(promptText(fact, 'Paris')).toBe('Paris');
+    expect(promptText(MAIN_IDEA, { text: 'Idea.' })).toContain('"text": "Idea."');
+    expect(systemOf(fact)).toContain('plain text, not JSON');
+    expect(systemOf(fact)).not.toContain('whole JSON of the block');
+    expect(systemOf(MAIN_IDEA)).toContain('whole JSON of the block');
+  });
+
   it('the common rule carries no D9; the summary and the analysis rules ban the site, free reading and audio outright', () => {
     expect(REVISE_RULE).not.toMatch(/free|audio/u);
     for (const target of [FULL, MAIN_IDEA]) {

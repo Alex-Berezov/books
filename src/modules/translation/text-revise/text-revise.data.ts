@@ -2,7 +2,12 @@ import { Prisma } from '@prisma/client';
 import { isRecord } from '../../../shared/prisma/json-record.util';
 import type { SeoPromptKeywords } from '../../seo-core/prompt-keywords';
 import { SeoCoverage, seoCoverageOf } from '../../seo-core/seo-coverage';
-import { AnalysisTarget, blockPrint, STEP_TARGETS } from '../analysis-write/analysis-write.data';
+import {
+  AnalysisTarget,
+  blockPrint,
+  factField,
+  STEP_TARGETS,
+} from '../analysis-write/analysis-write.data';
 import { DRAFT_DATA_INVALID } from '../content-draft/content-draft.constants';
 import { intOf, oneOf, remarksReader, reviewReader, stringOf } from '../draft-quality/draft-record';
 import { QualityLoopResume, ReviewState } from '../draft-quality/quality-loop';
@@ -30,6 +35,10 @@ export type ReviseSummaryTarget =
   | { kind: 'summary'; part: 'section'; number: number };
 
 export type ReviseTarget = ReviseSummaryTarget | { kind: 'analysis'; block: AnalysisTarget };
+
+/** Цель - подполе `facts.*` анализа: его значение строка, а не JSON-блок (`factField`). */
+export const isFactBlock = (target: ReviseTarget): boolean =>
+  target.kind === 'analysis' && factField(target.block) !== null;
 
 /** Цель из тела запроса или из данных хода; не из списка хода - `null`. */
 export function reviseTargetOf(v: unknown): ReviseTarget | null {

@@ -12,7 +12,7 @@ import { SummaryWriteFields } from '../summary-write/summary-write.fields';
 import { stageEstimatorFor } from '../llm-model-checks';
 import { ReviseItem } from './text-revise.data';
 import { TextReviseHandler } from './text-revise.handler';
-import { parseTargets, targetLimits, TextReviseService } from './text-revise.service';
+import { targetLimits, TextReviseService } from './text-revise.service';
 
 // Деньги старта без модели: оценщик автора - по очереди целей, проверяющая - ноль.
 jest.mock('../llm-model-checks', () => ({ stageEstimatorFor: jest.fn() }));
@@ -398,7 +398,7 @@ describe('TextReviseService start money (F10-1, Q1)', () => {
     // Оценки целей с девятым знаком: 1.000000004 и 0.500000002 (автор × 2 прохода).
     const money = [0.500000002, 0.250000001];
     const est = withMoney(setup(), money);
-    const hint = await est.service.estimate('v1', JSON.stringify([FULL, BRIEF]), 'x');
+    const hint = await est.service.estimate('v1', [FULL, BRIEF], 'x');
     expect(hint.stageUsd).toBe('1.50000002');
     expect(hint.targets.map((t) => t.usd)).toEqual(['1.00000001', '0.50000001']);
     const s = withMoney(setup(), money);
@@ -408,7 +408,7 @@ describe('TextReviseService start money (F10-1, Q1)', () => {
     expect(limitsOf(s.llm)).toEqual(['1.00000001', '0.50000001']);
     // Одна цель: подсказка не округляется ниже оценки - её сумма не даёт 400.
     const one = withMoney(setup(), [0.500000002]);
-    const oneHint = await one.service.estimate('v1', JSON.stringify([FULL]), 'x');
+    const oneHint = await one.service.estimate('v1', [FULL], 'x');
     expect(oneHint.stageUsd).toBe('1.00000001');
     const oneStart = withMoney(setup(), [0.500000002]);
     await expect(
@@ -495,55 +495,23 @@ describe('TextReviseService repeated and busy targets (F10-1, Q4)', () => {
     const section = { kind: 'summary', part: 'section', number: 1 } as const;
     withRow(prisma, [stored({ target: section, outcome: 'proposed' })]);
     // Замечание из пробелов - нет замечания: раздел без замечания - 400, а не 409 цели строки.
-    await expect(
-      reasonOf(service.estimate('v1', JSON.stringify([section]), '   ')),
-    ).resolves.toMatchObject({ code: 'TEXT_REVISE_NOTHING_TO_DO', reason: 'no_keys_for_target' });
+    await expect(reasonOf(service.estimate('v1', [section], '   '))).resolves.toMatchObject({
+      code: 'TEXT_REVISE_NOTHING_TO_DO',
+      reason: 'no_keys_for_target',
+    });
   });
 
   it('the estimate refuses a busy target the same way, without a lock', async () => {
     const { service, prisma } = setup();
     const { tx } = withRow(prisma, [stored({ outcome: 'proposed' })]);
-    const targets = JSON.stringify([FULL]);
+    const targets = [FULL];
     await expect(reasonOf(service.estimate('v1', targets, 'x'))).resolves.toMatchObject({
       code: 'TEXT_REVISE_TARGET_BUSY',
     });
     expect(tx.$queryRaw).not.toHaveBeenCalled();
-    await expect(
-      reasonOf(service.estimate('v1', JSON.stringify([FULL, FULL]), 'x')),
-    ).resolves.toMatchObject({ code: 'TEXT_REVISE_TARGET_UNKNOWN' });
-  });
-});
-
-describe('parseTargets (the estimate query)', () => {
-  const codeOf = (raw: string) => {
-    try {
-      parseTargets(raw);
-      return null;
-    } catch (error) {
-      return (error as { response?: { code?: string } }).response?.code ?? null;
-    }
-  };
-
-  it('not JSON, not an array, empty, more than 20 or a repeat - 400 TEXT_REVISE_TARGET_UNKNOWN', () => {
-    const many = JSON.stringify(
-      Array.from({ length: 21 }, (_, i) => ({ kind: 'summary', part: 'section', number: i + 1 })),
-    );
-    for (const raw of [
-      'not json',
-      '{"kind":"summary"}',
-      '[]',
-      many,
-      JSON.stringify([FULL, FULL]),
-    ]) {
-      expect(codeOf(raw)).toBe('TEXT_REVISE_TARGET_UNKNOWN');
-    }
-    expect(parseTargets(JSON.stringify([FULL, BRIEF]))).toEqual([FULL, BRIEF]);
-    const twenty = Array.from({ length: 20 }, (_, i) => ({
-      kind: 'summary',
-      part: 'section',
-      number: i + 1,
-    }));
-    expect(parseTargets(JSON.stringify(twenty))).toHaveLength(20);
+    await expect(reasonOf(service.estimate('v1', [FULL, FULL], 'x'))).resolves.toMatchObject({
+      code: 'TEXT_REVISE_TARGET_UNKNOWN',
+    });
   });
 });
 

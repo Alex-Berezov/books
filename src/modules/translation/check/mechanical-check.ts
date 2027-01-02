@@ -108,7 +108,7 @@ function significantWords(form: string): string[] {
  * Склоняет имена из пяти языков сайта только русский: в остальных форма имени в тексте - то же
  * слово (притяжательное «Mark's» режется апострофом на «mark» и «s»).
  */
-const INFLECTING: ReadonlySet<Language> = new Set(['ru']);
+export const INFLECTING: ReadonlySet<Language> = new Set(['ru']);
 /** Окончание имени, снимаемое перед сравнением: «Мария» - «Мари», «Анна» - «Анн». */
 const NAME_ENDING = /[аяоеиыуюь]$/u;
 /** Падежное окончание не длиннее этого: «Анн-ой», «Бориса», «Марию». */
@@ -117,7 +117,7 @@ const CASE_ENDING_MAX = 3;
 const INFLECTED_NAME_MIN = 4;
 
 /** Слово текста - форма слова имени: целиком или (у склоняющего языка) основа с падежом. */
-function wordForm(nameWord: string, word: string, inflecting: boolean): boolean {
+export function wordForm(nameWord: string, word: string, inflecting: boolean): boolean {
   if (word === nameWord) return true;
   if (!inflecting || nameWord.length < INFLECTED_NAME_MIN) return false;
   const base = nameWord.replace(NAME_ENDING, '');

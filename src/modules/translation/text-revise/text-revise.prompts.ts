@@ -7,7 +7,7 @@ import { FENCE_RULE, fenceAll, remarksPart } from '../fenced-data';
 import { Redo, reviewShapeOf } from '../draft-quality/quality-loop';
 import { DraftRemark, DraftRemarkCode } from '../draft-quality/text-checks';
 import { TEXT_REVISE_REVIEW_STAGE, TEXT_REVISE_WRITE_STAGE } from './text-revise.constants';
-import { ReviseTarget } from './text-revise.data';
+import { isFactBlock, ReviseTarget } from './text-revise.data';
 
 /**
  * Промпты хода «Revise» (`F10-1`; `features/F10-text-revision/tech.md` §3 п.2): правило правки,
@@ -93,6 +93,12 @@ function kindRule(target: ReviseTarget): string {
     return (
       'The text is a retelling: present tense of narration, third person, the neutral tone of the ' +
       `editors. ${NO_FREE_AUDIO_RULE} Answer with the whole revised HTML of the text in the same markup.`
+    );
+  }
+  if (isFactBlock(target)) {
+    return (
+      'The text is one short fact of the analysis page: plain text, not JSON. Keep it one short ' +
+      `phrase of the same kind. ${NO_FREE_AUDIO_RULE} Answer in value with the revised text only.`
     );
   }
   return (

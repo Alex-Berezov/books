@@ -3314,10 +3314,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Upper cost estimate of revising the targets: per target (author + reviewer) × 2 and the default limit; the same checks as the start */
-    get: operations['TextReviseController_estimate'];
+    get?: never;
     put?: never;
-    post?: never;
+    /** Upper cost estimate of revising the targets: per target (author + reviewer) × 2 and the default limit; the same checks as the start */
+    post: operations['TextReviseController_estimate'];
     delete?: never;
     options?: never;
     head?: never;
@@ -10502,6 +10502,11 @@ export interface components {
       /** @example Who is Stolz? */
       question: string;
     };
+    EstimateTextReviseDto: {
+      /** @description What the editor asks to change in every target: it goes to the author prompt */
+      remark?: string;
+      targets: components['schemas']['TextReviseTargetDto'][];
+    };
     ExistingAuthorDto: {
       /**
        * @description Author UUID
@@ -15761,7 +15766,8 @@ export interface components {
         | 'REVISE_LOST_ELEMENT'
         | 'REVISE_TOO_WIDE'
         | 'REVISE_OVERSPAM'
-        | 'LENGTH_OUT';
+        | 'LENGTH_OUT'
+        | 'STRUCTURE_BROKEN';
       /** @description What is wrong, in English */
       note: string;
       /** @description A short fragment of the text */
@@ -25085,19 +25091,18 @@ export interface operations {
   };
   TextReviseController_estimate: {
     parameters: {
-      query: {
-        /** @description The targets as a JSON array, the same form as targets of the start */
-        targets: string;
-        /** @description The editor remark: without it a section of the summary has nothing to revise */
-        remark?: string;
-      };
+      query?: never;
       header?: never;
       path: {
         id: string;
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EstimateTextReviseDto'];
+      };
+    };
     responses: {
       200: {
         headers: {

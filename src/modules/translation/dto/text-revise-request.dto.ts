@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -24,9 +24,6 @@ import { REVISE_BLOCKS } from '../text-revise/text-revise.data';
  * цели проверяет сервис: не из списка хода - 400 `TEXT_REVISE_TARGET_UNKNOWN` с кодом, а не общий
  * отказ формы.
  */
-
-/** Длина параметра `targets` оценки: 20 целей JSON с запасом. */
-const TARGETS_QUERY_MAX = 4000;
 
 export class TextReviseTargetDto {
   @ApiProperty({ enum: ['summary', 'analysis'], description: 'Tab of the text' })
@@ -90,25 +87,8 @@ export class StartTextReviseDto {
   limitUsd?: string;
 }
 
-export class TextReviseEstimateQueryDto {
-  @ApiProperty({
-    type: String,
-    maxLength: TARGETS_QUERY_MAX,
-    description: 'The targets as a JSON array, the same form as targets of the start',
-    example: '[{"kind":"summary","part":"brief"},{"kind":"analysis","block":"mainIdea"}]',
-  })
-  @IsString()
-  @MaxLength(TARGETS_QUERY_MAX)
-  targets!: string;
-
-  @ApiPropertyOptional({
-    type: String,
-    maxLength: REGEN_REMARK_MAX,
-    description: 'The editor remark: without it a section of the summary has nothing to revise',
-  })
-  @IsOptional()
-  @Trim()
-  @IsString()
-  @MaxLength(REGEN_REMARK_MAX)
-  remark?: string;
-}
+/** Тело оценки: те же цели и то же замечание, что у старта (`REGEN_REMARK_MAX`), без лимита. */
+export class EstimateTextReviseDto extends PickType(StartTextReviseDto, [
+  'targets',
+  'remark',
+] as const) {}

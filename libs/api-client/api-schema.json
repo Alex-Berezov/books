@@ -14286,6 +14286,27 @@
         ],
         "type": "object"
       },
+      "EstimateTextReviseDto": {
+        "properties": {
+          "remark": {
+            "description": "What the editor asks to change in every target: it goes to the author prompt",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/TextReviseTargetDto"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "type": "object"
+      },
       "ExistingAuthorDto": {
         "properties": {
           "id": {
@@ -30613,7 +30634,8 @@
               "REVISE_LOST_ELEMENT",
               "REVISE_TOO_WIDE",
               "REVISE_OVERSPAM",
-              "LENGTH_OUT"
+              "LENGTH_OUT",
+              "STRUCTURE_BROKEN"
             ],
             "type": "string"
           },
@@ -49753,7 +49775,7 @@
       }
     },
     "/admin/versions/{id}/revisions/estimate": {
-      "get": {
+      "post": {
         "operationId": "TextReviseController_estimate",
         "parameters": [
           {
@@ -49764,29 +49786,18 @@
               "format": "uuid",
               "type": "string"
             }
-          },
-          {
-            "description": "The targets as a JSON array, the same form as targets of the start",
-            "in": "query",
-            "name": "targets",
-            "required": true,
-            "schema": {
-              "example": "[{\"kind\":\"summary\",\"part\":\"brief\"},{\"kind\":\"analysis\",\"block\":\"mainIdea\"}]",
-              "maxLength": 4000,
-              "type": "string"
-            }
-          },
-          {
-            "description": "The editor remark: without it a section of the summary has nothing to revise",
-            "in": "query",
-            "name": "remark",
-            "required": false,
-            "schema": {
-              "maxLength": 2000,
-              "type": "string"
-            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EstimateTextReviseDto"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

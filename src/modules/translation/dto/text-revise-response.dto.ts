@@ -26,6 +26,7 @@ export const TEXT_REVISE_REMARK_CODES = [
   'REVISE_TOO_WIDE',
   'REVISE_OVERSPAM',
   'LENGTH_OUT',
+  'STRUCTURE_BROKEN',
 ] as const satisfies readonly DraftRemarkCode[];
 
 export class TextReviseTargetResponseDto {

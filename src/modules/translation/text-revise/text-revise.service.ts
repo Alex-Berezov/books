@@ -54,7 +54,6 @@ import { SummaryWriteFields } from '../summary-write/summary-write.fields';
 import { lockVersionRow } from '../version-lock';
 import {
   REVISE_ROW_TARGETS_MAX,
-  REVISE_TARGETS_MAX,
   ReviseNothingReason,
   TEXT_REVISE_ITEM_NOT_PROPOSED,
   TEXT_REVISE_ITEM_UNKNOWN,
@@ -199,12 +198,12 @@ export class TextReviseService {
   /** Оценка целей: те же проверки 400/409, что у старта, и те же запросы, что уйдут модели. */
   async estimate(
     versionId: string,
-    rawTargets: string,
+    rawTargets: readonly unknown[],
     rawRemark: string | undefined,
   ): Promise<TextReviseEstimateDto> {
     const version = await this.version(versionId);
     const remark = rawRemark?.trim() || null;
-    const targets = parseTargets(rawTargets);
+    const targets = requestTargets(rawTargets);
     // Те же отказы и в том же порядке, что у старта: сначала цели (400/409 вида), потом цель
     // открытой строки - 409 (Q4), здесь без замка.
     const prepared = await this.prepareAll(version, targets, remark);
@@ -238,7 +237,7 @@ export class TextReviseService {
   ): Promise<TextReviseDto> {
     const version = await this.version(versionId);
     const remark = input.remark?.trim() || null;
-    const targets = uniqueTargets(input.targets.map((t) => reviseTargetOf(t) ?? throwUnknown()));
+    const targets = requestTargets(input.targets);
     const prepared = await this.prepareAll(version, targets, remark);
     this.llm.assertEnabled();
     const usd = await this.costs(version, prepared, remark);
@@ -739,19 +738,9 @@ function throwUnknown(): never {
   throw unknownTarget();
 }
 
-/** Цели оценки - JSON строкой параметра: не массив, пусто, больше 20, не цель хода или повтор - 400. */
-export function parseTargets(raw: string): ReviseTarget[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    throw unknownTarget();
-  }
-  if (!Array.isArray(value) || value.length === 0 || value.length > REVISE_TARGETS_MAX) {
-    throw unknownTarget();
-  }
-  return uniqueTargets(value.map((t) => reviseTargetOf(t) ?? throwUnknown()));
-}
+/** Цели тела оценки и старта: не цель хода или повтор - 400 `TEXT_REVISE_TARGET_UNKNOWN`. */
+const requestTargets = (raw: readonly unknown[]): ReviseTarget[] =>
+  uniqueTargets(raw.map((t) => reviseTargetOf(t) ?? throwUnknown()));
 
 /** Повтор цели в запросе по `reviseTargetKey` - 400 `TEXT_REVISE_TARGET_UNKNOWN` (Q4). */
 function uniqueTargets(targets: ReviseTarget[]): ReviseTarget[] {

@@ -19,7 +19,7 @@ import {
  */
 
 /** Границы объёма, слова (`product.md` §2). Границы включительные. */
-const SUMMARY_LENGTH = {
+export const SUMMARY_LENGTH = {
   /** §2.1: раздел. */
   section: { min: 250, max: 700 },
   /** §2.1: текст глав раздела короче - раздел от трети до всей длины этого текста. */
@@ -117,16 +117,7 @@ export function checkStructure(part: StructurePart, text: string): DraftRemark[]
   const remarks: DraftRemark[] = [];
   const paragraphs = blocksOf(text);
   const textBlocks = textBlocksOf(text);
-  const first = firstSentence(textBlocks);
-  if (first.length > FIRST_SENTENCE_MAX_CHARS) {
-    remarks.push(
-      codeRemark(
-        'STRUCTURE_BROKEN',
-        first,
-        `The first sentence has ${first.length} characters; keep it within ${FIRST_SENTENCE_MAX_CHARS}.`,
-      ),
-    );
-  }
+  remarks.push(...firstSentenceRemarks(firstSentence(textBlocks)));
   const subheadings = paragraphs.length - textBlocks.length;
   if (part.target === 'full') {
     if (paragraphs.length > 0 && isSubheading(paragraphs[0])) {
@@ -171,6 +162,22 @@ export function checkStructure(part: StructurePart, text: string): DraftRemark[]
   }
   return remarks;
 }
+
+/** `STRUCTURE_BROKEN`: первое предложение длиннее `FIRST_SENTENCE_MAX_CHARS` (§3). */
+export function firstSentenceRemarks(first: string): DraftRemark[] {
+  return first.length > FIRST_SENTENCE_MAX_CHARS
+    ? [
+        codeRemark(
+          'STRUCTURE_BROKEN',
+          first,
+          `The first sentence has ${first.length} characters; keep it within ${FIRST_SENTENCE_MAX_CHARS}.`,
+        ),
+      ]
+    : [];
+}
+
+/** Первое предложение текста (`checkStructure`): первого блока текста, не подзаголовка. */
+export const firstSentenceOf = (text: string): string => firstSentence(textBlocksOf(text));
 
 /** Блоки текста без подзаголовков. */
 function textBlocksOf(text: string): string[] {

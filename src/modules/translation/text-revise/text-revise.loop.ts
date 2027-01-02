@@ -72,6 +72,7 @@ export async function reviseLoopInput(
   const spamBefore = new Set(spamOf(coverage(item.before)));
   const checkInput: ReviseCheckInput = {
     target,
+    language,
     before: item.before,
     remark: item.remark,
     names: characterNames(stored),

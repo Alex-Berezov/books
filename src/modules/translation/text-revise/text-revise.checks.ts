@@ -1,4 +1,8 @@
+import { Language } from '@prisma/client';
 import { stableJson } from '../../../shared/json/stable-json';
+import { BOOK_ANALYSIS_LIMITS } from '../../book-analysis/dto/book-analysis-blocks.dto';
+import { INFLECTING, wordForm } from '../check/mechanical-check';
+import { wordsIn } from '../final-check/final-check-code';
 import { isRecord } from '../../../shared/prisma/json-record.util';
 import { sanitizeRichHtml } from '../../../shared/sanitize/rich-html';
 import { isServiceField, jsonTexts, pageText } from '../../seo-core/seo-pages';
@@ -11,15 +15,20 @@ import {
   quotedFragments,
   wordCount,
 } from '../draft-quality/text-checks';
-import { checkLength } from '../summary-write/summary-checks';
-import { ReviseTarget } from './text-revise.data';
+import {
+  checkLength,
+  firstSentenceOf,
+  firstSentenceRemarks,
+  SUMMARY_LENGTH,
+} from '../summary-write/summary-checks';
+import { isFactBlock, ReviseTarget } from './text-revise.data';
 
 /**
  * Проверки правки кодом (`F10-1`; `features/F10-text-revision/product.md` §4, `tech.md` §3 п.3):
  * сохранность элементов было/стало (`REVISE_LOST_ELEMENT`), длина ±15 % (`REVISE_LENGTH`) и доля
  * изменённых предложений (`REVISE_TOO_WIDE`) у текстов от трёх предложений без замечания (решения
  * арбитра `F10 | F10-1` В7, В8), пределы хода у «Очень кратко» (`LENGTH_OUT`), переспам
- * (`REVISE_OVERSPAM`). Чистые функции: вход - было, стало и то, с чем их сверяют.
+ * (`REVISE_OVERSPAM`), первое предложение full и brief (`STRUCTURE_BROKEN`, `F10-1a`), ответ факта одной строкой. Чистые функции: вход - было, стало и то, с чем их сверяют.
  */
 
 /** Длина стала больше или меньше было на эту долю - `REVISE_LENGTH` (`product.md` §4). */
@@ -61,6 +70,8 @@ export const reviseLongText = (target: ReviseTarget, value: unknown): boolean =>
  */
 export function readRevised(target: ReviseTarget, raw: string): unknown {
   if (target.kind === 'summary') return sanitizeRichHtml(raw.trim());
+  // Подполе `facts.*` - короткая строка: ответ - простой текст, JSON-строка в кавычках тоже годится.
+  if (isFactBlock(target)) return plainFact(raw);
   try {
     return JSON.parse(raw) as unknown;
   } catch {
@@ -68,9 +79,40 @@ export function readRevised(target: ReviseTarget, raw: string): unknown {
   }
 }
 
+/** Ответ по факту: текст как есть; строка JSON в кавычках разбирается в саму строку. */
+function plainFact(raw: string): string {
+  const text = raw.trim();
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === 'string') return parsed.trim();
+    } catch {
+      // не строка JSON - текст как есть
+    }
+  }
+  return text;
+}
+
+/**
+ * Ответ по факту - одна строка простого текста не длиннее поля (`BOOK_ANALYSIS_LIMITS.title`):
+ * пустой, многострочный, с разметкой или JSON - не правка факта, «Accept» записал бы его в поле.
+ */
+function factAnswerRefusal(text: string): string | null {
+  if (text === '') return 'The answer is empty: answer with the revised text of the fact.';
+  if (/[\r\n]/u.test(text)) return 'The fact is one line: answer without line breaks.';
+  if (/<[a-z/!]/iu.test(text)) return 'The fact is plain text: answer without markup.';
+  if (/^[{[]/u.test(text)) return 'The fact is plain text: answer without JSON.';
+  if (text.length > BOOK_ANALYSIS_LIMITS.title) {
+    return `The fact has ${text.length} characters; keep it within ${BOOK_ANALYSIS_LIMITS.title}.`;
+  }
+  return null;
+}
+
 /** Что сверяет код: было, замечание, имена героев, источник длины «Очень кратко», переспам. */
 export interface ReviseCheckInput {
   target: ReviseTarget;
+  /** Язык версии: склоняются ли имена (`INFLECTING`). */
+  language: Language;
   before: unknown;
   remark: string | null;
   /** Имена героев анализа версии. */
@@ -130,12 +172,40 @@ function keyQuoteTexts(value: unknown): string[] {
   return value.map((q) => (isRecord(q) && typeof q.text === 'string' ? q.text : ''));
 }
 
+/**
+ * Сколько раз имя (одно слово или несколько подряд) стоит в тексте: по словам, с учётом повторов.
+ * Форма слова имени - общее правило модуля `wordForm` (механика перевода, `checkNames`; решение
+ * арбитра `F10 | F10-1a круг 3`): ru склоняется по основе, прочие языки - целым словом, апостроф
+ * режет слово («Ann's» - «ann», «s»). Его промахи (ё, й, короткие имена) одинаковы для было и стало.
+ */
+export function nameCount(text: string, name: string, language: Language): number {
+  const parts = wordsIn(name);
+  if (parts.length === 0) return 0;
+  const words = wordsIn(text);
+  const inflecting = INFLECTING.has(language);
+  const sameWord = (word: string, part: string) => wordForm(part, word, inflecting);
+  let found = 0;
+  for (let at = 0; at + parts.length <= words.length; ) {
+    if (parts.every((part, offset) => sameWord(words[at + offset], part))) {
+      found += 1;
+      at += parts.length;
+    } else {
+      at += 1;
+    }
+  }
+  return found;
+}
+
 const lost = (where: string, note: string) => codeRemark('REVISE_LOST_ELEMENT', where, note);
 
 /** `REVISE_LOST_ELEMENT`: цитаты, имена, медиа, ссылки, разметка; у анализа - скелет и цитаты. */
 export function lostElements(input: ReviseCheckInput, after: unknown): DraftRemark[] {
   const { target, before } = input;
   if (after === undefined) return [lost('answer', 'The answer is not the JSON of the block.')];
+  if (isFactBlock(target)) {
+    const refusal = factAnswerRefusal(typeof after === 'string' ? after : '');
+    if (refusal) return [lost('answer', refusal)];
+  }
   const was = visibleText(target, before);
   const now = visibleText(target, after);
   const remarks: DraftRemark[] = [];
@@ -145,10 +215,9 @@ export function lostElements(input: ReviseCheckInput, after: unknown): DraftRema
   for (const q of missing(quotes(now), quotes(was))) {
     remarks.push(lost(q, 'A new quotation was added: a revision never adds quotations.'));
   }
-  const lowerNow = now.toLowerCase();
   for (const name of input.names) {
-    const n = name.trim().toLowerCase();
-    if (n !== '' && was.toLowerCase().includes(n) && !lowerNow.includes(n)) {
+    const wasCount = nameCount(was, name, input.language);
+    if (wasCount > 0 && nameCount(now, name, input.language) < wasCount) {
       remarks.push(lost(name, 'A name of a character was lost: keep every name.'));
     }
   }
@@ -161,6 +230,11 @@ export function lostElements(input: ReviseCheckInput, after: unknown): DraftRema
       for (const src of missing(matches(re, html(before)), matches(re, html(after)))) {
         remarks.push(lost(src, `${what} was lost or changed: keep it as it is.`));
       }
+    }
+    const paragraphs = (v: unknown) =>
+      matches(TAG, html(v)).filter((t) => t.toLowerCase() === 'p').length;
+    if (paragraphs(before) > 0 && paragraphs(after) === 0) {
+      remarks.push(lost('p', 'Every paragraph was removed: keep the text in paragraphs.'));
     }
     const tagsWas = tags(html(before));
     const tagsNow = tags(html(after));
@@ -199,6 +273,17 @@ export function changedSentences(was: readonly string[], now: readonly string[])
   return Math.max(missing(was, now).length, missing(now, was).length);
 }
 
+/**
+ * Первое предложение правки - не длиннее `FIRST_SENTENCE_MAX_CHARS` (`checkStructure` хода пересказа):
+ * оно идёт в description страницы. Правка его не меняла - замечания нет: правило велит оставлять
+ * прочие предложения слово в слово, и длинное первое предложение сохранённого текста не её вина.
+ */
+function firstSentenceCheck(before: unknown, after: string): DraftRemark[] {
+  const first = firstSentenceOf(htmlToParagraphs(after));
+  const was = firstSentenceOf(htmlToParagraphs(typeof before === 'string' ? before : ''));
+  return first === was ? [] : firstSentenceRemarks(first);
+}
+
 /** Проверки правки кодом - все сразу (`QualityLoopSpec.codeCheck`). */
 export function reviseCodeCheck(input: ReviseCheckInput, raw: string): DraftRemark[] {
   const after = readRevised(input.target, raw);
@@ -207,13 +292,18 @@ export function reviseCodeCheck(input: ReviseCheckInput, raw: string): DraftRema
   const was = visibleText(input.target, input.before);
   const now = visibleText(input.target, after);
   const brief = input.target.kind === 'summary' && input.target.part === 'brief';
+  if (input.target.kind === 'summary' && (brief || input.target.part === 'full')) {
+    remarks.push(...firstSentenceCheck(input.before, typeof after === 'string' ? after : ''));
+  }
   if (brief) {
-    // «Очень кратко» - пределы своего хода всегда, доли предложений нет (README U5, В8).
+    // «Очень кратко» - пределы своего хода всегда, доли предложений нет (README U5, В8). Без
+    // сохранённого полного - абсолютные пределы хода (`fullFrom`: как от длинного полного), не слова
+    // самого текста (решение арбитра `F10 | F10-1a п.1`).
     remarks.push(
       ...checkLength(
         'brief',
         htmlToParagraphs(typeof after === 'string' ? after : ''),
-        input.briefSource ?? wordCount(was),
+        input.briefSource ?? SUMMARY_LENGTH.brief.fullFrom,
       ),
     );
   } else {

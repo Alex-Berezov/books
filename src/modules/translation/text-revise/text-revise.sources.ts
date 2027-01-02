@@ -16,7 +16,7 @@ import { hasVisibleText, sectionChapters } from '../summary-write/summary-source
 import { fieldPrint, sectionPrint } from '../summary-write/summary-write.data';
 import { sectionCoverage } from '../summary-write/summary-write.fields';
 import { dossierFacts } from '../summary-write/summary-write.parts';
-import { ReviseTarget } from './text-revise.data';
+import { isFactBlock, ReviseTarget } from './text-revise.data';
 
 /**
  * Что правит ход «Revise» (`F10-1`): сохранённый текст цели и его отпечаток, страницы покрытия со
@@ -63,9 +63,12 @@ export async function savedTarget(
   return { value, print: fieldPrint(value), hasText: hasText === true && hasVisibleText(value) };
 }
 
-/** Текст цели в промпт: HTML пересказа как есть, блок анализа - JSON. */
+/**
+ * Текст цели в промпт: HTML пересказа и строка подполя `facts.*` как есть, блок анализа - JSON
+ * (строка в JSON-кавычках модель вернула бы простым текстом - `REVISE_LOST_ELEMENT`).
+ */
 export const promptText = (target: ReviseTarget, value: unknown): string =>
-  target.kind === 'summary'
+  target.kind === 'summary' || isFactBlock(target)
     ? typeof value === 'string'
       ? value
       : ''

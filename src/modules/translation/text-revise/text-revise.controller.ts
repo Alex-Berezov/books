@@ -7,7 +7,6 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
-  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -26,7 +25,7 @@ import {
 import { Role, Roles } from '../../../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
-import { StartTextReviseDto, TextReviseEstimateQueryDto } from '../dto/text-revise-request.dto';
+import { EstimateTextReviseDto, StartTextReviseDto } from '../dto/text-revise-request.dto';
 import {
   NOTHING_TO_DO_REASONS,
   TextReviseDto,
@@ -56,8 +55,9 @@ const TARGET_CONFLICTS =
 export class TextReviseController {
   constructor(private readonly revise: TextReviseService) {}
 
-  // Литеральный маршрут - выше `:draftId`.
-  @Get('estimate')
+  // POST с телом, а не GET: замечание в 2000 знаков в query (percent-encoding) упирается в заголовки.
+  @Post('estimate')
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
       'Upper cost estimate of revising the targets: per target (author + reviewer) × 2 and the default limit; the same checks as the start',
@@ -69,9 +69,9 @@ export class TextReviseController {
   @ApiConflictResponse({ description: TARGET_CONFLICTS })
   estimate(
     @Param('id', ParseUUIDPipe) id: string,
-    @Query() query: TextReviseEstimateQueryDto,
+    @Body() dto: EstimateTextReviseDto,
   ): Promise<TextReviseEstimateDto> {
-    return this.revise.estimate(id, query.targets, query.remark);
+    return this.revise.estimate(id, dto.targets, dto.remark);
   }
 
   @Post()

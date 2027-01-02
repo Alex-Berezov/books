@@ -297,17 +297,17 @@ describe('Revise «Revise» (e2e)', () => {
 
   it('access: a content manager starts and reads, a reader gets 403; Accept is admin only', async () => {
     const versionId = await versionWithSummary();
-    const targets = encodeURIComponent(JSON.stringify([FULL]));
-    await auth(http().get(`${base(versionId)}/estimate?targets=${targets}`), 'user').expect(403);
+    await auth(http().post(`${base(versionId)}/estimate`), 'user')
+      .send({ targets: [FULL] })
+      .expect(403);
     await start(versionId, { targets: [FULL] }, 'user').expect(403);
     await http()
       .post(base(versionId))
       .send({ targets: [FULL] })
       .expect(401);
-    const estimate = await auth(
-      http().get(`${base(versionId)}/estimate?targets=${targets}`),
-      'cm',
-    ).expect(200);
+    const estimate = await auth(http().post(`${base(versionId)}/estimate`), 'cm')
+      .send({ targets: [FULL] })
+      .expect(200);
     expect(estimate.body.targets).toEqual([
       expect.objectContaining({
         target: { kind: 'summary', part: 'full', number: null, block: null },
@@ -321,6 +321,35 @@ describe('Revise «Revise» (e2e)', () => {
     const ready = await runOf(versionId, run.id);
     expect(ready.items[0].outcome).toBe('proposed');
     await accept(ready, 0, {}, 'cm').expect(403);
+  });
+
+  it('the estimate is a POST with a body: a ru remark of 2000 characters passes, the body form bounds the targets (F10-1a п.7)', async () => {
+    const versionId = await versionWithSummary();
+    const estimate = (body: object) =>
+      auth(http().post(`${base(versionId)}/estimate`), 'cm').send(body);
+    // В GET это замечание в query (percent-encoding) упиралось в заголовки: 431/400 без кода.
+    await estimate({ targets: [FULL], remark: 'Я'.repeat(2000) }).expect(200);
+    await estimate({ targets: [FULL], remark: 'Я'.repeat(2001) }).expect(400);
+    // Отказ формы тела - общий 400 без кода: пусто, больше 20, не массив, лишнее поле limitUsd.
+    const sections = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ kind: 'summary', part: 'section', number: i + 1 }));
+    for (const body of [
+      { targets: [] },
+      { targets: sections(21) },
+      { targets: 'x' },
+      { targets: [FULL], limitUsd: '1' },
+    ]) {
+      expect((await estimate(body).expect(400)).body.code).toBeUndefined();
+    }
+    // 20 целей форма пропускает: повтор последней цели отказывает уже разбор целей - кодом.
+    const twenty = [...sections(19), { kind: 'summary', part: 'section', number: 1 }];
+    expect((await estimate({ targets: twenty }).expect(400)).body.code).toBe(
+      'TEXT_REVISE_TARGET_UNKNOWN',
+    );
+    // Цель не из списка хода - тот же код.
+    expect(
+      (await estimate({ targets: [{ kind: 'analysis', block: 'sources' }] }).expect(400)).body.code,
+    ).toBe('TEXT_REVISE_TARGET_UNKNOWN');
   });
 
   it('the revision edits the saved text (not a proposal of the summary run); the version is untouched until Accept; Admin Accept writes the field and recounts coverage', async () => {
@@ -366,10 +395,12 @@ describe('Revise «Revise» (e2e)', () => {
     expect((await start(versionId, { targets: [FULL], remark: 'x' }).expect(409)).body.code).toBe(
       'TEXT_REVISE_TARGET_BUSY',
     );
-    const again = encodeURIComponent(JSON.stringify([FULL]));
     expect(
-      (await auth(http().get(`${base(versionId)}/estimate?targets=${again}&remark=x`)).expect(409))
-        .body.code,
+      (
+        await auth(http().post(`${base(versionId)}/estimate`))
+          .send({ targets: [FULL], remark: 'x' })
+          .expect(409)
+      ).body.code,
     ).toBe('TEXT_REVISE_TARGET_BUSY');
     expect((await runOf(versionId, run.id)).items).toHaveLength(1);
 

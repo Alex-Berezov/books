@@ -1,5 +1,6 @@
 import {
   changedSentences,
+  nameCount,
   readRevised,
   ReviseCheckInput,
   reviseCodeCheck,
@@ -19,6 +20,7 @@ const BRIEF: ReviseTarget = { kind: 'summary', part: 'brief' };
 
 const input = (patch: Partial<ReviseCheckInput> = {}): ReviseCheckInput => ({
   target: FULL,
+  language: 'en',
   before: '',
   remark: null,
   names: [],
@@ -160,6 +162,142 @@ describe('text-revise checks (F10-1)', () => {
       expect(codes(input({ target: QUOTES, before: block }), 'not json')).toEqual([
         'REVISE_LOST_ELEMENT',
       ]);
+    });
+  });
+
+  describe('F10-1a', () => {
+    it('reviseLongText на блоке анализа: три предложения в текстах блока - длинный', () => {
+      const idea: ReviseTarget = { kind: 'analysis', block: 'mainIdea' };
+      expect(reviseLongText(idea, { text: 'One here. Two here.' })).toBe(false);
+      expect(reviseLongText(idea, { text: 'One here. Two here. Three here.' })).toBe(true);
+    });
+
+    describe('п.1: «Очень кратко» без сохранённого полного - абсолютные пределы хода (арбитр F10-1a п.1)', () => {
+      /** Абзацы по `words` слов: пределы хода без полного - 600..1200 слов, 5..10 абзацев. */
+      const paragraphs = (count: number, words: number) =>
+        Array.from(
+          { length: count },
+          (_, i) => `<p>${`Word${i} is here. `.repeat(Math.round(words / 3)).trim()}</p>`,
+        ).join('');
+      const saved = paragraphs(6, 140);
+      const brief = (remark: string | null) =>
+        input({ target: BRIEF, before: saved, briefSource: null, remark });
+
+      it('в пределах без замечания и с ним - чисто, доли предложений нет', () => {
+        expect(codes(brief(null), paragraphs(6, 120))).toEqual([]);
+        expect(codes(brief('Livelier'), paragraphs(6, 120))).toEqual([]);
+      });
+
+      it('слов вне 600..1200 - LENGTH_OUT и без замечания, и с ним', () => {
+        expect(codes(brief(null), paragraphs(6, 50))).toContain('LENGTH_OUT');
+        expect(codes(brief('Longer please'), paragraphs(6, 250))).toContain('LENGTH_OUT');
+      });
+
+      it('абзацев вне 5..10 - LENGTH_OUT', () => {
+        expect(codes(brief('Livelier'), paragraphs(2, 400))).toContain('LENGTH_OUT');
+      });
+    });
+
+    it('п.2: имя по словам общим правилом wordForm: падеж ru не потеря, Ann не внутри Annabel, счёт вхождений', () => {
+      const ru = (patch: Partial<ReviseCheckInput>) => input({ language: 'ru', ...patch });
+      expect(
+        codes(
+          ru({ before: '<p>Анна пришла домой.</p>', names: ['Анна'] }),
+          '<p>Анну увидели дома.</p>',
+        ),
+      ).toEqual([]);
+      expect(nameCount('Аннушка пришла', 'Анна', 'ru')).toBe(0);
+      // Падежи фамилий и многословное имя (круг 2).
+      expect(nameCount('Соня говорит с Раскольниковым', 'Раскольников', 'ru')).toBe(1);
+      expect(nameCount('рядом с Онегиным', 'Онегин', 'ru')).toBe(1);
+      expect(nameCount('Анны Карениной нет', 'Анна Каренина', 'ru')).toBe(1);
+      // Латиница не склоняется: целым словом.
+      expect(nameCount('Annabel came and Ann left', 'Ann', 'en')).toBe(1);
+      expect(nameCount('Annabel came', 'Ann', 'en')).toBe(0);
+      // Апостроф режет слово: притяжательная форма и элизия - то же имя.
+      expect(nameCount("Ann's house", 'Ann', 'en')).toBe(1);
+      expect(nameCount("la lettre d'Artagnan", 'Artagnan', 'fr')).toBe(1);
+      expect(
+        codes(
+          input({ before: '<p>Ann smiled.</p>', names: ['Ann'] }),
+          "<p>Ann's smile was warm.</p>",
+        ),
+      ).toEqual([]);
+      expect(
+        codes(
+          input({ before: "<p>Ann's dog barked.</p>", names: ['Ann'] }),
+          '<p>The dog barked.</p>',
+        ),
+      ).toEqual(['REVISE_LOST_ELEMENT']);
+      const two = '<p>Ann came. Later Ann left.</p>';
+      expect(
+        codes(input({ before: two, names: ['Ann'] }), '<p>Ann came. Later she left.</p>'),
+      ).toEqual(['REVISE_LOST_ELEMENT']);
+      expect(
+        codes(input({ before: two, names: ['Ann'] }), '<p>Annabel came. Later Annabel left.</p>'),
+      ).toEqual(['REVISE_LOST_ELEMENT']);
+    });
+
+    it('п.3: подполе facts.* - простой текст: ответ без JSON-кавычек принимается, JSON-строка тоже', () => {
+      const fact: ReviseTarget = { kind: 'analysis', block: 'facts.settingPlace' };
+      expect(readRevised(fact, ' Paris ')).toBe('Paris');
+      expect(readRevised(fact, '"Paris, France"')).toBe('Paris, France');
+      expect(codes(input({ target: fact, before: 'Paris' }), 'Paris, France')).toEqual([]);
+      // Пустой ответ по факту - не правка: «Accept» записал бы пустую строку.
+      expect(codes(input({ target: fact, before: 'Paris' }), '  ')).toEqual([
+        'REVISE_LOST_ELEMENT',
+      ]);
+      expect(codes(input({ target: fact, before: 'Paris' }), '""')).toEqual([
+        'REVISE_LOST_ELEMENT',
+      ]);
+      // Ответ факта - одна строка простого текста не длиннее поля: JSON, разметка, перенос - отказ.
+      for (const bad of [
+        '{"settingPlace":"Paris"}',
+        '["Paris"]',
+        'Paris\nFrance',
+        '<p>Paris</p>',
+        'P'.repeat(301),
+      ]) {
+        expect(codes(input({ target: fact, before: 'Paris' }), bad)).toEqual([
+          'REVISE_LOST_ELEMENT',
+        ]);
+      }
+      expect(codes(input({ target: fact, before: 'Paris' }), 'P'.repeat(300))).toEqual([]);
+    });
+
+    it('п.4: первое предложение правки длиннее 160 знаков у full и brief - STRUCTURE_BROKEN', () => {
+      /** Первое предложение ровно в `chars` знаков (с точкой). */
+      const first = (chars: number) => `${'a'.repeat(chars - 1)}.`;
+      const full = input({ before: '<p>Short one.</p>' });
+      expect(codes(full, `<p>${first(160)} Second one.</p>`)).toEqual([]);
+      expect(codes(full, `<p>${first(161)} Second one.</p>`)).toEqual(['STRUCTURE_BROKEN']);
+      const brief = input({ target: BRIEF, before: '<p>Short one.</p>', briefSource: 5 });
+      expect(codes(brief, `<p>${first(161)}</p>`)).toContain('STRUCTURE_BROKEN');
+      // Подзаголовок - не первое предложение.
+      expect(codes(full, `<h2>${first(170)}</h2><p>Short one.</p>`)).not.toContain(
+        'STRUCTURE_BROKEN',
+      );
+      // Правка не трогала длинное первое предложение сохранённого текста - не её вина.
+      const longSaved = `<p>${first(200)} Second one.</p>`;
+      expect(
+        codes(input({ before: longSaved }), `<p>${first(200)} Second one, keyword.</p>`),
+      ).toEqual([]);
+      // Раздел пересказа этой проверки не знает.
+      const section: ReviseTarget = { kind: 'summary', part: 'section', number: 1 };
+      expect(
+        codes(
+          input({ target: section, before: '<p>Short one.</p>', remark: 'x' }),
+          `<p>${first(161)}</p>`,
+        ),
+      ).not.toContain('STRUCTURE_BROKEN');
+    });
+
+    it('п.5: правка не снимает все абзацы текста', () => {
+      const before = '<p>One sentence here.</p><p>Another one here.</p>';
+      expect(codes(input({ before }), 'One sentence here. Another one here.')).toEqual([
+        'REVISE_LOST_ELEMENT',
+      ]);
+      expect(codes(input({ before }), '<p>One sentence here. Another one here.</p>')).toEqual([]);
     });
   });
 
